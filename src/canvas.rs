@@ -80,29 +80,39 @@ impl Canvas {
     }
 
     /// Blend a premultiplied BGRA icon (square, `size` px per side) over the
-    /// canvas at (x, y). The canvas alpha is fixed later by `apply_shape`, so
-    /// only the colour channels are composited here.
+    /// canvas at (x, y).
     pub unsafe fn blend_icon(&mut self, icon: &[u8], size: i32, x: i32, y: i32) {
-        if size <= 0 || icon.len() < (size as usize * size as usize * 4) {
+        self.blend_bitmap(icon, size, size, x, y);
+    }
+
+    /// Blend a premultiplied BGRA bitmap of `width` x `height` pixels over the
+    /// canvas with its top-left corner at (x, y). The canvas alpha is fixed
+    /// later by `apply_shape`, so only the colour channels are composited.
+    pub unsafe fn blend_bitmap(&mut self, src: &[u8], width: i32, height: i32, x: i32, y: i32) {
+        if width <= 0 || height <= 0 || src.len() < (width as usize * height as usize * 4) {
             return;
         }
-        let side = size as usize;
-        for row in 0..side {
-            let dy = y + row as i32;
+        let w = width as usize;
+        for row in 0..height {
+            let dy = y + row;
             if dy < 0 || dy >= self.height {
                 continue;
             }
-            for col in 0..side {
-                let dx = x + col as i32;
+            for col in 0..width {
+                let dx = x + col;
                 if dx < 0 || dx >= self.width {
                     continue;
                 }
-                let s = (row * side + col) * 4;
+                let s = (row as usize * w + col as usize) * 4;
+                let a = src[s + 3] as u32;
+                if a == 0 {
+                    continue;
+                }
                 let d = dy as usize * self.stride as usize + dx as usize * 4;
                 let dst = std::slice::from_raw_parts_mut(self.bits.add(d), 4);
-                let inv = 255 - icon[s + 3] as u32;
+                let inv = 255 - a;
                 for c in 0..3 {
-                    let v = icon[s + c] as u32 + (dst[c] as u32 * inv + 127) / 255;
+                    let v = src[s + c] as u32 + (dst[c] as u32 * inv + 127) / 255;
                     dst[c] = v.min(255) as u8;
                 }
             }

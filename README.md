@@ -33,6 +33,9 @@ management.
   buttons around to reorder them.
 * **Right-click a button** to switch between the app's windows, close them, or pin them.
 * One bar per monitor, scaled to that monitor's DPI (per-monitor awareness v2).
+* **Anti-aliased glyphs**: tray icons (hidden-icons chevron, Wi-Fi, volume, bell) and the
+  Start, Search, Task View and Widgets glyphs are rasterised 8x supersampled, box-filtered
+  and cached, giving clean Fluent-style strokes instead of chunky GDI lines.
 * Animated hover highlights, all drawn with plain GDI.
 
 ## Build
@@ -86,6 +89,7 @@ cargo run --release
 | Click the widgets button | Open the Widgets board |
 | Click the Wi-Fi / volume group | Open Quick Settings |
 | Click the bell | Open the notification centre |
+| Click the clock | Calendar + quick actions |
 | Click the chevron | Open the hidden-icons flyout |
 | Click Show Desktop | Minimise everything |
 
@@ -108,7 +112,7 @@ Both files live in `%APPDATA%\winrust-taskbar\`:
 | Icons | `LoadLibraryExW` + `RT_GROUP_ICON` to find the largest native size, `PrivateExtractIconsW` at that size, `GetIconInfo` + `GetDIBits` to premultiplied pixels, area-filtered resample, per-pixel blend (window icon fallback: `WM_GETICON` / `GetClassLongW`) |
 | Frosted glass | `BitBlt` + `CAPTUREBLT` of the screen behind the bar, box blurred, then `UpdateLayeredWindow` |
 | Previews | `DwmRegisterThumbnail` + `DwmUpdateThumbnailProperties` |
-| Drawing | GDI into a 32-bit DIB section: `RoundRect`, `DrawTextW`, `Polygon`, plus direct pixel blits for icons |
+| Drawing | GDI into a 32-bit DIB section: `RoundRect`, `DrawTextW`, `Polygon`; glyphs are 8x supersampled, box-filtered, cached and blended per pixel; icons blend straight from decoded pixels |
 | Clock and calendar | `GetLocalTime` + a 1 s `WM_TIMER`, civil-date maths |
 | Focus | `SetForegroundWindow`, unlocked with the classic Alt-key trick |
 

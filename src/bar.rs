@@ -27,9 +27,8 @@ const CLOCK_WIDTH: i32 = 84;
 const SHOW_DESKTOP: i32 = 4;
 
 pub const COLOR_ACCENT: u32 = rgb(96, 184, 255);
-pub const COLOR_START: u32 = rgb(60, 160, 245);
+pub const COLOR_START: u32 = rgb(76, 194, 255);
 pub const COLOR_TEXT: u32 = rgb(240, 240, 245);
-pub const COLOR_DIM: u32 = rgb(165, 165, 178);
 pub const COLOR_HOVER: u32 = rgb(255, 255, 255);
 
 /// Compute the geometry of one bar and cache the hit-test rectangles.
@@ -280,11 +279,13 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         DeleteObject(pen as HGDIOBJ);
     }
 
-    // Hover and focus highlights are 40 px rounded tiles centred in their
-    // slot, like the Windows 11 taskbar buttons.
-    let tile = |rect: &RECT| -> RECT {
-        let box_h = (height - px(8)).max(px(8));
-        let box_w = ((rect.right - rect.left) - px(6)).min(box_h).max(px(8));
+    // Hover and focus highlights are rounded tiles centred in their slot.
+    // Regular buttons get a square 40 px tile; tray items pass their own width
+    // (the quick-settings group wraps both glyphs, the clock wraps both lines).
+    let box_h = (height - px(8)).max(px(8));
+    let tile = |rect: &RECT, want_w: i32| -> RECT {
+        let max_w = (rect.right - rect.left).max(px(8));
+        let box_w = want_w.min(max_w).max(px(8));
         let cx = (rect.left + rect.right) / 2;
         let cy = (rect.top + rect.bottom) / 2;
         RECT {
@@ -302,17 +303,18 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         if alpha > 0.0 {
             fill_round_rect(
                 dc,
-                &tile(&bar.start_rect),
+                &tile(&bar.start_rect, box_h),
                 px(4),
                 mix(tile_base, COLOR_HOVER, alpha * 0.16),
             );
         }
-        glyphs::windows_logo(
-            dc,
-            COLOR_START,
+        glyphs::paint(
+            &mut canvas,
+            glyphs::START,
             (bar.start_rect.left + bar.start_rect.right) / 2,
             height / 2,
-            px(21),
+            px(22),
+            COLOR_START,
         );
     }
 
@@ -328,7 +330,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         // Running apps keep a light tile; the focused one is a little brighter.
         let lift = (alpha * 0.16 + if entry.focused { 0.08 } else { 0.0 }).min(0.32);
         if lift > 0.0 {
-            fill_round_rect(dc, &tile(&rect), px(4), mix(tile_base, COLOR_HOVER, lift));
+            fill_round_rect(dc, &tile(&rect, box_h), px(4), mix(tile_base, COLOR_HOVER, lift));
         }
 
         let s = px(24);
@@ -338,7 +340,14 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             let pixels = icon.bitmap(s);
             canvas.blend_icon(&pixels, s, ix, iy);
         } else {
-            glyphs::app_placeholder(dc, rgb(150, 150, 162), ix + s / 2, iy + s / 2, s - px(4));
+            glyphs::paint(
+                &mut canvas,
+                glyphs::PLACEHOLDER,
+                ix + s / 2,
+                iy + s / 2,
+                s - px(2),
+                rgb(150, 150, 162),
+            );
         }
 
         // Running indicator: a wide accent pill for the focused app, a short
@@ -359,18 +368,6 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             DeleteObject(brush as HGDIOBJ);
         }
 
-        // Window count badge.
-        if entry.tasks.len() > 1 {
-            let count = format!("{}", entry.tasks.len());
-            let badge_w = px(14);
-            let mut tr = RECT {
-                left: rect.right - badge_w - px(2),
-                top: px(4),
-                right: rect.right - px(1),
-                bottom: px(18),
-            };
-            draw_text(dc, &count, &mut tr, font_bold, COLOR_DIM, true);
-        }
     }
 
     // Search pill: sits right after Start, like Windows 11.
@@ -383,20 +380,21 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             px(16),
             mix(rgb(44, 44, 50), COLOR_HOVER, 0.02 + alpha * 0.14),
         );
-        glyphs::search(
-            dc,
-            COLOR_DIM,
-            rect.left + px(18),
+        glyphs::paint(
+            &mut canvas,
+            glyphs::SEARCH,
+            rect.left + px(19),
             (rect.top + rect.bottom) / 2,
-            px(14),
+            px(16),
+            rgb(214, 214, 220),
         );
         let mut tr = RECT {
-            left: rect.left + px(34),
+            left: rect.left + px(35),
             top: rect.top,
             right: rect.right - px(10),
             bottom: rect.bottom,
         };
-        draw_text(dc, "Search", &mut tr, font, COLOR_DIM, false);
+        draw_text(dc, "Search", &mut tr, font, rgb(214, 214, 220), false);
     }
 
     // Task view button.
@@ -405,17 +403,18 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         if alpha > 0.0 {
             fill_round_rect(
                 dc,
-                &tile(&bar.taskview_rect),
+                &tile(&bar.taskview_rect, box_h),
                 px(4),
                 mix(tile_base, COLOR_HOVER, alpha * 0.16),
             );
         }
-        glyphs::task_view(
-            dc,
-            COLOR_DIM,
+        glyphs::paint(
+            &mut canvas,
+            glyphs::TASK_VIEW,
             (bar.taskview_rect.left + bar.taskview_rect.right) / 2,
             height / 2,
-            px(20),
+            px(22),
+            rgb(226, 226, 232),
         );
     }
 
@@ -425,17 +424,18 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         if alpha > 0.0 {
             fill_round_rect(
                 dc,
-                &tile(&bar.widgets_rect),
+                &tile(&bar.widgets_rect, box_h),
                 px(4),
                 mix(tile_base, COLOR_HOVER, alpha * 0.16),
             );
         }
-        glyphs::widgets(
-            dc,
-            COLOR_DIM,
+        glyphs::paint(
+            &mut canvas,
+            glyphs::WIDGETS,
             (bar.widgets_rect.left + bar.widgets_rect.right) / 2,
             height / 2,
-            px(20),
+            px(21),
+            rgb(226, 226, 232),
         );
     }
 
@@ -445,17 +445,18 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         if alpha > 0.0 {
             fill_round_rect(
                 dc,
-                &tile(&bar.chevron_rect),
+                &tile(&bar.chevron_rect, px(30)),
                 px(4),
                 mix(tile_base, COLOR_HOVER, alpha * 0.16),
             );
         }
-        glyphs::chevron_up(
-            dc,
-            COLOR_DIM,
+        glyphs::paint(
+            &mut canvas,
+            glyphs::CHEVRON,
             (bar.chevron_rect.left + bar.chevron_rect.right) / 2,
             height / 2,
-            px(12),
+            px(14),
+            COLOR_TEXT,
         );
     }
 
@@ -465,32 +466,47 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         if alpha > 0.0 {
             fill_round_rect(
                 dc,
-                &tile(&bar.quick_rect),
+                &tile(&bar.quick_rect, px(58)),
                 px(4),
                 mix(tile_base, COLOR_HOVER, alpha * 0.16),
             );
         }
         let cx = (bar.quick_rect.left + bar.quick_rect.right) / 2;
-        let gap = px(14);
-        glyphs::wifi(dc, COLOR_DIM, cx - gap, height / 2, px(17));
-        glyphs::volume(dc, COLOR_DIM, cx + gap, height / 2, px(17));
+        let gap = px(13);
+        glyphs::paint(
+            &mut canvas,
+            glyphs::WIFI,
+            cx - gap,
+            height / 2,
+            px(17),
+            COLOR_TEXT,
+        );
+        glyphs::paint(
+            &mut canvas,
+            glyphs::VOLUME,
+            cx + gap,
+            height / 2,
+            px(17),
+            COLOR_TEXT,
+        );
     }
     {
         let alpha = hover_alpha(&bar, Hover::Bell);
         if alpha > 0.0 {
             fill_round_rect(
                 dc,
-                &tile(&bar.bell_rect),
+                &tile(&bar.bell_rect, px(30)),
                 px(4),
                 mix(tile_base, COLOR_HOVER, alpha * 0.16),
             );
         }
-        glyphs::bell(
-            dc,
-            COLOR_DIM,
+        glyphs::paint(
+            &mut canvas,
+            glyphs::BELL,
             (bar.bell_rect.left + bar.bell_rect.right) / 2,
             height / 2,
-            px(17),
+            px(16),
+            COLOR_TEXT,
         );
     }
     {
@@ -498,7 +514,10 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         if alpha > 0.0 {
             fill_round_rect(
                 dc,
-                &tile(&bar.clock_rect),
+                &tile(
+                    &bar.clock_rect,
+                    (bar.clock_rect.right - bar.clock_rect.left) - px(8),
+                ),
                 px(4),
                 mix(tile_base, COLOR_HOVER, alpha * 0.16),
             );
@@ -518,7 +537,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         let mut r2 = bar.clock_rect;
         r2.right -= px(6);
         r2.top = half;
-        draw_text(dc, &date, &mut r2, font, COLOR_DIM, true);
+        draw_text(dc, &date, &mut r2, font, COLOR_TEXT, true);
     }
 
     // Show desktop sliver.
