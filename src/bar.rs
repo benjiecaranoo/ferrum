@@ -53,7 +53,7 @@ pub fn layout(bar: &mut crate::state::Bar, width: i32, height: i32) {
     bar.clock_rect = RECT {
         left: width - desktop - clock_w,
         top: 0,
-        right: width - desktop,
+        right: width - desktop - px(14),
         bottom: height,
     };
     let bell_w = px(BELL);
@@ -186,17 +186,17 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     // is cached, because grabbing the screen every frame is wasteful.
     st.bars[index].backdrop_age += 1;
     if st.bars[index].backdrop.is_none() || st.bars[index].backdrop_age > 12 {
-        st.bars[index].backdrop = crate::canvas::capture_blurred(
+        st.bars[index].backdrop = crate::canvas::capture_smeared(
             window_rect.left,
-            window_rect.top - height,
+            window_rect.top,
             width,
             height,
-            12,
+            10,
         );
         st.bars[index].backdrop_age = 0;
     }
     if let Some(pixels) = st.bars[index].backdrop.clone() {
-        canvas.blit_tinted(&pixels, (22, 22, 26), 0.78);
+        canvas.blit_tinted(&pixels, (24, 24, 28), 0.74);
     } else {
         fill_gradient(
             dc,
@@ -242,6 +242,16 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
 
     let bar = &st.bars[index];
     let entries = bar.entries.len();
+
+    // Subtle separator along the top edge, so the bar reads as a distinct surface.
+    {
+        let pen = CreatePen(PS_SOLID, 1, rgb(62, 62, 72));
+        let old = SelectObject(dc, pen as HGDIOBJ);
+        MoveToEx(dc, 0, 0, std::ptr::null_mut());
+        LineTo(dc, width, 0);
+        SelectObject(dc, old);
+        DeleteObject(pen as HGDIOBJ);
+    }
 
     // Widgets launcher.
     {
@@ -305,19 +315,13 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             );
         }
 
+        let s = px(24);
+        let ix = rect.left + (rect.right - rect.left - s) / 2;
+        let iy = (height - s) / 2 - px(2);
         if !entry.icon.is_null() {
-            let s = px(24);
-            DrawIconEx(
-                dc,
-                rect.left + (rect.right - rect.left - s) / 2,
-                (height - s) / 2 - px(2),
-                entry.icon,
-                s,
-                s,
-                0,
-                std::ptr::null_mut(),
-                DI_NORMAL,
-            );
+            DrawIconEx(dc, ix, iy, entry.icon, s, s, 0, std::ptr::null_mut(), DI_NORMAL);
+        } else {
+            glyphs::app_placeholder(dc, rgb(150, 150, 162), ix + s / 2, iy + s / 2, s - px(4));
         }
 
         // Running indicator: a wide accent bar for the focused app, a thin

@@ -213,6 +213,35 @@ pub unsafe fn capture_blurred(
     Some(pixels)
 }
 
+
+/// Capture a thin strip just above the bar and smear it across the bar's
+/// height. That is what a real acrylic backdrop does, and it avoids showing
+/// unrelated shapes from the desktop.
+pub unsafe fn capture_smeared(
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    radius: i32,
+) -> Option<Vec<u8>> {
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let rows = 3.min(height.max(1));
+    let strip = capture_blurred(x, y - rows, width, rows, radius)?;
+
+    // Stretch the strip down over the full height.
+    let stride = (width * 4) as usize;
+    let mut out = vec![0u8; stride * height as usize];
+    for row in 0..height as usize {
+        let src_row = (row * rows as usize / height as usize).min(rows as usize - 1);
+        let src_start = src_row * stride;
+        let dst_start = row * stride;
+        out[dst_start..dst_start + stride].copy_from_slice(&strip[src_start..src_start + stride]);
+    }
+    Some(out)
+}
+
 /// Separable box blur over a BGRA buffer, using prefix sums so it stays O(n).
 fn blur_bgra(pixels: &mut [u8], width: i32, height: i32, stride: i32, radius: i32) {
     let radius = radius.max(1) as usize;

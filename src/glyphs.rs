@@ -2,55 +2,63 @@ use windows_sys::Win32::Graphics::Gdi::*;
 
 use crate::util::rgb;
 
-/// Magnifier, used by the search pill.
+/// Magnifier: a hollow ring with a diagonal handle.
 pub unsafe fn search(hdc: HDC, color: u32, cx: i32, cy: i32, size: i32) {
     let pen = CreatePen(PS_SOLID, 1, color);
-    let old = SelectObject(hdc, pen as HGDIOBJ);
-    let brush = CreateSolidBrush(color);
-    let old_brush = SelectObject(hdc, brush as HGDIOBJ);
-    let r = size / 3;
-    Ellipse(hdc, cx - r - size / 6, cy - r - size / 6, cx + r - size / 6, cy + r - size / 6);
-    Rectangle(
+    let old_pen = SelectObject(hdc, pen as HGDIOBJ);
+    let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
+    let r = size / 2;
+    let ring_cx = cx - size / 8;
+    let ring_cy = cy - size / 8;
+    Ellipse(
         hdc,
-        cx - size / 6,
-        cy - size / 6,
-        cx + size / 6,
-        cy + size / 6,
+        ring_cx - r,
+        ring_cy - r,
+        ring_cx + r,
+        ring_cy + r,
     );
-    SelectObject(hdc, old);
+    MoveToEx(hdc, ring_cx + r / 2, ring_cy + r / 2, std::ptr::null_mut());
+    LineTo(hdc, cx + size / 2, cy + size / 2);
     SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
     DeleteObject(pen as HGDIOBJ);
-    DeleteObject(brush as HGDIOBJ);
 }
 
-/// Bell, used for the notification centre button.
+/// Bell: narrow top, flared body, clapper.
 pub unsafe fn bell(hdc: HDC, color: u32, cx: i32, cy: i32, size: i32) {
-    let pen = CreatePen(PS_SOLID, 1, color);
-    let old = SelectObject(hdc, pen as HGDIOBJ);
     let w = size / 2;
     let h = size / 2;
-    // Dome.
-    MoveToEx(hdc, cx - w, cy + h / 3, std::ptr::null_mut());
-    LineTo(hdc, cx - w / 3, cy - h / 2);
-    LineTo(hdc, cx + w / 3, cy - h / 2);
-    LineTo(hdc, cx + w, cy + h / 3);
+    let pen = CreatePen(PS_SOLID, 1, color);
+    let old_pen = SelectObject(hdc, pen as HGDIOBJ);
+
+    // Handle on top.
+    MoveToEx(hdc, cx - 2, cy - h, std::ptr::null_mut());
+    LineTo(hdc, cx + 2, cy - h);
+
+    // Body.
+    MoveToEx(hdc, cx - w / 3, cy - h + 2, std::ptr::null_mut());
     LineTo(hdc, cx - w, cy + h / 3);
+    LineTo(hdc, cx + w, cy + h / 3);
+    LineTo(hdc, cx + w / 3, cy - h + 2);
+    LineTo(hdc, cx - w / 3, cy - h + 2);
+
     // Clapper.
     let brush = CreateSolidBrush(color);
     let old_brush = SelectObject(hdc, brush as HGDIOBJ);
     Ellipse(hdc, cx - 3, cy + h / 3, cx + 3, cy + h / 3 + 5);
     SelectObject(hdc, old_brush);
     DeleteObject(brush as HGDIOBJ);
-    SelectObject(hdc, old);
+
+    SelectObject(hdc, old_pen);
     DeleteObject(pen as HGDIOBJ);
 }
 
 /// Up chevron for the system tray overflow.
 pub unsafe fn chevron_up(hdc: HDC, color: u32, cx: i32, cy: i32, size: i32) {
-    let pen = CreatePen(PS_SOLID, 1, color);
+    let pen = CreatePen(PS_SOLID, 2, color);
     let old = SelectObject(hdc, pen as HGDIOBJ);
     let w = size / 2;
-    let h = size / 4;
+    let h = size / 3;
     MoveToEx(hdc, cx - w, cy + h / 2, std::ptr::null_mut());
     LineTo(hdc, cx, cy - h / 2);
     LineTo(hdc, cx + w, cy + h / 2);
@@ -70,32 +78,46 @@ pub unsafe fn task_view(hdc: HDC, color: u32, cx: i32, cy: i32, size: i32) {
     DeleteObject(pen as HGDIOBJ);
 }
 
-/// Widgets: a 2x2 grid of rounded squares.
+/// Widgets: a sun over a small cloud, so it never looks like the Start logo.
 pub unsafe fn widgets(hdc: HDC, color: u32, cx: i32, cy: i32, size: i32) {
     let pen = CreatePen(PS_SOLID, 1, color);
     let old = SelectObject(hdc, pen as HGDIOBJ);
-    let cell = size / 2;
-    let gap = (size - cell * 2) / 3;
-    for row in 0..2 {
-        for col in 0..2 {
-            let left = cx - size / 2 + col * (cell + gap);
-            let top = cy - size / 2 + row * (cell + gap);
-            RoundRect(
-                hdc,
-                left,
-                top,
-                left + cell,
-                top + cell,
-                cell / 3,
-                cell / 3,
-            );
-        }
-    }
+
+    // Sun.
+    let sr = size / 4;
+    let sun_cx = cx - size / 4;
+    let sun_cy = cy - size / 4;
+    Ellipse(hdc, sun_cx - sr, sun_cy - sr, sun_cx + sr, sun_cy + sr);
+
+    // Cloud.
+    MoveToEx(hdc, cx - size / 2, cy + size / 4, std::ptr::null_mut());
+    LineTo(hdc, cx + size / 2, cy + size / 4);
+    LineTo(hdc, cx + size / 3, cy);
+    LineTo(hdc, cx - size / 3, cy);
+    LineTo(hdc, cx - size / 2, cy + size / 4);
+
     SelectObject(hdc, old);
     DeleteObject(pen as HGDIOBJ);
 }
 
-/// Small filled dot, used for the running indicator.
+/// Placeholder for an app whose icon could not be extracted.
+pub unsafe fn app_placeholder(hdc: HDC, color: u32, cx: i32, cy: i32, size: i32) {
+    let pen = CreatePen(PS_SOLID, 1, color);
+    let old = SelectObject(hdc, pen as HGDIOBJ);
+    let w = size / 2;
+    let h = size / 2;
+    // Hollow window outline.
+    let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
+    Rectangle(hdc, cx - w, cy - h, cx + w, cy + h);
+    // Title bar.
+    MoveToEx(hdc, cx - w, cy - h / 2, std::ptr::null_mut());
+    LineTo(hdc, cx + w, cy - h / 2);
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old);
+    DeleteObject(pen as HGDIOBJ);
+}
+
+/// Small filled dot.
 #[allow(dead_code)]
 pub unsafe fn dot(hdc: HDC, color: u32, cx: i32, cy: i32, size: i32) {
     let brush = CreateSolidBrush(color);
