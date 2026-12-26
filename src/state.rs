@@ -11,16 +11,19 @@ use crate::util::*;
 pub enum Hover {
     None,
     Start,
+    Widgets,
+    Search,
+    TaskView,
+    Chevron,
+    Bell,
     Clock,
     Desktop,
-    Pin(usize),
-    Task(usize),
+    Entry(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DragKind {
-    Task,
-    Pin,
+    Entry,
 }
 
 #[derive(Clone, Copy)]
@@ -34,6 +37,8 @@ pub struct Task {
     pub hwnd: HWND,
     pub title: String,
     pub icon: HICON,
+    /// Path of the owning executable, used to group windows of the same app.
+    pub path: String,
     pub monitor: usize,
 }
 
@@ -41,6 +46,16 @@ pub struct Pin {
     pub label: String,
     pub path: String,
     pub icon: HICON,
+}
+
+/// One taskbar button: a pinned app, a running app, or both.
+#[derive(Clone)]
+pub struct AppEntry {
+    pub pin: Option<usize>,
+    /// Indices into `AppState::tasks`.
+    pub tasks: Vec<usize>,
+    pub icon: HICON,
+    pub focused: bool,
 }
 
 pub struct Bar {
@@ -53,8 +68,10 @@ pub struct Bar {
     pub scale: f64,
     /// Window handles of this monitor's tasks, in the user's chosen order.
     pub task_order: Vec<HWND>,
-    /// Indices into `AppState::tasks`, resolved after every refresh.
+    /// Indices into `AppState::tasks`.
     pub tasks: Vec<usize>,
+    /// The buttons shown on this bar.
+    pub entries: Vec<AppEntry>,
     pub hover: Hover,
     pub hover_last: Hover,
     pub hover_prev: Hover,
@@ -62,11 +79,17 @@ pub struct Bar {
     pub anim_prev: f32,
     pub drag: Option<Drag>,
     pub start_rect: RECT,
+    pub widgets_rect: RECT,
+    pub search_rect: RECT,
+    pub taskview_rect: RECT,
+    pub chevron_rect: RECT,
+    pub bell_rect: RECT,
     pub clock_rect: RECT,
     pub desktop_rect: RECT,
-    pub pin_count: usize,
-    pub pin_rects: Vec<RECT>,
-    pub task_rects: Vec<RECT>,
+    pub entry_rects: Vec<RECT>,
+    /// Cached frosted-glass backdrop, refreshed every few hundred ms.
+    pub backdrop: Option<Vec<u8>>,
+    pub backdrop_age: u32,
 }
 
 pub struct Preview {
@@ -232,10 +255,9 @@ impl AppState {
         let me: Vec<HWND> = self.bars.iter().map(|b| b.hwnd).collect();
         let wanted = unsafe { collect_windows(&me) };
 
-        // Keep surviving windows first, in their existing order.
         let mut next: Vec<Task> = Vec::new();
         let old = std::mem::take(&mut self.tasks);
-        for task in old {
+        for mut task in old {
             if !wanted.contains(&task.hwnd) {
                 if !task.icon.is_null() {
                     unsafe { DestroyIcon(task.icon) };
@@ -243,12 +265,10 @@ impl AppState {
                 continue;
             }
             let title = unsafe { window_title(task.hwnd) };
-            next.push(Task {
-                hwnd: task.hwnd,
-                title: if title.is_empty() { task.title } else { title },
-                icon: task.icon,
-                monitor: task.monitor,
-            });
+            if !title.is_empty() {
+                task.title = title;
+            }
+            next.push(task);
         }
         for hwnd in wanted {
             if next.iter().any(|t| t.hwnd == hwnd) {
@@ -259,10 +279,12 @@ impl AppState {
                 continue;
             }
             let icon = unsafe { window_icon(hwnd) };
+            let path = unsafe { exe_path(hwnd) };
             next.push(Task {
                 hwnd,
                 title,
                 icon,
+                path,
                 monitor: 0,
             });
         }
@@ -290,6 +312,96 @@ impl AppState {
                 .filter_map(|h| self.tasks.iter().position(|t| t.hwnd == *h))
                 .collect();
             bar.task_order = order;
+        }
+
+        self.rebuild_entries();
+    }
+
+    /// Group windows by application, exactly like the Windows 11 taskbar does:
+    /// one button per app, with every window of that app behind it.
+    pub fn rebuild_entries(&mut self) {
+        for bar_index in 0..self.bars.len() {
+            let mut entries: Vec<AppEntry> = Vec::new();
+
+            // Pinned apps first, in the user's pin order.
+            for (pin_index, pin) in self.pins.iter().enumerate() {
+                let tasks: Vec<usize> = self.bars[bar_index]
+                    .tasks
+                    .iter()
+                    .copied()
+                    .filter(|&t| {
+                        self.tasks
+                            .get(t)
+                            .map(|task| task.path.eq_ignore_ascii_case(&pin.path))
+                            .unwrap_or(false)
+                    })
+                    .collect();
+                let focused = tasks.iter().any(|&t| {
+                    self.tasks
+                        .get(t)
+                        .map(|task| unsafe { GetForegroundWindow() == task.hwnd })
+                        .unwrap_or(false)
+                });
+                let icon = if !pin.icon.is_null() {
+                    pin.icon
+                } else {
+                    tasks
+                        .first()
+                        .and_then(|&t| self.tasks.get(t))
+                        .map(|task| task.icon)
+                        .unwrap_or(std::ptr::null_mut())
+                };
+                entries.push(AppEntry {
+                    pin: Some(pin_index),
+                    tasks,
+                    icon,
+                    focused,
+                });
+            }
+
+            // Then running apps that are not pinned, grouped by executable.
+            let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+            for &task_index in &self.bars[bar_index].tasks {
+                let Some(task) = self.tasks.get(task_index) else {
+                    continue;
+                };
+                let key = if task.path.is_empty() {
+                    format!("hwnd:{}", task.hwnd as usize)
+                } else {
+                    task.path.to_lowercase()
+                };
+                match groups.iter_mut().find(|(k, _)| *k == key) {
+                    Some((_, list)) => list.push(task_index),
+                    None => groups.push((key, vec![task_index])),
+                }
+            }
+
+            for (key, tasks) in groups {
+                let pinned = self.pins.iter().any(|p| p.path.to_lowercase() == key);
+                if pinned {
+                    // Already represented by the pin above.
+                    continue;
+                }
+                let focused = tasks.iter().any(|&t| {
+                    self.tasks
+                        .get(t)
+                        .map(|task| unsafe { GetForegroundWindow() == task.hwnd })
+                        .unwrap_or(false)
+                });
+                let icon = tasks
+                    .first()
+                    .and_then(|&t| self.tasks.get(t))
+                    .map(|task| task.icon)
+                    .unwrap_or(std::ptr::null_mut());
+                entries.push(AppEntry {
+                    pin: None,
+                    tasks,
+                    icon,
+                    focused,
+                });
+            }
+
+            self.bars[bar_index].entries = entries;
         }
     }
 

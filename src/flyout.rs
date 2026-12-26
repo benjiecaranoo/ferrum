@@ -75,7 +75,10 @@ pub fn toggle_flyout(st: &mut AppState, bar_index: usize) {
         let bar = &st.bars[bar_index];
         let clock = bar.clock_rect;
         let x = clock.right - width;
-        let y = bar.rc_work.bottom - height - 4;
+        // Anchor to the top of the bar itself so the panel never covers it.
+        let mut bar_rect: RECT = std::mem::zeroed();
+        GetWindowRect(bar.hwnd, &mut bar_rect);
+        let y = bar_rect.top - height - 4;
 
         SetWindowPos(
             st.flyout.hwnd,

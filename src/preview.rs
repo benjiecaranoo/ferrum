@@ -53,7 +53,7 @@ pub fn hover_changed(st: &mut AppState, bar_index: usize, target: Hover) {
     st.preview.target = target;
     st.preview.bar = bar_index;
     match target {
-        Hover::Task(_) => {
+        Hover::Entry(_) => {
             st.preview.hover_tick = st.tick;
         }
         _ => {
@@ -63,7 +63,7 @@ pub fn hover_changed(st: &mut AppState, bar_index: usize, target: Hover) {
 }
 
 pub fn tick(st: &mut AppState) {
-    if let Hover::Task(_) = st.preview.target {
+    if let Hover::Entry(_) = st.preview.target {
         if !st.preview.visible && st.tick.saturating_sub(st.preview.hover_tick) >= DWELL_TICKS {
             unsafe { show(st) };
         }
@@ -85,11 +85,29 @@ pub fn hide(st: &mut AppState) {
     }
 }
 
-unsafe fn show(st: &mut AppState) {
-    let Hover::Task(slot) = st.preview.target else {
-        return;
+/// The window a preview should show: the focused one of the group, else the first.
+fn preview_target(st: &AppState) -> Option<usize> {
+    let Hover::Entry(slot) = st.preview.target else {
+        return None;
     };
-    let Some(&task_index) = st.bars[st.preview.bar].tasks.get(slot) else {
+    let entry = st.bars[st.preview.bar].entries.get(slot)?;
+    if entry.tasks.is_empty() {
+        return None;
+    }
+    let focused = entry
+        .tasks
+        .iter()
+        .find(|&&t| {
+            st.tasks
+                .get(t)
+                .map(|task| unsafe { GetForegroundWindow() == task.hwnd })
+                .unwrap_or(false)
+        });
+    focused.copied().or_else(|| entry.tasks.first().copied())
+}
+
+unsafe fn show(st: &mut AppState) {
+    let Some(task_index) = preview_target(st) else {
         return;
     };
     let Some(task) = st.tasks.get(task_index) else {
@@ -98,14 +116,20 @@ unsafe fn show(st: &mut AppState) {
     let source = task.hwnd;
 
     let bar = &st.bars[st.preview.bar];
-    let Some(button) = bar.task_rects.get(slot).copied() else {
+    let Hover::Entry(slot) = st.preview.target else {
+        return;
+    };
+    let Some(button) = bar.entry_rects.get(slot).copied() else {
         return;
     };
     let scale = bar.scale;
     let width = (PREVIEW_WIDTH as f64 * scale).round() as i32;
     let height = ((PREVIEW_HEADER + PREVIEW_BODY) as f64 * scale).round() as i32;
     let x = button.left + (button.right - button.left - width) / 2;
-    let y = bar.rc_work.bottom - height - 6;
+    // Anchor to the top of the bar itself so the preview never covers it.
+    let mut bar_rect: RECT = std::mem::zeroed();
+    GetWindowRect(bar.hwnd, &mut bar_rect);
+    let y = bar_rect.top - height - 6;
 
     if st.preview.thumb != 0 {
         DwmUnregisterThumbnail(st.preview.thumb);
@@ -183,9 +207,11 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let width = client.right - client.left;
     let height = client.bottom - client.top;
 
-    let scale = st.bars[st.preview.bar.min(st.bars.len().saturating_sub(1))]
-        .scale
-        .max(1.0);
+    let scale = st
+        .bars
+        .get(st.preview.bar)
+        .map(|b| b.scale)
+        .unwrap_or(1.0);
     let header = (PREVIEW_HEADER as f64 * scale).round() as i32;
 
     let mem_dc = CreateCompatibleDC(hdc);

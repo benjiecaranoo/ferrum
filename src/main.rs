@@ -4,19 +4,21 @@
 //! winrust-taskbar: a Windows taskbar replacement written directly against Win32.
 //!
 //! * one always-on-top bar per monitor, at the right per-monitor DPI
-//! * live task list with real application icons
+//! * Windows 11 style centred app group, grouped by application
+//! * frosted-glass backdrop, rounded buttons, running indicators
 //! * hover previews using DWM thumbnails
 //! * a clock that opens a calendar and quick-action flyout
-//! * pinned launchers, and drag to reorder tasks
+//! * pinned launchers and drag-to-reorder
 
 mod bar;
+mod canvas;
 mod flyout;
+mod glyphs;
 mod preview;
 mod state;
 mod util;
 
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
@@ -57,15 +59,25 @@ fn animate(st: &mut AppState) -> bool {
             changed = true;
         }
         if b.anim_cur < 1.0 {
-            b.anim_cur = (b.anim_cur + 0.16).min(1.0);
+            b.anim_cur = (b.anim_cur + 0.2).min(1.0);
             changed = true;
         }
         if b.anim_prev > 0.0 {
-            b.anim_prev = (b.anim_prev - 0.16).max(0.0);
+            b.anim_prev = (b.anim_prev - 0.2).max(0.0);
             changed = true;
         }
     }
     changed
+}
+
+/// Redraw every bar through its layered canvas.
+unsafe fn render_bars() {
+    with_state(|st| {
+        for i in 0..st.bars.len() {
+            let hwnd = st.bars[i].hwnd;
+            bar::render(hwnd, st);
+        }
+    });
 }
 
 unsafe extern "system" fn bar_wnd_proc(
@@ -75,10 +87,6 @@ unsafe extern "system" fn bar_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
-        WM_PAINT => {
-            with_state(|st| bar::paint(hwnd, st));
-            0
-        }
         WM_MOUSEMOVE => {
             let (x, y) = point(lparam);
             with_state(|st| {
@@ -86,7 +94,7 @@ unsafe extern "system" fn bar_wnd_proc(
                     bar::on_mouse_move(st, i, x, y);
                 }
             });
-            InvalidateRect(hwnd, null_mut(), FALSE);
+            render_bars();
             request_mouse_leave(hwnd);
             0
         }
@@ -96,7 +104,7 @@ unsafe extern "system" fn bar_wnd_proc(
                     st.bars[i].hover = Hover::None;
                 }
             });
-            InvalidateRect(hwnd, null_mut(), FALSE);
+            render_bars();
             0
         }
         WM_LBUTTONDOWN => {
@@ -106,7 +114,7 @@ unsafe extern "system" fn bar_wnd_proc(
                     bar::on_left_down(hwnd, st, i, x, y);
                 }
             });
-            InvalidateRect(hwnd, null_mut(), FALSE);
+            render_bars();
             0
         }
         WM_LBUTTONUP => {
@@ -116,7 +124,7 @@ unsafe extern "system" fn bar_wnd_proc(
                     bar::on_left_up(st, i, x, y);
                 }
             });
-            InvalidateRect(hwnd, null_mut(), FALSE);
+            render_bars();
             0
         }
         WM_RBUTTONDOWN => {
@@ -124,11 +132,12 @@ unsafe extern "system" fn bar_wnd_proc(
             with_state(|st| {
                 if let Some(i) = st.bar_index_of(hwnd) {
                     let target = bar::hit_test(&st.bars[i], x, y);
-                    if let Hover::Task(slot) = target {
-                        bar::task_context_menu(hwnd, st, i, slot);
+                    if let Hover::Entry(slot) = target {
+                        bar::entry_context_menu(hwnd, st, i, slot);
                     }
                 }
             });
+            render_bars();
             0
         }
         WM_DESTROY => {
@@ -200,23 +209,14 @@ unsafe extern "system" fn controller_wnd_proc(
                         preview::tick(st);
                     });
                     if redraw {
-                        with_state(|st| {
-                            for b in &st.bars {
-                                InvalidateRect(b.hwnd, null_mut(), FALSE);
-                            }
-                        });
+                        render_bars();
                     }
                 }
                 TIMER_REFRESH => {
                     with_state(|st| {
                         st.refresh_tasks();
-                        for b in &st.bars {
-                            InvalidateRect(b.hwnd, null_mut(), FALSE);
-                        }
-                        if st.flyout.visible {
-                            InvalidateRect(st.flyout.hwnd, null_mut(), FALSE);
-                        }
                     });
+                    render_bars();
                 }
                 _ => {}
             }
@@ -272,7 +272,7 @@ fn main() {
             null_mut(),
         );
 
-        // Taskbar class.
+        // Taskbar class. WS_EX_LAYERED lets us push a per-pixel canvas.
         let bar_class = wide("TaskbarRustWindow");
         let bar_wnd = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -295,7 +295,7 @@ fn main() {
         // One bar per monitor.
         for (index, (monitor, work)) in state::monitors().into_iter().enumerate() {
             let hwnd = CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED,
                 bar_class.as_ptr(),
                 wide("Taskbar").as_ptr(),
                 WS_POPUP,
@@ -335,6 +335,7 @@ fn main() {
                     scale,
                     task_order: Vec::new(),
                     tasks: Vec::new(),
+                    entries: Vec::new(),
                     hover: Hover::None,
                     hover_last: Hover::None,
                     hover_prev: Hover::None,
@@ -342,11 +343,16 @@ fn main() {
                     anim_prev: 0.0,
                     drag: None,
                     start_rect: std::mem::zeroed(),
+                    widgets_rect: std::mem::zeroed(),
+                    search_rect: std::mem::zeroed(),
+                    taskview_rect: std::mem::zeroed(),
+                    chevron_rect: std::mem::zeroed(),
+                    bell_rect: std::mem::zeroed(),
                     clock_rect: std::mem::zeroed(),
                     desktop_rect: std::mem::zeroed(),
-                    pin_rects: Vec::new(),
-                    task_rects: Vec::new(),
-                    pin_count: 0,
+                    entry_rects: Vec::new(),
+                    backdrop: None,
+                    backdrop_age: 0,
                 });
             });
         }
@@ -359,7 +365,7 @@ fn main() {
             st.refresh_tasks();
         });
 
-        SetTimer(controller, TIMER_ANIMATE, 16, None);
+        SetTimer(controller, TIMER_ANIMATE, 33, None);
         SetTimer(controller, TIMER_REFRESH, 1000, None);
 
         if hide_shell {
@@ -368,6 +374,8 @@ fn main() {
                 ShowWindow(shell, SW_HIDE);
             }
         }
+
+        render_bars();
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

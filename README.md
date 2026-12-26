@@ -1,27 +1,33 @@
 # winrust-taskbar
 
-A real Windows taskbar replacement written from scratch in Rust, talking directly to the
-Win32 API through [`windows-sys`](https://crates.io/crates/windows-sys). No GUI framework,
-no C++ shim, no web view — just GDI drawing, DWM thumbnails and window management.
+A Windows 11 style taskbar replacement written from scratch in Rust, talking directly to
+the Win32 API through [`windows-sys`](https://crates.io/crates/windows-sys). No GUI
+framework, no C++ shim, no web view — just GDI drawing, DWM thumbnails and window
+management.
 
 ![license](https://img.shields.io/badge/license-MIT-blue?style=flat-square)
 
 ## What it does
 
-* **One bar per monitor**, always on top, pinned to the bottom of that monitor's work
-  area and scaled to that monitor's DPI (the process opts into per-monitor awareness v2).
-* **Live task list** of running top-level windows with their real application icons
-  (`WM_GETICON`, falling back to extracting the icon from the owning executable).
-* **Hover previews**: rest on a task for a moment and a live DWM thumbnail of that window
+* **Windows 11 layout**: a widgets launcher on the far left, the app group **centred**
+  on screen, the task-view button right after it, and the system tray cluster
+  (search box, hidden-icons chevron, notification bell, clock and date) on the right.
+* **Frosted glass**: the bar really is translucent. It grabs the screen behind it,
+  blurs it with a separable box blur and tints it, then pushes the result through
+  `UpdateLayeredWindow` as a per-pixel canvas.
+* **Apps are grouped**, exactly like Windows 11: several windows of the same program
+  share one button, a badge shows the window count, and clicking cycles through them.
+* **Running indicators**: a wide accent bar under the focused app, a thin line under the
+  ones running in the background.
+* **Hover previews**: rest on an app button and a live DWM thumbnail of that window
   appears above the bar, with a title strip and a close button.
 * **Clock flyout**: click the clock for a month calendar (today highlighted, previous and
   next month navigation) plus a quick-actions panel.
-* **Pinned launchers**: pin any running app to the left of the task list and drag the
-  pins and the tasks around to reorder them.
-* **Right-click a task** for Switch / Minimise / Close / Pin.
-* Start button, Show Desktop, and a live clock + date.
-* Polished visuals: gradient bar, rounded task buttons, a blue accent underline on the
-  focused window, and animated hover highlights.
+* **Pinned launchers**: pin any running app from the right-click menu and drag the
+  buttons around to reorder them.
+* **Right-click a button** to switch between the app's windows, close them, or pin them.
+* One bar per monitor, scaled to that monitor's DPI (per-monitor awareness v2).
+* Animated hover highlights, all drawn with plain GDI.
 
 ## Build
 
@@ -63,12 +69,17 @@ cargo run --release
 
 | Action | Result |
 | --- | --- |
-| Click a task | Focus it; click the focused task again to minimise it |
-| Hover a task | Live window preview after a short dwell |
-| Drag a task | Reorder the task list (the order survives window restarts) |
-| Right-click a task | Switch / Minimise / Close / Pin to taskbar |
-| Click a pinned launcher | Launch it |
+| Click an app button | Focus it (or the next window of that app); click again to minimise |
+| Hover an app button | Live window preview after a short dwell |
+| Drag an app button | Reorder the app group |
+| Right-click an app button | List the app's windows / close them / pin the app |
+| Click a pinned app | Launch it |
 | Click the clock | Calendar + quick actions |
+| Click the search box | Open Windows search |
+| Click the task-view button | Open Task View |
+| Click the widgets button | Open the Widgets board |
+| Click the bell | Open the notification centre |
+| Click the chevron | Open the hidden-icons flyout |
 | Click Show Desktop | Minimise everything |
 
 ## Configuration
@@ -83,12 +94,14 @@ Both files live in `%APPDATA%\winrust-taskbar\`:
 
 | Piece | Win32 used |
 | --- | --- |
-| Window | `CreateWindowExW` with `WS_EX_TOOLWINDOW \| WS_EX_TOPMOST`, `WS_POPUP` |
+| Window | `CreateWindowExW` with `WS_EX_TOOLWINDOW \| WS_EX_TOPMOST \| WS_EX_LAYERED` |
 | Per-monitor DPI | `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)` + `GetDpiForWindow` |
 | Task list | `EnumWindows` + `GetWindowTextW`, filtering tool and owned windows |
+| App grouping | `QueryFullProcessImageNameW` per window, grouped by executable path |
 | Icons | `WM_GETICON` / `GetClassLongW` / `ExtractIconExW`, each task owns a copy |
+| Frosted glass | `BitBlt` + `CAPTUREBLT` of the screen behind the bar, box blurred, then `UpdateLayeredWindow` |
 | Previews | `DwmRegisterThumbnail` + `DwmUpdateThumbnailProperties` |
-| Drawing | Double-buffered GDI: `CreateCompatibleDC` / `CreateCompatibleBitmap` / `BitBlt` |
+| Drawing | GDI into a 32-bit DIB section: `RoundRect`, `DrawIconEx`, `DrawTextW` |
 | Clock and calendar | `GetLocalTime` + a 1 s `WM_TIMER`, civil-date maths |
 | Focus | `SetForegroundWindow`, unlocked with the classic Alt-key trick |
 
@@ -96,8 +109,10 @@ Both files live in `%APPDATA%\winrust-taskbar\`:
 
 ```
 src/main.rs      entry point, window classes, message loop, timers
-src/state.rs     shared state, task/pin model, config persistence
+src/state.rs     shared state, app grouping, task/pin model, config persistence
 src/bar.rs       the taskbar bar: layout, painting, input, context menu
+src/canvas.rs    layered window canvas, screen capture and blur
+src/glyphs.rs    vector glyphs: search, bell, chevron, task view, widgets, logo
 src/preview.rs   hover previews (DWM thumbnails)
 src/flyout.rs    calendar and quick-actions panel
 src/util.rs      Win32 helpers: text, rounded rects, gradients, icons

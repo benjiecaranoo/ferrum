@@ -1,95 +1,135 @@
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
+use std::ptr::null_mut;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+use crate::canvas::Canvas;
 use crate::flyout;
+use crate::glyphs;
 use crate::preview;
 use crate::state::{AppState, Drag, DragKind, Hover};
 use crate::util::*;
 
 pub const BAR_HEIGHT: i32 = 48;
-const START_BUTTON: i32 = 48;
-const CLOCK_WIDTH: i32 = 92;
-const SHOW_DESKTOP: i32 = 12;
-const PIN_BUTTON: i32 = 40;
-const TASK_MIN_WIDTH: i32 = 64;
-const TASK_MAX_WIDTH: i32 = 190;
+const WIDGETS_BUTTON: i32 = 52;
+const START_BUTTON: i32 = 44;
+const ENTRY_WIDTH: i32 = 40;
+const SEARCH_WIDTH: i32 = 132;
+const TASK_VIEW: i32 = 40;
+const CHEVRON: i32 = 28;
+const BELL: i32 = 36;
+const CLOCK_WIDTH: i32 = 84;
+const SHOW_DESKTOP: i32 = 4;
 
-pub const COLOR_BAR_TOP: u32 = rgb(32, 32, 38);
-pub const COLOR_BAR_BOTTOM: u32 = rgb(22, 22, 26);
-pub const COLOR_BUTTON: u32 = rgb(46, 46, 54);
-pub const COLOR_HOVER: u32 = rgb(78, 78, 90);
-pub const COLOR_ACTIVE: u32 = rgb(62, 62, 72);
-pub const COLOR_ACCENT: u32 = rgb(76, 194, 255);
-pub const COLOR_TEXT: u32 = rgb(238, 238, 242);
-pub const COLOR_DIM: u32 = rgb(158, 158, 170);
+pub const COLOR_ACCENT: u32 = rgb(96, 184, 255);
+pub const COLOR_TEXT: u32 = rgb(240, 240, 245);
+pub const COLOR_DIM: u32 = rgb(165, 165, 178);
+pub const COLOR_HOVER: u32 = rgb(255, 255, 255);
 
 /// Compute the geometry of one bar and cache the hit-test rectangles.
 pub fn layout(bar: &mut crate::state::Bar, width: i32, height: i32) {
     let scale = bar.scale;
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
 
-    bar.start_rect = RECT { left: 0, top: 0, right: px(START_BUTTON), bottom: height };
+    // Far left: widgets launcher.
+    bar.widgets_rect = RECT {
+        left: 0,
+        top: 0,
+        right: px(WIDGETS_BUTTON),
+        bottom: height,
+    };
+
+    // Far right: the system tray cluster.
+    let desktop = px(SHOW_DESKTOP);
     bar.desktop_rect = RECT {
-        left: width - px(SHOW_DESKTOP),
+        left: width - desktop,
         top: 0,
         right: width,
         bottom: height,
     };
+    let clock_w = px(CLOCK_WIDTH);
     bar.clock_rect = RECT {
-        left: width - px(SHOW_DESKTOP + CLOCK_WIDTH),
+        left: width - desktop - clock_w,
         top: 0,
-        right: width - px(SHOW_DESKTOP),
+        right: width - desktop,
+        bottom: height,
+    };
+    let bell_w = px(BELL);
+    bar.bell_rect = RECT {
+        left: bar.clock_rect.left - bell_w,
+        top: 0,
+        right: bar.clock_rect.left,
+        bottom: height,
+    };
+    let chev_w = px(CHEVRON);
+    bar.chevron_rect = RECT {
+        left: bar.bell_rect.left - chev_w,
+        top: 0,
+        right: bar.bell_rect.left,
+        bottom: height,
+    };
+    let search_w = px(SEARCH_WIDTH);
+    bar.search_rect = RECT {
+        left: bar.chevron_rect.left - search_w,
+        top: (height - px(32)) / 2,
+        right: bar.chevron_rect.left,
+        bottom: (height + px(32)) / 2,
+    };
+
+    // Centred group: start button plus one button per app.
+    let group_width = px(START_BUTTON) + bar.entries.len() as i32 * px(ENTRY_WIDTH);
+    let group_left = (width - group_width) / 2;
+
+    bar.entry_rects.clear();
+    let mut x = group_left + px(START_BUTTON);
+    for _ in &bar.entries {
+        bar.entry_rects.push(RECT {
+            left: x,
+            top: 0,
+            right: x + px(ENTRY_WIDTH),
+            bottom: height,
+        });
+        x += px(ENTRY_WIDTH);
+    }
+    // The start button sits immediately before the app buttons.
+    let start_left = group_left;
+    bar.start_rect = RECT {
+        left: start_left,
+        top: 0,
+        right: start_left + px(START_BUTTON),
         bottom: height,
     };
 
-    // Pinned launchers: one slot per global pin.
-    bar.pin_rects.clear();
-    let mut x = px(START_BUTTON);
-    let pin_count = bar.pin_count;
-    for _ in 0..pin_count {
-        bar.pin_rects.push(RECT { left: x, top: 0, right: x + px(PIN_BUTTON), bottom: height });
-        x += px(PIN_BUTTON);
-    }
-
-    // Task buttons.
-    let task_left = if pin_count == 0 {
-        px(START_BUTTON)
-    } else {
-        x + px(8)
+    // Task view lives just right of the centred group.
+    bar.taskview_rect = RECT {
+        left: group_left + group_width + px(6),
+        top: 0,
+        right: group_left + group_width + px(6) + px(TASK_VIEW),
+        bottom: height,
     };
-    let available = bar.clock_rect.left - task_left;
-    let count = bar.tasks.len() as i32;
-    let btn_w = if count > 0 {
-        let mut w = available / count;
-        if w > px(TASK_MAX_WIDTH) {
-            w = px(TASK_MAX_WIDTH);
-        }
-        if w < px(TASK_MIN_WIDTH) {
-            w = px(TASK_MIN_WIDTH);
-        }
-        w
-    } else {
-        0
-    };
-
-    bar.task_rects.clear();
-    for i in 0..count {
-        bar.task_rects.push(RECT {
-            left: task_left + btn_w * i,
-            top: 0,
-            right: task_left + btn_w * (i + 1),
-            bottom: height,
-        });
-    }
 }
 
 /// Which interactive element sits under the cursor.
 pub fn hit_test(bar: &crate::state::Bar, x: i32, y: i32) -> Hover {
+    if point_in(&bar.widgets_rect, x, y) {
+        return Hover::Widgets;
+    }
     if point_in(&bar.start_rect, x, y) {
         return Hover::Start;
+    }
+    if point_in(&bar.search_rect, x, y) {
+        return Hover::Search;
+    }
+    if point_in(&bar.taskview_rect, x, y) {
+        return Hover::TaskView;
+    }
+    if point_in(&bar.chevron_rect, x, y) {
+        return Hover::Chevron;
+    }
+    if point_in(&bar.bell_rect, x, y) {
+        return Hover::Bell;
     }
     if point_in(&bar.clock_rect, x, y) {
         return Hover::Clock;
@@ -97,14 +137,9 @@ pub fn hit_test(bar: &crate::state::Bar, x: i32, y: i32) -> Hover {
     if point_in(&bar.desktop_rect, x, y) {
         return Hover::Desktop;
     }
-    for (i, rect) in bar.pin_rects.iter().enumerate() {
+    for (i, rect) in bar.entry_rects.iter().enumerate() {
         if point_in(rect, x, y) {
-            return Hover::Pin(i);
-        }
-    }
-    for (i, rect) in bar.task_rects.iter().enumerate() {
-        if point_in(rect, x, y) {
-            return Hover::Task(i);
+            return Hover::Entry(i);
         }
     }
     Hover::None
@@ -124,45 +159,54 @@ fn hover_alpha(bar: &crate::state::Bar, target: Hover) -> f32 {
     }
 }
 
-pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
+/// Draw the whole bar into a layered canvas and push it to the screen.
+pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     let Some(index) = st.bar_index_of(hwnd) else {
         return;
     };
 
-    let mut ps: PAINTSTRUCT = std::mem::zeroed();
-    let hdc = BeginPaint(hwnd, &mut ps);
-    if hdc.is_null() {
-        return;
-    }
-    let mut client: RECT = std::mem::zeroed();
-    GetClientRect(hwnd, &mut client);
-    let width = client.right - client.left;
-    let height = client.bottom - client.top;
+    let mut window_rect: RECT = std::mem::zeroed();
+    GetWindowRect(hwnd, &mut window_rect);
+    let width = window_rect.right - window_rect.left;
+    let height = window_rect.bottom - window_rect.top;
     if width <= 0 || height <= 0 {
-        EndPaint(hwnd, &ps);
         return;
     }
 
-    st.bars[index].pin_count = st.pins.len();
     layout(&mut st.bars[index], width, height);
+    let scale = st.bars[index].scale;
+    let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
 
-    let bar = &st.bars[index];
-    let tasks = &st.tasks;
-    let pins = &st.pins;
+    let Some(mut canvas) = Canvas::new(width, height) else {
+        return;
+    };
+    let dc = canvas.dc;
 
-    let mem_dc = CreateCompatibleDC(hdc);
-    let bmp = CreateCompatibleBitmap(hdc, width, height);
-    let old_bmp = SelectObject(mem_dc, bmp as HGDIOBJ);
+    // Frosted glass: blur whatever is behind the bar and tint it. The capture
+    // is cached, because grabbing the screen every frame is wasteful.
+    st.bars[index].backdrop_age += 1;
+    if st.bars[index].backdrop.is_none() || st.bars[index].backdrop_age > 12 {
+        st.bars[index].backdrop = crate::canvas::capture_blurred(
+            window_rect.left,
+            window_rect.top - height,
+            width,
+            height,
+            12,
+        );
+        st.bars[index].backdrop_age = 0;
+    }
+    if let Some(pixels) = st.bars[index].backdrop.clone() {
+        canvas.blit_tinted(&pixels, (22, 22, 26), 0.78);
+    } else {
+        fill_gradient(
+            dc,
+            &RECT { left: 0, top: 0, right: width, bottom: height },
+            rgb(28, 28, 33),
+            rgb(20, 20, 24),
+        );
+    }
 
-    fill_gradient(
-        mem_dc,
-        &RECT { left: 0, top: 0, right: width, bottom: height },
-        COLOR_BAR_TOP,
-        COLOR_BAR_BOTTOM,
-    );
-
-    let dpi = bar.dpi;
-    let px = |v: i32| -> i32 { (v as f64 * bar.scale).round() as i32 };
+    let dpi = st.bars[index].dpi;
     let font = CreateFontW(
         -(9 * dpi as i32 / 72),
         0,
@@ -196,65 +240,78 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         wide("Segoe UI Semibold").as_ptr(),
     );
 
+    let bar = &st.bars[index];
+    let entries = bar.entries.len();
+
+    // Widgets launcher.
+    {
+        let alpha = hover_alpha(&bar, Hover::Widgets);
+        if alpha > 0.0 {
+            fill_round_rect(
+                dc,
+                &RECT {
+                    left: px(6),
+                    top: px(6),
+                    right: px(WIDGETS_BUTTON - 6),
+                    bottom: height - px(6),
+                },
+                px(7),
+                mix(rgb(40, 40, 46), COLOR_HOVER, alpha * 0.18),
+            );
+        }
+        glyphs::widgets(dc, COLOR_DIM, px(WIDGETS_BUTTON / 2), height / 2, px(18));
+    }
+
     // Start button.
     {
-        let alpha = hover_alpha(bar, Hover::Start);
+        let alpha = hover_alpha(&bar, Hover::Start);
         if alpha > 0.0 {
             fill_round_rect(
-                mem_dc,
+                dc,
                 &RECT {
-                    left: px(4),
+                    left: bar.start_rect.left + px(2),
                     top: px(4),
-                    right: px(START_BUTTON - 4),
+                    right: bar.start_rect.right - px(2),
                     bottom: height - px(4),
                 },
                 px(7),
-                mix(COLOR_BAR_TOP, COLOR_HOVER, alpha),
+                mix(rgb(40, 40, 46), COLOR_HOVER, alpha * 0.18),
             );
         }
-        let s = px(20);
-        let x = px(14);
-        let y = (height - s) / 2;
-        let pen = CreatePen(PS_SOLID, 1, COLOR_TEXT);
-        let old_pen = SelectObject(mem_dc, pen as HGDIOBJ);
-        let brush = CreateSolidBrush(COLOR_TEXT);
-        let old_brush = SelectObject(mem_dc, brush as HGDIOBJ);
-        let g = s / 4;
-        for (ox, oy) in [(0, 0), (g + 1, 0), (0, g + 1), (g + 1, g + 1)] {
-            Rectangle(mem_dc, x + ox, y + oy, x + ox + g, y + oy + g);
-        }
-        SelectObject(mem_dc, old_pen);
-        SelectObject(mem_dc, old_brush);
-        DeleteObject(pen as HGDIOBJ);
-        DeleteObject(brush as HGDIOBJ);
+        let s = px(19);
+        glyphs::windows_logo(dc, COLOR_TEXT, bar.start_rect.left + px(START_BUTTON) / 2, height / 2, s);
     }
 
-    // Pinned launchers.
-    for (i, rect) in bar.pin_rects.iter().enumerate() {
-        let alpha = hover_alpha(bar, Hover::Pin(i));
-        if alpha > 0.0 {
-            fill_round_rect(
-                mem_dc,
-                &RECT {
-                    left: rect.left + px(3),
-                    top: px(4),
-                    right: rect.right - px(3),
-                    bottom: height - px(4),
-                },
-                px(7),
-                mix(COLOR_BAR_TOP, COLOR_HOVER, alpha),
-            );
-        }
-        let Some(pin) = pins.get(i) else {
+    // App buttons: icons only, like Windows 11.
+    for i in 0..entries {
+        let Some(rect) = bar.entry_rects.get(i).copied() else {
             continue;
         };
-        if !pin.icon.is_null() {
-            let s = px(20);
+        let Some(entry) = bar.entries.get(i) else {
+            continue;
+        };
+        let alpha = hover_alpha(&bar, Hover::Entry(i));
+        if alpha > 0.0 {
+            fill_round_rect(
+                dc,
+                &RECT {
+                    left: rect.left + px(2),
+                    top: px(5),
+                    right: rect.right - px(2),
+                    bottom: height - px(5),
+                },
+                px(7),
+                mix(rgb(44, 44, 50), COLOR_HOVER, alpha * 0.2),
+            );
+        }
+
+        if !entry.icon.is_null() {
+            let s = px(24);
             DrawIconEx(
-                mem_dc,
+                dc,
                 rect.left + (rect.right - rect.left - s) / 2,
-                (height - s) / 2,
-                pin.icon,
+                (height - s) / 2 - px(2),
+                entry.icon,
                 s,
                 s,
                 0,
@@ -262,183 +319,239 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 DI_NORMAL,
             );
         }
-    }
 
-    // Task buttons.
-    for (i, rect) in bar.task_rects.iter().enumerate() {
-        let alpha = hover_alpha(bar, Hover::Task(i));
-        let Some(&task_index) = bar.tasks.get(i) else {
-            continue;
-        };
-        let Some(task) = tasks.get(task_index) else {
-            continue;
-        };
-        let focused = GetForegroundWindow() == task.hwnd;
-
-        let base = if focused { COLOR_ACTIVE } else { COLOR_BUTTON };
-        fill_round_rect(
-            mem_dc,
-            &RECT {
-                left: rect.left + px(2),
-                top: px(4),
-                right: rect.right - px(2),
-                bottom: height - px(4),
-            },
-            px(7),
-            mix(base, COLOR_HOVER, alpha),
-        );
-
-        if focused {
-            let accent = CreateSolidBrush(COLOR_ACCENT);
-            let mut line = RECT {
-                left: rect.left + px(8),
-                top: height - px(6),
-                right: rect.right - px(8),
-                bottom: height - px(3),
+        // Running indicator: a wide accent bar for the focused app, a thin
+        // line for the others, exactly like Windows 11.
+        if !entry.tasks.is_empty() {
+            let cx = rect.left + (rect.right - rect.left) / 2;
+            let (w, color) = if entry.focused {
+                (px(16), COLOR_ACCENT)
+            } else {
+                (px(6), rgb(150, 150, 160))
             };
-            FillRect(mem_dc, &mut line, accent);
-            DeleteObject(accent as HGDIOBJ);
+            let brush = CreateSolidBrush(color);
+            let mut line = RECT {
+                left: cx - w / 2,
+                top: height - px(9),
+                right: cx + w / 2,
+                bottom: height - px(6),
+            };
+            FillRect(dc, &mut line, brush);
+            DeleteObject(brush as HGDIOBJ);
         }
 
-        if !task.icon.is_null() {
-            let s = px(20);
-            DrawIconEx(
-                mem_dc,
-                rect.left + px(7),
-                (height - s) / 2,
-                task.icon,
-                s,
-                s,
-                0,
-                std::ptr::null_mut(),
-                DI_NORMAL,
-            );
+        // Window count badge.
+        if entry.tasks.len() > 1 {
+            let count = format!("{}", entry.tasks.len());
+            let badge_w = px(14);
+            let mut tr = RECT {
+                left: rect.right - badge_w - px(2),
+                top: px(4),
+                right: rect.right - px(1),
+                bottom: px(18),
+            };
+            draw_text(dc, &count, &mut tr, font_bold, COLOR_DIM, true);
         }
-
-        let mut tr = RECT {
-            left: rect.left + px(31),
-            top: 0,
-            right: rect.right - px(6),
-            bottom: height,
-        };
-        let color = if focused { COLOR_TEXT } else { COLOR_DIM };
-        draw_text(mem_dc, &task.title, &mut tr, font, color, false);
     }
 
-    // Clock and date.
+    // Task view button.
     {
-        let alpha = hover_alpha(bar, Hover::Clock);
+        let alpha = hover_alpha(&bar, Hover::TaskView);
         if alpha > 0.0 {
             fill_round_rect(
-                mem_dc,
+                dc,
+                &RECT {
+                    left: bar.taskview_rect.left + px(2),
+                    top: px(5),
+                    right: bar.taskview_rect.right - px(2),
+                    bottom: height - px(5),
+                },
+                px(7),
+                mix(rgb(40, 40, 46), COLOR_HOVER, alpha * 0.18),
+            );
+        }
+        glyphs::task_view(
+            dc,
+            COLOR_DIM,
+            bar.taskview_rect.left + (bar.taskview_rect.right - bar.taskview_rect.left) / 2,
+            height / 2,
+            px(18),
+        );
+    }
+
+    // Search pill.
+    {
+        let alpha = hover_alpha(&bar, Hover::Search);
+        let rect = bar.search_rect;
+        fill_round_rect(
+            dc,
+            &rect,
+            px(16),
+            mix(rgb(48, 48, 54), COLOR_HOVER, alpha * 0.16),
+        );
+        glyphs::search(dc, COLOR_DIM, rect.left + px(18), (rect.top + rect.bottom) / 2, px(13));
+        let mut tr = RECT {
+            left: rect.left + px(32),
+            top: rect.top,
+            right: rect.right - px(10),
+            bottom: rect.bottom,
+        };
+        draw_text(dc, "Search", &mut tr, font, COLOR_DIM, false);
+    }
+
+    // Tray: hidden icons, notifications, clock.
+    {
+        let alpha = hover_alpha(&bar, Hover::Chevron);
+        if alpha > 0.0 {
+            fill_round_rect(
+                dc,
+                &RECT {
+                    left: bar.chevron_rect.left,
+                    top: px(5),
+                    right: bar.chevron_rect.right,
+                    bottom: height - px(5),
+                },
+                px(6),
+                mix(rgb(40, 40, 46), COLOR_HOVER, alpha * 0.18),
+            );
+        }
+        glyphs::chevron_up(
+            dc,
+            COLOR_DIM,
+            bar.chevron_rect.left + (bar.chevron_rect.right - bar.chevron_rect.left) / 2,
+            height / 2,
+            px(12),
+        );
+    }
+    {
+        let alpha = hover_alpha(&bar, Hover::Bell);
+        if alpha > 0.0 {
+            fill_round_rect(
+                dc,
+                &RECT {
+                    left: bar.bell_rect.left,
+                    top: px(5),
+                    right: bar.bell_rect.right,
+                    bottom: height - px(5),
+                },
+                px(6),
+                mix(rgb(40, 40, 46), COLOR_HOVER, alpha * 0.18),
+            );
+        }
+        glyphs::bell(
+            dc,
+            COLOR_DIM,
+            bar.bell_rect.left + (bar.bell_rect.right - bar.bell_rect.left) / 2,
+            height / 2,
+            px(16),
+        );
+    }
+    {
+        let alpha = hover_alpha(&bar, Hover::Clock);
+        if alpha > 0.0 {
+            fill_round_rect(
+                dc,
                 &RECT {
                     left: bar.clock_rect.left + px(2),
-                    top: px(4),
+                    top: px(5),
                     right: bar.clock_rect.right - px(2),
-                    bottom: height - px(4),
+                    bottom: height - px(5),
                 },
                 px(7),
-                mix(COLOR_BAR_TOP, COLOR_HOVER, alpha),
+                mix(rgb(40, 40, 46), COLOR_HOVER, alpha * 0.18),
             );
         }
-        let mut st_time: SYSTEMTIME = std::mem::zeroed();
-        GetLocalTime(&mut st_time);
-        let clock = format!("{:02}:{:02}", st_time.wHour, st_time.wMinute);
+        let mut now: SYSTEMTIME = std::mem::zeroed();
+        GetLocalTime(&mut now);
+        let clock = format!("{:02}:{:02}", now.wHour, now.wMinute);
         let date = format!(
             "{:02}/{:02}/{:04}",
-            st_time.wDay, st_time.wMonth, st_time.wYear
+            now.wDay, now.wMonth, now.wYear
         );
         let half = height / 2;
         let mut r1 = bar.clock_rect;
         r1.bottom = half;
-        draw_text(mem_dc, &clock, &mut r1, font_bold, COLOR_TEXT, true);
+        draw_text(dc, &clock, &mut r1, font_bold, COLOR_TEXT, true);
         let mut r2 = bar.clock_rect;
         r2.top = half;
-        draw_text(mem_dc, &date, &mut r2, font, COLOR_DIM, true);
+        draw_text(dc, &date, &mut r2, font, COLOR_DIM, true);
     }
 
-    // Show desktop.
+    // Show desktop sliver.
     {
-        let alpha = hover_alpha(bar, Hover::Desktop);
-        if alpha > 0.0 {
-            fill_round_rect(
-                mem_dc,
-                &RECT {
-                    left: bar.desktop_rect.left + px(2),
-                    top: px(4),
-                    right: bar.desktop_rect.right - px(2),
-                    bottom: height - px(4),
-                },
-                px(7),
-                mix(COLOR_BAR_TOP, COLOR_HOVER, alpha),
-            );
-        }
-        let pen = CreatePen(PS_SOLID, 1, COLOR_DIM);
-        let old_pen = SelectObject(mem_dc, pen as HGDIOBJ);
+        let pen = CreatePen(PS_SOLID, 1, rgb(90, 90, 100));
+        let old = SelectObject(dc, pen as HGDIOBJ);
         Rectangle(
-            mem_dc,
-            bar.desktop_rect.left + px(4),
-            px(6),
-            bar.desktop_rect.right - px(3),
-            height - px(6),
+            dc,
+            bar.desktop_rect.left + px(1),
+            px(8),
+            bar.desktop_rect.right - px(1),
+            height - px(8),
         );
-        SelectObject(mem_dc, old_pen);
+        SelectObject(dc, old);
         DeleteObject(pen as HGDIOBJ);
     }
 
-    BitBlt(hdc, 0, 0, width, height, mem_dc, 0, 0, SRCCOPY);
-    SelectObject(mem_dc, old_bmp);
-    DeleteObject(bmp as HGDIOBJ);
-    DeleteDC(mem_dc);
     DeleteObject(font as HGDIOBJ);
     DeleteObject(font_bold as HGDIOBJ);
 
-    EndPaint(hwnd, &ps);
+    canvas.apply_shape(0, 255);
+    canvas.present(hwnd, window_rect.left, window_rect.top, 255);
 }
 
 /// Move a task to a new slot in this bar's order.
-pub fn reorder_tasks(st: &mut AppState, bar_index: usize, from: usize, to: usize) {
+pub fn reorder_entries(st: &mut AppState, bar_index: usize, from: usize, to: usize) {
     if from == to {
         return;
     }
     let bar = &mut st.bars[bar_index];
-    if from >= bar.task_order.len() || to >= bar.task_order.len() {
+    if from >= bar.entries.len() || to >= bar.entries.len() {
         return;
     }
-    bar.task_order.swap(from, to);
-    let hwnds = bar.task_order.clone();
-    bar.tasks = hwnds
+    bar.entries.swap(from, to);
+}
+
+pub unsafe fn activate_entry(st: &mut AppState, bar_index: usize, slot: usize) {
+    let Some(entry) = st.bars[bar_index].entries.get(slot) else {
+        return;
+    };
+    if entry.tasks.is_empty() {
+        // A pinned app that is not running: launch it.
+        if let Some(pin_index) = entry.pin {
+            if let Some(pin) = st.pins.get(pin_index) {
+                let path = pin.path.clone();
+                launch(&path);
+            }
+        }
+        return;
+    }
+
+    if entry.tasks.len() == 1 {
+        let hwnd = st.tasks[entry.tasks[0]].hwnd;
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+            press_keys(&[VK_MENU]);
+            SetForegroundWindow(hwnd);
+        } else if GetForegroundWindow() == hwnd {
+            ShowWindow(hwnd, SW_MINIMIZE);
+        } else {
+            press_keys(&[VK_MENU]);
+            SetForegroundWindow(hwnd);
+        }
+        return;
+    }
+
+    // Several windows: cycle to the next one, like Windows 11 does.
+    let focused = st.tasks[entry.tasks[0]].hwnd;
+    let next = entry
+        .tasks
         .iter()
-        .filter_map(|h| st.tasks.iter().position(|t| t.hwnd == *h))
-        .collect();
-}
-
-/// Move a pinned launcher to a new slot.
-pub fn reorder_pins(st: &mut AppState, from: usize, to: usize) {
-    if from == to {
-        return;
-    }
-    if from >= st.pins.len() || to >= st.pins.len() {
-        return;
-    }
-    st.pins.swap(from, to);
-    st.save_pins();
-}
-
-pub unsafe fn activate_task(st: &mut AppState, bar_index: usize, slot: usize) {
-    let Some(&task_index) = st.bars[bar_index].tasks.get(slot) else {
-        return;
-    };
-    let Some(hwnd) = st.tasks.get(task_index).map(|t| t.hwnd) else {
-        return;
-    };
-    if IsIconic(hwnd) != 0 {
-        ShowWindow(hwnd, SW_RESTORE);
-        press_keys(&[VK_MENU]);
-        SetForegroundWindow(hwnd);
-    } else if GetForegroundWindow() == hwnd {
-        ShowWindow(hwnd, SW_MINIMIZE);
-    } else {
+        .map(|&t| st.tasks[t].hwnd)
+        .find(|&h| h != focused);
+    if let Some(hwnd) = next {
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
         press_keys(&[VK_MENU]);
         SetForegroundWindow(hwnd);
     }
@@ -454,42 +567,92 @@ pub unsafe fn open_start_menu() {
     press_keys(&[VK_LWIN]);
 }
 
-pub unsafe fn launch_pin(st: &AppState, slot: usize) {
-    let Some(pin) = st.pins.get(slot) else {
-        return;
-    };
-    launch(&pin.path);
+pub unsafe fn open_search() {
+    press_keys(&[VK_LWIN, 0x53]);
 }
 
-const MENU_SWITCH: usize = 1001;
-const MENU_MINIMIZE: usize = 1002;
-const MENU_CLOSE: usize = 1003;
-const MENU_PIN: usize = 1004;
+pub unsafe fn open_task_view() {
+    press_keys(&[VK_LWIN, VK_TAB]);
+}
 
-/// Right-click menu for a task button.
-pub unsafe fn task_context_menu(hwnd: HWND, st: &mut AppState, bar_index: usize, slot: usize) {
-    let Some(&task_index) = st.bars[bar_index].tasks.get(slot) else {
+pub unsafe fn open_widgets() {
+    press_keys(&[VK_LWIN, 0x57]);
+}
+
+pub unsafe fn open_notification_centre() {
+    press_keys(&[VK_LWIN, 0x41]);
+}
+
+/// Bring up the shell's own "hidden icons" flyout.
+pub unsafe fn open_tray_overflow() {
+    let shell = FindWindowW(wide("NotifyIconOverflowWindow").as_ptr(), null_mut());
+    if !shell.is_null() {
+        ShowWindow(shell, SW_SHOW);
+        return;
+    }
+    press_keys(&[VK_LWIN, 0x42]);
+}
+
+const MENU_SEPARATOR: usize = 0;
+const MENU_CLOSE_ALL: usize = 1002;
+const MENU_PIN_BASE: usize = 1100;
+const MENU_WINDOW_BASE: usize = 2000;
+
+/// Right-click menu for an app button.
+pub unsafe fn entry_context_menu(hwnd: HWND, st: &mut AppState, bar_index: usize, slot: usize) {
+    let Some(entry) = st.bars[bar_index].entries.get(slot) else {
         return;
     };
-    let Some(task) = st.tasks.get(task_index) else {
-        return;
-    };
-    let title = task.title.clone();
-    let target = task.hwnd;
-    let path = exe_path(target);
-    let pinned = st.pins.iter().any(|p| p.path.eq_ignore_ascii_case(&path));
+    let tasks = entry.tasks.clone();
+    let pin_index = entry.pin;
+    let title = st
+        .tasks
+        .get(tasks.first().copied().unwrap_or(0))
+        .map(|t| t.title.clone())
+        .unwrap_or_default();
 
     let menu = CreatePopupMenu();
-    let header = wide(&format!("  {}", title));
-    AppendMenuW(menu, MF_STRING, MENU_SWITCH, header.as_ptr());
-    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-    AppendMenuW(menu, MF_STRING, MENU_MINIMIZE, wide("Minimise").as_ptr());
-    AppendMenuW(menu, MF_STRING, MENU_CLOSE, wide("Close").as_ptr());
-    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-    if pinned {
-        AppendMenuW(menu, MF_STRING, MENU_PIN, wide("Unpin from taskbar").as_ptr());
+    if tasks.len() > 1 {
+        for (i, &task_index) in tasks.iter().enumerate() {
+            let Some(task) = st.tasks.get(task_index) else {
+                continue;
+            };
+            let label = wide(&format!("  {}", task.title));
+            AppendMenuW(menu, MF_STRING, MENU_WINDOW_BASE + i, label.as_ptr());
+        }
+        AppendMenuW(menu, MF_SEPARATOR, MENU_SEPARATOR, std::ptr::null());
     } else {
-        AppendMenuW(menu, MF_STRING, MENU_PIN, wide("Pin to taskbar").as_ptr());
+        let header = wide(&format!("  {}", title));
+        AppendMenuW(menu, MF_STRING, MENU_WINDOW_BASE, header.as_ptr());
+        AppendMenuW(menu, MF_SEPARATOR, MENU_SEPARATOR, std::ptr::null());
+    }
+
+    if !tasks.is_empty() {
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_CLOSE_ALL,
+            wide(if tasks.len() > 1 {
+                "Close all windows"
+            } else {
+                "Close window"
+            })
+            .as_ptr(),
+        );
+    }
+    AppendMenuW(menu, MF_SEPARATOR, MENU_SEPARATOR, std::ptr::null());
+
+    match pin_index {
+        Some(idx) => {
+            let label = wide(&format!("Unpin {}", st.pins[idx].label));
+            AppendMenuW(menu, MF_STRING, MENU_PIN_BASE + idx, label.as_ptr());
+        }
+        None => {
+            if let Some(&task_index) = tasks.first() {
+                let label = wide("Pin to taskbar");
+                AppendMenuW(menu, MF_STRING, MENU_PIN_BASE + task_index, label.as_ptr());
+            }
+        }
     }
 
     let mut point: POINT = std::mem::zeroed();
@@ -507,20 +670,38 @@ pub unsafe fn task_context_menu(hwnd: HWND, st: &mut AppState, bar_index: usize,
     PostMessageW(hwnd, WM_NULL, 0, 0);
     DestroyMenu(menu);
 
-    match cmd as usize {
-        MENU_SWITCH => {
+    let cmd = cmd as usize;
+    if cmd >= MENU_WINDOW_BASE && cmd < MENU_WINDOW_BASE + tasks.len() {
+        if let Some(&task_index) = tasks.get(cmd - MENU_WINDOW_BASE) {
+            let target = st.tasks[task_index].hwnd;
             ShowWindow(target, SW_RESTORE);
             press_keys(&[VK_MENU]);
             SetForegroundWindow(target);
         }
-        MENU_MINIMIZE => {
-            let _ = ShowWindow(target, SW_MINIMIZE);
+        return;
+    }
+    if cmd == MENU_CLOSE_ALL {
+        for &task_index in &tasks {
+            let target = st.tasks[task_index].hwnd;
+            PostMessageW(target, WM_CLOSE, 0, 0);
         }
-        MENU_CLOSE => {
-            let _ = PostMessageW(target, WM_CLOSE, 0, 0);
+        return;
+    }
+    if cmd >= MENU_PIN_BASE {
+        if pin_index.is_some() {
+            if let Some(idx) = pin_index {
+                let path = st.pins[idx].path.clone();
+                if let Some(pos) = st.pins.iter().position(|p| p.path == path) {
+                    let pin = st.pins.remove(pos);
+                    if !pin.icon.is_null() {
+                        DestroyIcon(pin.icon);
+                    }
+                    st.save_pins();
+                }
+            }
+        } else if let Some(&task_index) = tasks.first() {
+            st.toggle_pin(task_index);
         }
-        MENU_PIN => st.toggle_pin(task_index),
-        _ => {}
     }
 }
 
@@ -528,16 +709,20 @@ pub unsafe fn task_context_menu(hwnd: HWND, st: &mut AppState, bar_index: usize,
 pub unsafe fn on_left_down(hwnd: HWND, st: &mut AppState, bar_index: usize, x: i32, y: i32) {
     let target = hit_test(&st.bars[bar_index], x, y);
     match target {
+        Hover::Widgets => open_widgets(),
         Hover::Start => open_start_menu(),
+        Hover::Search => open_search(),
+        Hover::TaskView => open_task_view(),
+        Hover::Chevron => open_tray_overflow(),
+        Hover::Bell => open_notification_centre(),
         Hover::Clock => flyout::toggle_flyout(st, bar_index),
         Hover::Desktop => show_desktop(st),
-        Hover::Pin(slot) => {
-            launch_pin(st, slot);
-            st.bars[bar_index].drag = Some(Drag { kind: DragKind::Pin, from: slot, to: slot });
-            let _ = SetCapture(hwnd);
-        }
-        Hover::Task(slot) => {
-            st.bars[bar_index].drag = Some(Drag { kind: DragKind::Task, from: slot, to: slot });
+        Hover::Entry(slot) => {
+            st.bars[bar_index].drag = Some(Drag {
+                kind: DragKind::Entry,
+                from: slot,
+                to: slot,
+            });
             let _ = SetCapture(hwnd);
         }
         Hover::None => {}
@@ -554,25 +739,11 @@ pub unsafe fn on_mouse_move(st: &mut AppState, bar_index: usize, x: i32, y: i32)
     }
 
     if let Some(drag) = st.bars[bar_index].drag {
-        match drag.kind {
-            DragKind::Task => {
-                if let Hover::Task(slot) = target {
-                    if slot != drag.to {
-                        reorder_tasks(st, bar_index, drag.to, slot);
-                        if let Some(d) = st.bars[bar_index].drag.as_mut() {
-                            d.to = slot;
-                        }
-                    }
-                }
-            }
-            DragKind::Pin => {
-                if let Hover::Pin(slot) = target {
-                    if slot != drag.to {
-                        reorder_pins(st, drag.to, slot);
-                        if let Some(d) = st.bars[bar_index].drag.as_mut() {
-                            d.to = slot;
-                        }
-                    }
+        if let Hover::Entry(slot) = target {
+            if slot != drag.to {
+                reorder_entries(st, bar_index, drag.to, slot);
+                if let Some(d) = st.bars[bar_index].drag.as_mut() {
+                    d.to = slot;
                 }
             }
         }
@@ -583,11 +754,11 @@ pub unsafe fn on_left_up(st: &mut AppState, bar_index: usize, x: i32, y: i32) {
     let dragged = st.bars[bar_index].drag.take();
     ReleaseCapture();
     if let Some(drag) = dragged {
-        if drag.kind == DragKind::Task {
+        if drag.kind == DragKind::Entry {
             let same = hit_test(&st.bars[bar_index], x, y);
-            if let Hover::Task(slot) = same {
+            if let Hover::Entry(slot) = same {
                 if slot == drag.from {
-                    activate_task(st, bar_index, slot);
+                    activate_entry(st, bar_index, slot);
                 }
             }
         }
