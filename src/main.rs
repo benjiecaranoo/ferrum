@@ -215,6 +215,7 @@ unsafe extern "system" fn controller_wnd_proc(
                 }
                 TIMER_REFRESH => {
                     with_state(|st| {
+                        st.wifi = util::network_is_wifi();
                         st.refresh_tasks();
                     });
                     render_bars();
@@ -344,12 +345,10 @@ fn main() {
                     anim_prev: 0.0,
                     drag: None,
                     start_rect: std::mem::zeroed(),
-                    widgets_rect: std::mem::zeroed(),
                     search_rect: std::mem::zeroed(),
                     taskview_rect: std::mem::zeroed(),
                     chevron_rect: std::mem::zeroed(),
                     quick_rect: std::mem::zeroed(),
-                    bell_rect: std::mem::zeroed(),
                     clock_rect: std::mem::zeroed(),
                     desktop_rect: std::mem::zeroed(),
                     entry_rects: Vec::new(),
@@ -364,6 +363,7 @@ fn main() {
         with_state(|st| {
             st.preview.hwnd = preview_hwnd;
             st.flyout.hwnd = flyout_hwnd;
+            st.wifi = util::network_is_wifi();
             st.refresh_tasks();
         });
 

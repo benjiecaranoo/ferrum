@@ -13,22 +13,17 @@ use crate::state::{AppState, Drag, DragKind, Hover};
 use crate::util::*;
 
 pub const BAR_HEIGHT: i32 = 48;
-const START_BUTTON: i32 = 48;
-const SEARCH_WIDTH: i32 = 200;
-const SEARCH_HEIGHT: i32 = 32;
-const TASK_VIEW: i32 = 48;
-const WIDGETS_BUTTON: i32 = 48;
-const ENTRY_WIDTH: i32 = 46;
-const ENTRY_GAP: i32 = 8;
-const CHEVRON: i32 = 28;
-const QUICK_SETTINGS: i32 = 84;
-const BELL: i32 = 36;
-const CLOCK_WIDTH: i32 = 84;
+const START_BUTTON: i32 = 44;
+const SEARCH_BUTTON: i32 = 44;
+const TASK_VIEW: i32 = 44;
+const ENTRY_WIDTH: i32 = 44;
+const CHEVRON: i32 = 32;
+const QUICK_SETTINGS: i32 = 60;
+const QUICK_GAP: i32 = 14;
+const CLOCK_WIDTH: i32 = 86;
 const SHOW_DESKTOP: i32 = 4;
 
-pub const COLOR_ACCENT: u32 = rgb(96, 184, 255);
-pub const COLOR_START: u32 = rgb(76, 194, 255);
-pub const COLOR_TEXT: u32 = rgb(240, 240, 245);
+pub const COLOR_TEXT: u32 = rgb(255, 255, 255);
 pub const COLOR_HOVER: u32 = rgb(255, 255, 255);
 
 /// Compute the geometry of one bar and cache the hit-test rectangles.
@@ -37,7 +32,7 @@ pub fn layout(bar: &mut crate::state::Bar, width: i32, height: i32) {
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
 
     // System tray, laid out from the right edge inwards the way Windows 11
-    // does: [show desktop][bell][clock + date][quick settings][chevron].
+    // does: [show desktop][clock + date][network + volume][hidden icons].
     let desktop = px(SHOW_DESKTOP);
     bar.desktop_rect = RECT {
         left: width - desktop,
@@ -46,19 +41,11 @@ pub fn layout(bar: &mut crate::state::Bar, width: i32, height: i32) {
         bottom: height,
     };
 
-    let bell_w = px(BELL);
-    bar.bell_rect = RECT {
-        left: width - desktop - bell_w,
-        top: 0,
-        right: width - desktop,
-        bottom: height,
-    };
-
     let clock_w = px(CLOCK_WIDTH);
     bar.clock_rect = RECT {
-        left: bar.bell_rect.left - clock_w,
+        left: width - desktop - clock_w,
         top: 0,
-        right: bar.bell_rect.left,
+        right: width - desktop,
         bottom: height,
     };
 
@@ -78,13 +65,11 @@ pub fn layout(bar: &mut crate::state::Bar, width: i32, height: i32) {
         bottom: height,
     };
 
-    // Centred group in Windows 11 order:
-    // [Start][Search][Task View][Widgets]  [pinned and running apps]
+    // Centred group in Windows 11 order: [Start][Search][Task View] followed
+    // by pinned and running apps, all on a uniform 44 px pitch.
     let group_width = px(START_BUTTON)
-        + px(SEARCH_WIDTH + 8)
+        + px(SEARCH_BUTTON)
         + px(TASK_VIEW)
-        + px(WIDGETS_BUTTON)
-        + px(ENTRY_GAP)
         + bar.entries.len() as i32 * px(ENTRY_WIDTH);
     let group_left = (width - group_width) / 2;
 
@@ -97,14 +82,13 @@ pub fn layout(bar: &mut crate::state::Bar, width: i32, height: i32) {
     };
     x += px(START_BUTTON);
 
-    let search_h = px(SEARCH_HEIGHT);
     bar.search_rect = RECT {
-        left: x + px(4),
-        top: (height - search_h) / 2,
-        right: x + px(4) + px(SEARCH_WIDTH),
-        bottom: (height + search_h) / 2,
+        left: x,
+        top: 0,
+        right: x + px(SEARCH_BUTTON),
+        bottom: height,
     };
-    x += px(SEARCH_WIDTH + 8);
+    x += px(SEARCH_BUTTON);
 
     bar.taskview_rect = RECT {
         left: x,
@@ -113,14 +97,6 @@ pub fn layout(bar: &mut crate::state::Bar, width: i32, height: i32) {
         bottom: height,
     };
     x += px(TASK_VIEW);
-
-    bar.widgets_rect = RECT {
-        left: x,
-        top: 0,
-        right: x + px(WIDGETS_BUTTON),
-        bottom: height,
-    };
-    x += px(WIDGETS_BUTTON) + px(ENTRY_GAP);
 
     bar.entry_rects.clear();
     for _ in &bar.entries {
@@ -136,9 +112,6 @@ pub fn layout(bar: &mut crate::state::Bar, width: i32, height: i32) {
 
 /// Which interactive element sits under the cursor.
 pub fn hit_test(bar: &crate::state::Bar, x: i32, y: i32) -> Hover {
-    if point_in(&bar.widgets_rect, x, y) {
-        return Hover::Widgets;
-    }
     if point_in(&bar.start_rect, x, y) {
         return Hover::Start;
     }
@@ -153,9 +126,6 @@ pub fn hit_test(bar: &crate::state::Bar, x: i32, y: i32) -> Hover {
     }
     if point_in(&bar.quick_rect, x, y) {
         return Hover::Quick;
-    }
-    if point_in(&bar.bell_rect, x, y) {
-        return Hover::Bell;
     }
     if point_in(&bar.clock_rect, x, y) {
         return Hover::Clock;
@@ -222,14 +192,13 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         st.bars[index].backdrop_age = 0;
     }
     if let Some(pixels) = st.bars[index].backdrop.clone() {
-        canvas.blit_tinted(&pixels, (24, 24, 28), 0.74);
+        canvas.blit_tinted(&pixels, (35, 34, 34), 0.92);
     } else {
-        fill_gradient(
-            dc,
-            &RECT { left: 0, top: 0, right: width, bottom: height },
-            rgb(28, 28, 33),
-            rgb(20, 20, 24),
-        );
+        let brush = CreateSolidBrush(rgb(35, 34, 34));
+        let old = SelectObject(dc, brush as HGDIOBJ);
+        FillRect(dc, &RECT { left: 0, top: 0, right: width, bottom: height }, brush);
+        SelectObject(dc, old);
+        DeleteObject(brush as HGDIOBJ);
     }
 
     let dpi = st.bars[index].dpi;
@@ -245,12 +214,12 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_QUALITY as u32,
+        ANTIALIASED_QUALITY as u32,
         DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
         wide("Segoe UI").as_ptr(),
     );
     let font_bold = CreateFontW(
-        -(10 * dpi as i32 / 72),
+        -(9 * dpi as i32 / 72),
         0,
         0,
         0,
@@ -261,7 +230,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_QUALITY as u32,
+        ANTIALIASED_QUALITY as u32,
         DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
         wide("Segoe UI Semibold").as_ptr(),
     );
@@ -269,20 +238,10 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     let bar = &st.bars[index];
     let entries = bar.entries.len();
 
-    // Subtle separator along the top edge, so the bar reads as a distinct surface.
-    {
-        let pen = CreatePen(PS_SOLID, 1, rgb(62, 62, 72));
-        let old = SelectObject(dc, pen as HGDIOBJ);
-        MoveToEx(dc, 0, 0, std::ptr::null_mut());
-        LineTo(dc, width, 0);
-        SelectObject(dc, old);
-        DeleteObject(pen as HGDIOBJ);
-    }
-
     // Hover and focus highlights are rounded tiles centred in their slot.
-    // Regular buttons get a square 40 px tile; tray items pass their own width
+    // Regular buttons get a 40 px tile; tray items pass their own width
     // (the quick-settings group wraps both glyphs, the clock wraps both lines).
-    let box_h = (height - px(8)).max(px(8));
+    let box_h = (height - px(10)).max(px(8));
     let tile = |rect: &RECT, want_w: i32| -> RECT {
         let max_w = (rect.right - rect.left).max(px(8));
         let box_w = want_w.min(max_w).max(px(8));
@@ -295,17 +254,17 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             bottom: cy - box_h / 2 + box_h,
         }
     };
-    let tile_base = rgb(32, 32, 38);
+    let tile_base = rgb(35, 34, 34);
 
-    // Start button.
+    // Start button: four-pane logo, 23 px at 100% DPI.
     {
         let alpha = hover_alpha(&bar, Hover::Start);
         if alpha > 0.0 {
             fill_round_rect(
                 dc,
                 &tile(&bar.start_rect, box_h),
-                px(4),
-                mix(tile_base, COLOR_HOVER, alpha * 0.16),
+                px(5),
+                mix(tile_base, COLOR_HOVER, alpha * 0.06),
             );
         }
         glyphs::paint(
@@ -313,8 +272,8 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             glyphs::START,
             (bar.start_rect.left + bar.start_rect.right) / 2,
             height / 2,
-            px(22),
-            COLOR_START,
+            px(23),
+            rgb(255, 255, 255),
         );
     }
 
@@ -327,10 +286,10 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             continue;
         };
         let alpha = hover_alpha(&bar, Hover::Entry(i));
-        // Running apps keep a light tile; the focused one is a little brighter.
-        let lift = (alpha * 0.16 + if entry.focused { 0.08 } else { 0.0 }).min(0.32);
+        // Only the focused app carries a tile; hovering adds a lighter one.
+        let lift = alpha * 0.06 + if entry.focused { 0.027 } else { 0.0 };
         if lift > 0.0 {
-            fill_round_rect(dc, &tile(&rect, box_h), px(4), mix(tile_base, COLOR_HOVER, lift));
+            fill_round_rect(dc, &tile(&rect, box_h), px(5), mix(tile_base, COLOR_HOVER, lift));
         }
 
         let s = px(24);
@@ -350,104 +309,87 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             );
         }
 
-        // Running indicator: a wide accent pill for the focused app, a short
-        // neutral pill for background apps.
+        // Running indicator: accent pill for the focused app, a wider neutral
+        // pill for an app with several windows, a short dot otherwise.
         if !entry.tasks.is_empty() {
             let cx = (rect.left + rect.right) / 2;
             let (w, color) = if entry.focused {
-                (px(16), COLOR_ACCENT)
+                (px(11), accent_highlight())
+            } else if entry.tasks.len() > 1 {
+                (px(15), rgb(156, 155, 156))
             } else {
-                (px(6), rgb(150, 150, 160))
+                (px(6), rgb(155, 155, 156))
             };
             let brush = CreateSolidBrush(color);
             let old = SelectObject(dc, brush as HGDIOBJ);
+            let old_pen = SelectObject(dc, GetStockObject(NULL_PEN) as HGDIOBJ);
             let pill_h = px(3);
-            let bottom = height - px(6);
-            RoundRect(dc, cx - w / 2, bottom - pill_h, cx + w / 2, bottom, pill_h, pill_h);
+            let bottom = height - px(5);
+            let left = cx - w / 2;
+            RoundRect(dc, left, bottom - pill_h, left + w, bottom, pill_h, pill_h);
+            SelectObject(dc, old_pen);
             SelectObject(dc, old);
             DeleteObject(brush as HGDIOBJ);
         }
 
     }
 
-    // Search pill: sits right after Start, like Windows 11.
+    // Search: icon only, a blue magnifier with a green-lit upper-right arc.
     {
         let alpha = hover_alpha(&bar, Hover::Search);
-        let rect = bar.search_rect;
-        fill_round_rect(
-            dc,
-            &rect,
-            px(16),
-            mix(rgb(44, 44, 50), COLOR_HOVER, 0.02 + alpha * 0.14),
+        if alpha > 0.0 {
+            fill_round_rect(
+                dc,
+                &tile(&bar.search_rect, box_h),
+                px(5),
+                mix(tile_base, COLOR_HOVER, alpha * 0.06),
+            );
+        }
+        let cx = (bar.search_rect.left + bar.search_rect.right) / 2;
+        glyphs::paint_alpha(
+            &mut canvas,
+            glyphs::SEARCH_LENS,
+            cx,
+            height / 2,
+            px(26),
+            rgb(255, 255, 255),
+            0.17,
         );
         glyphs::paint(
             &mut canvas,
             glyphs::SEARCH,
-            rect.left + px(19),
-            (rect.top + rect.bottom) / 2,
-            px(16),
-            rgb(214, 214, 220),
+            cx,
+            height / 2,
+            px(26),
+            rgb(0, 120, 211),
         );
-        let mut tr = RECT {
-            left: rect.left + px(35),
-            top: rect.top,
-            right: rect.right - px(10),
-            bottom: rect.bottom,
-        };
-        draw_text(dc, "Search", &mut tr, font, rgb(214, 214, 220), false);
     }
 
-    // Task view button.
+    // Task view: a light card at the top right behind a translucent grey one.
     {
         let alpha = hover_alpha(&bar, Hover::TaskView);
         if alpha > 0.0 {
             fill_round_rect(
                 dc,
                 &tile(&bar.taskview_rect, box_h),
-                px(4),
-                mix(tile_base, COLOR_HOVER, alpha * 0.16),
+                px(5),
+                mix(tile_base, COLOR_HOVER, alpha * 0.06),
             );
         }
-        glyphs::paint(
-            &mut canvas,
-            glyphs::TASK_VIEW,
-            (bar.taskview_rect.left + bar.taskview_rect.right) / 2,
-            height / 2,
-            px(22),
-            rgb(226, 226, 232),
-        );
+        let cx = (bar.taskview_rect.left + bar.taskview_rect.right) / 2;
+        glyphs::paint(&mut canvas, glyphs::TASK_BACK, cx, height / 2, px(24), rgb(255, 255, 255));
+        glyphs::paint(&mut canvas, glyphs::TASK_FRONT, cx, height / 2, px(24), rgb(255, 255, 255));
     }
 
-    // Widgets button, after task view.
-    {
-        let alpha = hover_alpha(&bar, Hover::Widgets);
-        if alpha > 0.0 {
-            fill_round_rect(
-                dc,
-                &tile(&bar.widgets_rect, box_h),
-                px(4),
-                mix(tile_base, COLOR_HOVER, alpha * 0.16),
-            );
-        }
-        glyphs::paint(
-            &mut canvas,
-            glyphs::WIDGETS,
-            (bar.widgets_rect.left + bar.widgets_rect.right) / 2,
-            height / 2,
-            px(21),
-            rgb(226, 226, 232),
-        );
-    }
-
-    // Tray, left to right: hidden icons, quick settings, clock, bell.
+    // Tray, left to right: hidden icons, network + volume, clock + date.
     {
         let alpha = hover_alpha(&bar, Hover::Chevron);
         if alpha > 0.0 {
             fill_round_rect(
                 dc,
                 &tile(&bar.chevron_rect, px(30)),
-                px(4),
-                mix(tile_base, COLOR_HOVER, alpha * 0.16),
+                px(5),
+                mix(tile_base, COLOR_HOVER, alpha * 0.06),
             );
         }
         glyphs::paint(
@@ -455,60 +397,54 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             glyphs::CHEVRON,
             (bar.chevron_rect.left + bar.chevron_rect.right) / 2,
             height / 2,
-            px(14),
+            px(16),
             COLOR_TEXT,
         );
     }
 
-    // Quick settings: Wi-Fi and volume in one hoverable group, as on Windows 11.
+    // Quick settings: network and volume in one hoverable group, as on Windows 11.
     {
         let alpha = hover_alpha(&bar, Hover::Quick);
         if alpha > 0.0 {
             fill_round_rect(
                 dc,
-                &tile(&bar.quick_rect, px(58)),
-                px(4),
-                mix(tile_base, COLOR_HOVER, alpha * 0.16),
+                &tile(&bar.quick_rect, px(56)),
+                px(5),
+                mix(tile_base, COLOR_HOVER, alpha * 0.06),
             );
         }
         let cx = (bar.quick_rect.left + bar.quick_rect.right) / 2;
-        let gap = px(13);
-        glyphs::paint(
-            &mut canvas,
-            glyphs::WIFI,
-            cx - gap,
-            height / 2,
-            px(17),
-            COLOR_TEXT,
-        );
+        let gap = px(QUICK_GAP);
+        if st.wifi {
+            glyphs::paint(
+                &mut canvas,
+                glyphs::WIFI,
+                cx - gap,
+                height / 2,
+                px(17),
+                COLOR_TEXT,
+            );
+        } else {
+            glyphs::paint(
+                &mut canvas,
+                glyphs::ETHERNET,
+                cx - gap,
+                height / 2,
+                px(16),
+                COLOR_TEXT,
+            );
+        }
         glyphs::paint(
             &mut canvas,
             glyphs::VOLUME,
             cx + gap,
             height / 2,
-            px(17),
-            COLOR_TEXT,
-        );
-    }
-    {
-        let alpha = hover_alpha(&bar, Hover::Bell);
-        if alpha > 0.0 {
-            fill_round_rect(
-                dc,
-                &tile(&bar.bell_rect, px(30)),
-                px(4),
-                mix(tile_base, COLOR_HOVER, alpha * 0.16),
-            );
-        }
-        glyphs::paint(
-            &mut canvas,
-            glyphs::BELL,
-            (bar.bell_rect.left + bar.bell_rect.right) / 2,
-            height / 2,
             px(16),
             COLOR_TEXT,
         );
     }
+
+    // Clock and date, formatted with the user's locale settings.
     {
         let alpha = hover_alpha(&bar, Hover::Clock);
         if alpha > 0.0 {
@@ -518,41 +454,29 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                     &bar.clock_rect,
                     (bar.clock_rect.right - bar.clock_rect.left) - px(8),
                 ),
-                px(4),
-                mix(tile_base, COLOR_HOVER, alpha * 0.16),
+                px(5),
+                mix(tile_base, COLOR_HOVER, alpha * 0.06),
             );
         }
         let mut now: SYSTEMTIME = std::mem::zeroed();
         GetLocalTime(&mut now);
-        let clock = format!("{:02}:{:02}", now.wHour, now.wMinute);
-        let date = format!(
-            "{:02}/{:02}/{:04}",
-            now.wDay, now.wMonth, now.wYear
-        );
-        let half = height / 2;
-        let mut r1 = bar.clock_rect;
-        r1.right -= px(6);
-        r1.bottom = half;
+        let clock = format_local_time(&now);
+        let date = format_local_date(&now);
+        let right = bar.clock_rect.right - px(16);
+        let mut r1 = RECT {
+            left: bar.clock_rect.left,
+            top: px(8),
+            right,
+            bottom: px(25),
+        };
         draw_text(dc, &clock, &mut r1, font_bold, COLOR_TEXT, true);
-        let mut r2 = bar.clock_rect;
-        r2.right -= px(6);
-        r2.top = half;
+        let mut r2 = RECT {
+            left: bar.clock_rect.left,
+            top: px(24),
+            right,
+            bottom: px(41),
+        };
         draw_text(dc, &date, &mut r2, font, COLOR_TEXT, true);
-    }
-
-    // Show desktop sliver.
-    {
-        let pen = CreatePen(PS_SOLID, 1, rgb(90, 90, 100));
-        let old = SelectObject(dc, pen as HGDIOBJ);
-        Rectangle(
-            dc,
-            bar.desktop_rect.left + px(1),
-            px(8),
-            bar.desktop_rect.right - px(1),
-            height - px(8),
-        );
-        SelectObject(dc, old);
-        DeleteObject(pen as HGDIOBJ);
     }
 
     DeleteObject(font as HGDIOBJ);
@@ -636,14 +560,6 @@ pub unsafe fn open_search() {
 
 pub unsafe fn open_task_view() {
     press_keys(&[VK_LWIN, VK_TAB]);
-}
-
-pub unsafe fn open_widgets() {
-    press_keys(&[VK_LWIN, 0x57]);
-}
-
-pub unsafe fn open_notification_centre() {
-    press_keys(&[VK_LWIN, 0x4E]);
 }
 
 /// Bring up the shell's quick settings panel (Wi-Fi, volume, battery).
@@ -774,13 +690,11 @@ pub unsafe fn entry_context_menu(hwnd: HWND, st: &mut AppState, bar_index: usize
 pub unsafe fn on_left_down(hwnd: HWND, st: &mut AppState, bar_index: usize, x: i32, y: i32) {
     let target = hit_test(&st.bars[bar_index], x, y);
     match target {
-        Hover::Widgets => open_widgets(),
         Hover::Start => open_start_menu(),
         Hover::Search => open_search(),
         Hover::TaskView => open_task_view(),
         Hover::Chevron => open_tray_overflow(),
         Hover::Quick => open_quick_settings(),
-        Hover::Bell => open_notification_centre(),
         Hover::Clock => flyout::toggle_flyout(st, bar_index),
         Hover::Desktop => show_desktop(st),
         Hover::Entry(slot) => {

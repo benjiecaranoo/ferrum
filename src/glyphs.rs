@@ -3,9 +3,9 @@
 //! GDI does not anti-alias lines or curves, which made small taskbar glyphs
 //! look chunky and uneven. Every glyph is rasterised 8x larger into a
 //! temporary 32-bit canvas with GDI primitives, box-filtered down to the
-//! requested pixel size, cached per (glyph, size, colour) as premultiplied
-//! BGRA and alpha-blended onto the bar canvas. That gives Fluent-style, clean
-//! 1.2-1.5 px strokes at any DPI.
+//! requested pixel size, then coloured per pixel (flat colour, gradients for
+//! the Start logo and Search magnifier, translucent fills for the Task View
+//! cards) and cached as premultiplied BGRA.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -15,33 +15,48 @@ use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::*;
 
 use crate::canvas::Canvas;
-use crate::util::rgb;
+use crate::util::{mix, rgb};
 
 pub const START: u8 = 1;
 pub const SEARCH: u8 = 2;
-pub const TASK_VIEW: u8 = 3;
-pub const WIDGETS: u8 = 4;
+pub const TASK_BACK: u8 = 3;
 pub const CHEVRON: u8 = 5;
 pub const WIFI: u8 = 6;
 pub const VOLUME: u8 = 7;
-pub const BELL: u8 = 8;
 pub const PLACEHOLDER: u8 = 9;
+pub const SEARCH_LENS: u8 = 10;
+pub const TASK_FRONT: u8 = 11;
+pub const ETHERNET: u8 = 12;
 
 const SUPERSAMPLE: i32 = 8;
 
 thread_local! {
-    static CACHE: RefCell<HashMap<(u8, i32, u32), Rc<Vec<u8>>>> = RefCell::new(HashMap::new());
+    static CACHE: RefCell<HashMap<(u8, i32, u32, u8), Rc<Vec<u8>>>> = RefCell::new(HashMap::new());
 }
 
 /// Paint glyph `id` centred on (cx, cy) inside a `size` px square.
 pub unsafe fn paint(canvas: &mut Canvas, id: u8, cx: i32, cy: i32, size: i32, color: u32) {
+    paint_alpha(canvas, id, cx, cy, size, color, 1.0);
+}
+
+/// Paint glyph `id` with an extra opacity multiplier in 0..=1.
+pub unsafe fn paint_alpha(
+    canvas: &mut Canvas,
+    id: u8,
+    cx: i32,
+    cy: i32,
+    size: i32,
+    color: u32,
+    opacity: f32,
+) {
     let size = size.max(4);
-    let key = (id, size, color);
+    let op = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let key = (id, size, color, op);
     let cached = CACHE.with(|c| c.borrow().get(&key).cloned());
     let bitmap = match cached {
         Some(b) => b,
         None => {
-            let data = Rc::new(rasterize(id, size, color));
+            let data = Rc::new(rasterize(id, size, color, op));
             CACHE.with(|c| {
                 c.borrow_mut().insert(key, data.clone());
             });
@@ -51,17 +66,16 @@ pub unsafe fn paint(canvas: &mut Canvas, id: u8, cx: i32, cy: i32, size: i32, co
     canvas.blend_bitmap(&bitmap, size, size, cx - size / 2, cy - size / 2);
 }
 
-/// Stroke width in supersampled pixels for a glyph spanning `s` px: about
-/// 1.3 logical px at 100% DPI regardless of the icon's size.
+/// Stroke width in supersampled pixels: about 1.5 logical px at 100% DPI.
 fn stroke(s: i32) -> i32 {
-    ((s as f32) * 0.076).round().max(1.0) as i32
+    ((s as f32) * 0.095).round().max(1.0) as i32
 }
 
 fn fx(v: f32) -> i32 {
     v.round() as i32
 }
 
-unsafe fn rasterize(id: u8, size: i32, color: u32) -> Vec<u8> {
+unsafe fn rasterize(id: u8, size: i32, color: u32, opacity: u8) -> Vec<u8> {
     let big = size * SUPERSAMPLE;
     let Some(tmp) = Canvas::new(big, big) else {
         return vec![0u8; (size * size * 4) as usize];
@@ -71,21 +85,18 @@ unsafe fn rasterize(id: u8, size: i32, color: u32) -> Vec<u8> {
     match id {
         START => draw_start(tmp.dc, white, c, c, big),
         SEARCH => draw_search(tmp.dc, white, c, c, big),
-        TASK_VIEW => draw_task_view(tmp.dc, white, c, c, big),
-        WIDGETS => draw_widgets(tmp.dc, white, c, c, big),
+        SEARCH_LENS => draw_search_lens(tmp.dc, white, c, c, big),
+        TASK_BACK => draw_task_card(tmp.dc, white, c, c, big, 1.0, -1.0),
+        TASK_FRONT => draw_task_card(tmp.dc, white, c, c, big, -1.0, 1.0),
         CHEVRON => draw_chevron(tmp.dc, white, c, c, big),
         WIFI => draw_wifi(tmp.dc, white, c, c, big),
+        ETHERNET => draw_ethernet(tmp.dc, white, c, c, big),
         VOLUME => draw_volume(tmp.dc, white, c, c, big),
-        BELL => draw_bell(tmp.dc, white, c, c, big),
         _ => draw_placeholder(tmp.dc, white, c, c, big),
     }
 
-    // Box-filter the white coverage down to `size`, then tint it with
-    // `color` and keep the result premultiplied for cheap blending.
+    // Box-filter the white coverage down to `size`, then shade each pixel.
     let src = std::slice::from_raw_parts(tmp.bits, (big * big * 4) as usize);
-    let cr = (color & 0xFF) as u32;
-    let cg = ((color >> 8) & 0xFF) as u32;
-    let cb = ((color >> 16) & 0xFF) as u32;
     let samples = (SUPERSAMPLE * SUPERSAMPLE) as u32;
     let mut out = vec![0u8; (size * size * 4) as usize];
     for oy in 0..size {
@@ -98,132 +109,209 @@ unsafe fn rasterize(id: u8, size: i32, color: u32) -> Vec<u8> {
                     acc += src[i].max(src[i + 1]).max(src[i + 2]) as u32;
                 }
             }
-            let a = acc / samples;
-            if a == 0 {
+            let cov = acc / samples;
+            if cov == 0 {
                 continue;
             }
+            let (shade, alpha_scale) = pixel_style(id, ox, oy, size, color);
+            let alpha = ((cov as f32) * alpha_scale * (opacity as f32 / 255.0)).round() as u32;
+            let alpha = alpha.min(255);
+            if alpha == 0 {
+                continue;
+            }
+            let cr = (shade & 0xFF) as u32;
+            let cg = ((shade >> 8) & 0xFF) as u32;
+            let cb = ((shade >> 16) & 0xFF) as u32;
             let o = ((oy * size + ox) * 4) as usize;
-            out[o] = ((cb * a + 127) / 255) as u8;
-            out[o + 1] = ((cg * a + 127) / 255) as u8;
-            out[o + 2] = ((cr * a + 127) / 255) as u8;
-            out[o + 3] = a as u8;
+            out[o] = ((cb * alpha + 127) / 255) as u8;
+            out[o + 1] = ((cg * alpha + 127) / 255) as u8;
+            out[o + 2] = ((cr * alpha + 127) / 255) as u8;
+            out[o + 3] = alpha as u8;
         }
     }
     out
 }
 
-/// Windows 11 Start logo: four softly rounded panes.
+/// Colour and opacity for an output pixel of a glyph.
+fn pixel_style(id: u8, ox: i32, oy: i32, size: i32, base: u32) -> (u32, f32) {
+    let f = size as f32;
+    match id {
+        START => {
+            // Diagonal gradient from light sky blue (top-left) to deep blue
+            // (bottom-right), weighted slightly toward the vertical axis.
+            let denom = (f - 1.0).max(1.0);
+            let u = ox as f32 / denom;
+            let v = oy as f32 / denom;
+            let t = (0.35 * u + 0.65 * v).clamp(0.0, 1.0);
+            (mix(rgb(127, 222, 255), rgb(12, 157, 255), t), 1.0)
+        }
+        SEARCH => {
+            // The ring is accent blue, warming to teal and green across the
+            // upper-right arc; the diagonal handle stays accent blue.
+            let c = f / 2.0;
+            let rcx = c - 0.046 * f;
+            let rcy = c - 0.062 * f;
+            let dx = (ox as f32 + 0.5) - rcx;
+            let dy = (oy as f32 + 0.5) - rcy;
+            let ang = dy.atan2(dx).to_degrees();
+            let blue = rgb(0, 120, 211);
+            let stops: [(f32, u32); 7] = [
+                (-145.0, blue),
+                (-115.0, rgb(34, 158, 178)),
+                (-75.0, rgb(86, 216, 128)),
+                (-40.0, rgb(95, 226, 119)),
+                (0.0, rgb(65, 193, 148)),
+                (25.0, rgb(14, 147, 196)),
+                (40.0, blue),
+            ];
+            if ang < stops[0].0 || ang > stops[6].0 {
+                return (blue, 1.0);
+            }
+            for w in stops.windows(2) {
+                let (a0, c0) = w[0];
+                let (a1, c1) = w[1];
+                if ang >= a0 && ang <= a1 {
+                    let t = if a1 > a0 { (ang - a0) / (a1 - a0) } else { 0.0 };
+                    return (mix(c0, c1, t), 1.0);
+                }
+            }
+            (blue, 1.0)
+        }
+        SEARCH_LENS => (base, 0.17),
+        TASK_BACK => {
+            // Light card, top-right: 18x16 with a soft top-to-bottom falloff.
+            let w = 0.75 * f;
+            let h = 0.6667 * f;
+            let left = f / 2.0 + 0.125 * f - w / 2.0;
+            let top = f / 2.0 - 0.125 * f - h / 2.0;
+            let u = (((ox as f32 + 0.5) - left) / w).clamp(0.0, 1.0);
+            let v = (((oy as f32 + 0.5) - top) / h).clamp(0.0, 1.0);
+            let g = (255.0 - 10.0 * u - 24.0 * v).clamp(0.0, 255.0) as u8;
+            (rgb(g, g, g), 1.0)
+        }
+        TASK_FRONT => {
+            // Translucent grey card, bottom-left, drawn over the light card.
+            let w = 0.75 * f;
+            let h = 0.6667 * f;
+            let left = f / 2.0 - 0.125 * f - w / 2.0;
+            let top = f / 2.0 + 0.125 * f - h / 2.0;
+            let u = (((ox as f32 + 0.5) - left) / w).clamp(0.0, 1.0);
+            let v = (((oy as f32 + 0.5) - top) / h).clamp(0.0, 1.0);
+            let g = (167.0 - 15.0 * u - 26.0 * v).clamp(0.0, 255.0) as u8;
+            (rgb(g, g, g), 0.589)
+        }
+        _ => (base, 1.0),
+    }
+}
+
+/// Windows 11 Start logo: four sharp panes with a 1 px cross gap, filling the
+/// whole glyph box (23 px at 100% DPI).
 unsafe fn draw_start(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
     let f = s as f32;
-    let pen = CreatePen(PS_SOLID, 1, color);
-    let old_pen = SelectObject(hdc, pen as HGDIOBJ);
     let brush = CreateSolidBrush(color);
-    let old_brush = SelectObject(hdc, brush as HGDIOBJ);
+    let old_b = SelectObject(hdc, brush as HGDIOBJ);
+    let old_p = SelectObject(hdc, GetStockObject(NULL_PEN) as HGDIOBJ);
 
-    let gap = 0.08 * f;
-    let total = 0.80 * f;
-    let cell = (total - gap) / 2.0;
-    let left = cx as f32 - total / 2.0;
-    let top = cy as f32 - total / 2.0;
-    let round = (cell * 0.32) as i32;
+    let gap = (f / 23.0).round().max(1.0);
+    let cell = ((f - gap) / 2.0).round();
+    let total = cell * 2.0 + gap;
+    let left = (cx as f32 - total / 2.0).round();
+    let top = (cy as f32 - total / 2.0).round();
     for (col, row) in [(0.0f32, 0.0f32), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
         let x = left + col * (cell + gap);
         let y = top + row * (cell + gap);
-        RoundRect(hdc, fx(x), fx(y), fx(x + cell), fx(y + cell), round, round);
+        Rectangle(hdc, x as i32, y as i32, (x + cell) as i32, (y + cell) as i32);
     }
 
-    SelectObject(hdc, old_brush);
-    SelectObject(hdc, old_pen);
+    SelectObject(hdc, old_p);
+    SelectObject(hdc, old_b);
     DeleteObject(brush as HGDIOBJ);
-    DeleteObject(pen as HGDIOBJ);
 }
 
-/// Magnifier: hollow ring with a diagonal handle, as in the search pill.
+/// Magnifier for the icon-only Search button: thick ring, diagonal handle
+/// with a rounded tip.
 unsafe fn draw_search(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
     let f = s as f32;
-    let pw = stroke(s);
+    let pw = ((f * 0.108).round() as i32).max(2);
     let pen = CreatePen(PS_SOLID, pw, color);
     let old_pen = SelectObject(hdc, pen as HGDIOBJ);
     let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
 
-    let r = 0.27 * f;
-    let ox = cx as f32 - 0.07 * f;
-    let oy = cy as f32 - 0.07 * f;
+    let r = 0.338 * f;
+    let ox = cx as f32 - 0.046 * f;
+    let oy = cy as f32 - 0.062 * f;
     Ellipse(hdc, fx(ox - r), fx(oy - r), fx(ox + r), fx(oy + r));
 
-    let k = 0.7071f32;
+    let k = 0.70710678f32;
     let sx = ox + r * k;
     let sy = oy + r * k;
+    let ex = sx + 0.20 * f;
+    let ey = sy + 0.20 * f;
     MoveToEx(hdc, fx(sx), fx(sy), std::ptr::null_mut());
-    LineTo(hdc, fx(sx + 0.20 * f), fx(sy + 0.20 * f));
+    LineTo(hdc, fx(ex), fx(ey));
+
+    // Rounded cap at the end of the handle.
+    let cap = (pw as f32 / 2.0).round() as i32;
+    let brush = CreateSolidBrush(color);
+    let old_b = SelectObject(hdc, brush as HGDIOBJ);
+    let old_np = SelectObject(hdc, GetStockObject(NULL_PEN) as HGDIOBJ);
+    Ellipse(hdc, fx(ex) - cap, fx(ey) - cap, fx(ex) + cap, fx(ey) + cap);
+    SelectObject(hdc, old_np);
+    SelectObject(hdc, old_b);
+    DeleteObject(brush as HGDIOBJ);
 
     SelectObject(hdc, old_brush);
     SelectObject(hdc, old_pen);
     DeleteObject(pen as HGDIOBJ);
 }
 
-/// Task View: two overlapping rounded cards.
-unsafe fn draw_task_view(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
+/// Filled disc that becomes the translucent lens interior of the magnifier.
+unsafe fn draw_search_lens(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
     let f = s as f32;
-    let pw = stroke(s);
-    let pen = CreatePen(PS_SOLID, pw, color);
-    let old_pen = SelectObject(hdc, pen as HGDIOBJ);
-    let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
-
-    let card = 0.62 * f;
-    let ext = 0.42 * f;
-    let corner = (0.22 * f) as i32;
-    let cxf = cx as f32;
-    let cyf = cy as f32;
-    RoundRect(
-        hdc,
-        fx(cxf - ext),
-        fx(cyf - ext),
-        fx(cxf - ext + card),
-        fx(cyf - ext + card),
-        corner,
-        corner,
-    );
-    RoundRect(
-        hdc,
-        fx(cxf + ext - card),
-        fx(cyf + ext - card),
-        fx(cxf + ext),
-        fx(cyf + ext),
-        corner,
-        corner,
-    );
-
-    SelectObject(hdc, old_brush);
-    SelectObject(hdc, old_pen);
-    DeleteObject(pen as HGDIOBJ);
+    let brush = CreateSolidBrush(color);
+    let old_b = SelectObject(hdc, brush as HGDIOBJ);
+    let old_p = SelectObject(hdc, GetStockObject(NULL_PEN) as HGDIOBJ);
+    let r = 0.338 * f;
+    let ox = cx as f32 - 0.046 * f;
+    let oy = cy as f32 - 0.062 * f;
+    Ellipse(hdc, fx(ox - r), fx(oy - r), fx(ox + r), fx(oy + r));
+    SelectObject(hdc, old_p);
+    SelectObject(hdc, old_b);
+    DeleteObject(brush as HGDIOBJ);
 }
 
-/// Widgets: dashboard board split into a tall left panel and two stacked
-/// right panels.
-unsafe fn draw_widgets(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
+/// One card of the Task View icon: 18x16 px at 24 px glyph size, nudged to a
+/// corner by (sx, sy).
+unsafe fn draw_task_card(
+    hdc: HDC,
+    color: u32,
+    cx: i32,
+    cy: i32,
+    s: i32,
+    sx: f32,
+    sy: f32,
+) {
     let f = s as f32;
-    let pw = stroke(s);
-    let pen = CreatePen(PS_SOLID, pw, color);
-    let old_pen = SelectObject(hdc, pen as HGDIOBJ);
-    let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
-
-    let ext = 0.36 * f;
-    let corner = (0.20 * f) as i32;
-    let cxf = cx as f32;
-    let cyf = cy as f32;
-    let (l, t, r, b) = (cxf - ext, cyf - ext, cxf + ext, cyf + ext);
-    RoundRect(hdc, fx(l), fx(t), fx(r), fx(b), corner, corner);
-
-    let split = cxf - ext * 0.34;
-    MoveToEx(hdc, fx(split), fx(t), std::ptr::null_mut());
-    LineTo(hdc, fx(split), fx(b));
-    MoveToEx(hdc, fx(split), cy, std::ptr::null_mut());
-    LineTo(hdc, fx(r), cy);
-
-    SelectObject(hdc, old_brush);
-    SelectObject(hdc, old_pen);
-    DeleteObject(pen as HGDIOBJ);
+    let brush = CreateSolidBrush(color);
+    let old_b = SelectObject(hdc, brush as HGDIOBJ);
+    let old_p = SelectObject(hdc, GetStockObject(NULL_PEN) as HGDIOBJ);
+    let w = 0.75 * f;
+    let h = 0.6667 * f;
+    let mx = cx as f32 + sx * 0.125 * f;
+    let my = cy as f32 + sy * 0.125 * f;
+    let corner = (0.125 * f) as i32;
+    RoundRect(
+        hdc,
+        fx(mx - w / 2.0),
+        fx(my - h / 2.0),
+        fx(mx + w / 2.0),
+        fx(my + h / 2.0),
+        corner,
+        corner,
+    );
+    SelectObject(hdc, old_p);
+    SelectObject(hdc, old_b);
+    DeleteObject(brush as HGDIOBJ);
 }
 
 /// Up chevron for the hidden-icons flyout.
@@ -232,15 +320,62 @@ unsafe fn draw_chevron(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
     let pen = CreatePen(PS_SOLID, stroke(s), color);
     let old_pen = SelectObject(hdc, pen as HGDIOBJ);
 
-    MoveToEx(hdc, fx(cx as f32 - 0.30 * f), fx(cy as f32 + 0.12 * f), std::ptr::null_mut());
-    LineTo(hdc, cx, fx(cy as f32 - 0.16 * f));
-    LineTo(hdc, fx(cx as f32 + 0.30 * f), fx(cy as f32 + 0.12 * f));
+    MoveToEx(
+        hdc,
+        fx(cx as f32 - 0.32 * f),
+        fx(cy as f32 + 0.13 * f),
+        std::ptr::null_mut(),
+    );
+    LineTo(hdc, cx, fx(cy as f32 - 0.20 * f));
+    LineTo(hdc, fx(cx as f32 + 0.32 * f), fx(cy as f32 + 0.13 * f));
 
     SelectObject(hdc, old_pen);
     DeleteObject(pen as HGDIOBJ);
 }
 
-/// Wi-Fi: three thin fan arcs over a dot, the Windows 11 tray network glyph.
+/// Wired Ethernet tray glyph: a monitor outline, a plug on its right side and
+/// the cable running down. Drawn on a 16x16 pixel grid so every line lands on
+/// exact pixels at 100% DPI.
+unsafe fn draw_ethernet(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
+    let f = s as f32;
+    let cell = f / 16.0;
+    let left = cx as f32 - f / 2.0;
+    let top = cy as f32 - f / 2.0;
+    let brush = CreateSolidBrush(color);
+    let old_b = SelectObject(hdc, brush as HGDIOBJ);
+    let old_p = SelectObject(hdc, GetStockObject(NULL_PEN) as HGDIOBJ);
+
+    let fill = |x0: i32, y0: i32, x1: i32, y1: i32| {
+        let l = fx(left + x0 as f32 * cell);
+        let t = fx(top + y0 as f32 * cell);
+        let r = fx(left + (x1 + 1) as f32 * cell);
+        let b = fx(top + (y1 + 1) as f32 * cell);
+        Rectangle(hdc, l, t, r, b);
+    };
+
+    // Monitor: left column, top bar, bottom bar.
+    fill(0, 0, 0, 12);
+    fill(0, 0, 9, 0);
+    fill(0, 12, 11, 12);
+    // Plug body on the monitor's right, with a divider near the top.
+    fill(11, 0, 15, 0);
+    fill(11, 2, 15, 2);
+    fill(11, 6, 15, 6);
+    fill(11, 0, 11, 6);
+    fill(15, 0, 15, 6);
+    // Cable from the plug down to the baseline.
+    fill(13, 6, 13, 15);
+    // Stand: two legs and a foot.
+    fill(5, 13, 5, 14);
+    fill(10, 13, 10, 14);
+    fill(3, 15, 11, 15);
+
+    SelectObject(hdc, old_p);
+    SelectObject(hdc, old_b);
+    DeleteObject(brush as HGDIOBJ);
+}
+
+/// Wi-Fi: three thin fan arcs over a dot, shown when an 802.11 link is up.
 unsafe fn draw_wifi(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
     let f = s as f32;
     let pen = CreatePen(PS_SOLID, stroke(s), color);
@@ -286,101 +421,51 @@ unsafe fn draw_wifi(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
     DeleteObject(pen as HGDIOBJ);
 }
 
-/// Volume: a solid speaker cone with two thin sound waves to its right.
+/// Volume: a hollow speaker outline with three sound waves to its right.
 unsafe fn draw_volume(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
     let f = s as f32;
     let cxf = cx as f32;
     let cyf = cy as f32;
 
-    // Speaker body + cone as one filled polygon, with a soft same-colour edge
-    // to round the corners before downsampling.
+    // Speaker outline: short body on the left, cone flaring out to the right.
     let pts = [
-        POINT { x: fx(cxf - 0.46 * f), y: fx(cyf - 0.15 * f) },
-        POINT { x: fx(cxf - 0.20 * f), y: fx(cyf - 0.15 * f) },
-        POINT { x: fx(cxf + 0.02 * f), y: fx(cyf - 0.42 * f) },
-        POINT { x: fx(cxf + 0.02 * f), y: fx(cyf + 0.42 * f) },
-        POINT { x: fx(cxf - 0.20 * f), y: fx(cyf + 0.15 * f) },
-        POINT { x: fx(cxf - 0.46 * f), y: fx(cyf + 0.15 * f) },
+        POINT { x: fx(cxf - 0.469 * f), y: fx(cyf - 0.156 * f) },
+        POINT { x: fx(cxf - 0.219 * f), y: fx(cyf - 0.156 * f) },
+        POINT { x: fx(cxf - 0.094 * f), y: fx(cyf - 0.344 * f) },
+        POINT { x: fx(cxf - 0.094 * f), y: fx(cyf + 0.344 * f) },
+        POINT { x: fx(cxf - 0.219 * f), y: fx(cyf + 0.156 * f) },
+        POINT { x: fx(cxf - 0.469 * f), y: fx(cyf + 0.156 * f) },
     ];
-    let brush = CreateSolidBrush(color);
-    let old_b = SelectObject(hdc, brush as HGDIOBJ);
-    let edge = CreatePen(PS_SOLID, (stroke(s) / 3).max(1), color);
-    let old_e = SelectObject(hdc, edge as HGDIOBJ);
-    Polygon(hdc, pts.as_ptr(), pts.len() as i32);
-    SelectObject(hdc, old_e);
-    DeleteObject(edge as HGDIOBJ);
-    SelectObject(hdc, old_b);
-    DeleteObject(brush as HGDIOBJ);
-
-    // Sound waves.
-    let pen = CreatePen(PS_SOLID, stroke(s), color);
+    let pen = CreatePen(PS_SOLID, ((f * 0.068).round() as i32).max(2), color);
     let old_pen = SelectObject(hdc, pen as HGDIOBJ);
-    let old_nb = SelectObject(hdc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
-    let ox = cxf + 0.02 * f;
-    let sin = 0.6157f32;
-    let cos = 0.7880f32;
-    for &frac in &[0.27f32, 0.46] {
+    let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
+    Polygon(hdc, pts.as_ptr(), pts.len() as i32);
+
+    // Sound waves: three arcs centred just right of the speaker, spanning
+    // about 50 degrees either side of horizontal.
+    let ox = cxf - 0.094 * f;
+    let oy = cyf;
+    let cos = 0.694f32;
+    let sin = 0.72f32;
+    for &frac in &[0.1875f32, 0.375, 0.5625] {
         let r = frac * f;
-        let dx = r * sin;
-        let dy = r * cos;
+        let dx = r * cos;
+        let dy = r * sin;
         Arc(
             hdc,
             fx(ox - r),
-            fx(cyf - r),
+            fx(oy - r),
             fx(ox + r),
-            fx(cyf + r),
+            fx(oy + r),
             fx(ox + dx),
-            fx(cyf + dy),
+            fx(oy + dy),
             fx(ox + dx),
-            fx(cyf - dy),
+            fx(oy - dy),
         );
     }
-    SelectObject(hdc, old_nb);
+    SelectObject(hdc, old_brush);
     SelectObject(hdc, old_pen);
     DeleteObject(pen as HGDIOBJ);
-}
-
-/// Bell: a solid silhouette with a domed top, flared skirt and round clapper.
-unsafe fn draw_bell(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
-    let f = s as f32;
-    let bx = cx as f32;
-    let by = cy as f32;
-
-    let mut pts: Vec<POINT> = Vec::with_capacity(32);
-    // Left flank, bottom to shoulder.
-    pts.push(POINT { x: fx(bx - 0.44 * f), y: fx(by + 0.28 * f) });
-    pts.push(POINT { x: fx(bx - 0.34 * f), y: fx(by + 0.09 * f) });
-    // Dome: half ellipse from the left shoulder over the top to the right.
-    let dome_cy = by - 0.03 * f;
-    let rx = 0.27 * f;
-    let ry = 0.33 * f;
-    let steps = 16;
-    for i in 0..=steps {
-        let t = std::f32::consts::PI * (1.0 - i as f32 / steps as f32);
-        pts.push(POINT {
-            x: fx(bx + rx * t.cos()),
-            y: fx(dome_cy - ry * t.sin()),
-        });
-    }
-    // Right flank back down to the skirt.
-    pts.push(POINT { x: fx(bx + 0.34 * f), y: fx(by + 0.09 * f) });
-    pts.push(POINT { x: fx(bx + 0.44 * f), y: fx(by + 0.28 * f) });
-
-    let brush = CreateSolidBrush(color);
-    let old_b = SelectObject(hdc, brush as HGDIOBJ);
-    let pen = CreatePen(PS_SOLID, 2, color);
-    let old_p = SelectObject(hdc, pen as HGDIOBJ);
-    Polygon(hdc, pts.as_ptr(), pts.len() as i32);
-
-    // Clapper.
-    let cr = 0.095 * f;
-    let clap_top = by + 0.34 * f;
-    Ellipse(hdc, fx(bx - cr), fx(clap_top), fx(bx + cr), fx(clap_top + 2.0 * cr));
-
-    SelectObject(hdc, old_p);
-    SelectObject(hdc, old_b);
-    DeleteObject(pen as HGDIOBJ);
-    DeleteObject(brush as HGDIOBJ);
 }
 
 /// Placeholder for an app whose icon could not be extracted.

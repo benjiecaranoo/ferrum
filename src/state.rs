@@ -14,12 +14,10 @@ use crate::util::*;
 pub enum Hover {
     None,
     Start,
-    Widgets,
     Search,
     TaskView,
     Chevron,
     Quick,
-    Bell,
     Clock,
     Desktop,
     Entry(usize),
@@ -83,12 +81,10 @@ pub struct Bar {
     pub anim_prev: f32,
     pub drag: Option<Drag>,
     pub start_rect: RECT,
-    pub widgets_rect: RECT,
     pub search_rect: RECT,
     pub taskview_rect: RECT,
     pub chevron_rect: RECT,
     pub quick_rect: RECT,
-    pub bell_rect: RECT,
     pub clock_rect: RECT,
     pub desktop_rect: RECT,
     pub entry_rects: Vec<RECT>,
@@ -123,6 +119,9 @@ pub struct AppState {
     pub flyout: Flyout,
     pub dir: PathBuf,
     pub tick: u64,
+    /// True while an 802.11 adapter is up, so the tray shows the Wi-Fi glyph
+    /// instead of the wired Ethernet one.
+    pub wifi: bool,
 }
 
 thread_local! {
@@ -148,6 +147,7 @@ thread_local! {
         },
         dir: PathBuf::new(),
         tick: 0,
+        wifi: false,
     });
 }
 
