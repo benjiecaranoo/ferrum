@@ -14,6 +14,7 @@ mod bar;
 mod canvas;
 mod flyout;
 mod glyphs;
+mod icons;
 mod preview;
 mod state;
 mod util;
@@ -347,6 +348,7 @@ fn main() {
                     search_rect: std::mem::zeroed(),
                     taskview_rect: std::mem::zeroed(),
                     chevron_rect: std::mem::zeroed(),
+                    quick_rect: std::mem::zeroed(),
                     bell_rect: std::mem::zeroed(),
                     clock_rect: std::mem::zeroed(),
                     desktop_rect: std::mem::zeroed(),

@@ -9,16 +9,22 @@ management.
 
 ## What it does
 
-* **Windows 11 layout**: a widgets launcher on the far left, the app group **centred**
-  on screen, the task-view button right after it, and the system tray cluster
-  (search box, hidden-icons chevron, notification bell, clock and date) on the right.
+* **Windows 11 layout**: the **centred** group runs Start, the search pill, Task View and
+  Widgets ahead of the pinned and running apps. The tray sits on the right in Windows 11
+  order: hidden-icons chevron, quick settings (Wi-Fi and volume), clock and date,
+  notification bell, and a show-desktop sliver at the edge.
+* **Crisp icons at any DPI**: each app icon is decoded from the largest icon resource its
+  executable ships (256 px when available) and area-filtered down to the exact physical
+  pixel size, then blended per pixel into the layered canvas — no 16 px resource ever
+  gets stretched.
 * **Frosted glass**: the bar really is translucent. It grabs the screen behind it,
   blurs it with a separable box blur and tints it, then pushes the result through
   `UpdateLayeredWindow` as a per-pixel canvas.
 * **Apps are grouped**, exactly like Windows 11: several windows of the same program
   share one button, a badge shows the window count, and clicking cycles through them.
-* **Running indicators**: a wide accent bar under the focused app, a thin line under the
-  ones running in the background.
+* **Running indicators**: a wide accent pill under the focused app (whose button also
+  keeps a subtle highlight tile), a short neutral pill under apps running in the
+  background.
 * **Hover previews**: rest on an app button and a live DWM thumbnail of that window
   appears above the bar, with a title strip and a close button.
 * **Clock flyout**: click the clock for a month calendar (today highlighted, previous and
@@ -78,6 +84,7 @@ cargo run --release
 | Click the search box | Open Windows search |
 | Click the task-view button | Open Task View |
 | Click the widgets button | Open the Widgets board |
+| Click the Wi-Fi / volume group | Open Quick Settings |
 | Click the bell | Open the notification centre |
 | Click the chevron | Open the hidden-icons flyout |
 | Click Show Desktop | Minimise everything |
@@ -98,10 +105,10 @@ Both files live in `%APPDATA%\winrust-taskbar\`:
 | Per-monitor DPI | `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)` + `GetDpiForWindow` |
 | Task list | `EnumWindows` + `GetWindowTextW`, filtering tool and owned windows |
 | App grouping | `QueryFullProcessImageNameW` per window, grouped by executable path |
-| Icons | `WM_GETICON` / `GetClassLongW` / `ExtractIconExW`, each task owns a copy |
+| Icons | `LoadLibraryExW` + `RT_GROUP_ICON` to find the largest native size, `PrivateExtractIconsW` at that size, `GetIconInfo` + `GetDIBits` to premultiplied pixels, area-filtered resample, per-pixel blend (window icon fallback: `WM_GETICON` / `GetClassLongW`) |
 | Frosted glass | `BitBlt` + `CAPTUREBLT` of the screen behind the bar, box blurred, then `UpdateLayeredWindow` |
 | Previews | `DwmRegisterThumbnail` + `DwmUpdateThumbnailProperties` |
-| Drawing | GDI into a 32-bit DIB section: `RoundRect`, `DrawIconEx`, `DrawTextW` |
+| Drawing | GDI into a 32-bit DIB section: `RoundRect`, `DrawTextW`, `Polygon`, plus direct pixel blits for icons |
 | Clock and calendar | `GetLocalTime` + a 1 s `WM_TIMER`, civil-date maths |
 | Focus | `SetForegroundWindow`, unlocked with the classic Alt-key trick |
 
@@ -112,7 +119,8 @@ src/main.rs      entry point, window classes, message loop, timers
 src/state.rs     shared state, app grouping, task/pin model, config persistence
 src/bar.rs       the taskbar bar: layout, painting, input, context menu
 src/canvas.rs    layered window canvas, screen capture and blur
-src/glyphs.rs    vector glyphs: search, bell, chevron, task view, widgets, logo
+src/glyphs.rs    vector glyphs: search, bell, chevron, task view, widgets, logo, Wi-Fi, volume
+src/icons.rs     icon decoding from executable resources, area-filtered resampling
 src/preview.rs   hover previews (DWM thumbnails)
 src/flyout.rs    calendar and quick-actions panel
 src/util.rs      Win32 helpers: text, rounded rects, gradients, icons

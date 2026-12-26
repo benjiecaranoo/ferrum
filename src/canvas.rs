@@ -79,6 +79,36 @@ impl Canvas {
         }
     }
 
+    /// Blend a premultiplied BGRA icon (square, `size` px per side) over the
+    /// canvas at (x, y). The canvas alpha is fixed later by `apply_shape`, so
+    /// only the colour channels are composited here.
+    pub unsafe fn blend_icon(&mut self, icon: &[u8], size: i32, x: i32, y: i32) {
+        if size <= 0 || icon.len() < (size as usize * size as usize * 4) {
+            return;
+        }
+        let side = size as usize;
+        for row in 0..side {
+            let dy = y + row as i32;
+            if dy < 0 || dy >= self.height {
+                continue;
+            }
+            for col in 0..side {
+                let dx = x + col as i32;
+                if dx < 0 || dx >= self.width {
+                    continue;
+                }
+                let s = (row * side + col) * 4;
+                let d = dy as usize * self.stride as usize + dx as usize * 4;
+                let dst = std::slice::from_raw_parts_mut(self.bits.add(d), 4);
+                let inv = 255 - icon[s + 3] as u32;
+                for c in 0..3 {
+                    let v = icon[s + c] as u32 + (dst[c] as u32 * inv + 127) / 255;
+                    dst[c] = v.min(255) as u8;
+                }
+            }
+        }
+    }
+
     /// Mask the canvas into a rounded rectangle and apply a global alpha.
     pub unsafe fn apply_shape(&mut self, corner: i32, alpha: u8) {
         let radius = corner.max(0);

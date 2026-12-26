@@ -2,7 +2,7 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
-use windows_sys::Win32::UI::Shell::{ExtractIconExW, ShellExecuteW};
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub fn wide(s: &str) -> Vec<u16> {
@@ -53,6 +53,7 @@ pub unsafe fn draw_text(
 pub unsafe fn fill_round_rect(hdc: HDC, rect: &RECT, radius: i32, color: u32) {
     let brush = CreateSolidBrush(color);
     let old = SelectObject(hdc, brush as HGDIOBJ);
+    let old_pen = SelectObject(hdc, GetStockObject(NULL_PEN) as HGDIOBJ);
     RoundRect(
         hdc,
         rect.left,
@@ -62,6 +63,7 @@ pub unsafe fn fill_round_rect(hdc: HDC, rect: &RECT, radius: i32, color: u32) {
         radius * 2,
         radius * 2,
     );
+    SelectObject(hdc, old_pen);
     SelectObject(hdc, old);
     DeleteObject(brush as HGDIOBJ);
 }
@@ -123,62 +125,6 @@ pub unsafe fn window_title(hwnd: HWND) -> String {
         return String::new();
     }
     String::from_utf16_lossy(&buf[..n as usize])
-}
-
-/// Icon of an executable on disk.
-pub unsafe fn exe_icon_from_path(path: &str) -> HICON {
-    let mut large: HICON = std::ptr::null_mut();
-    let mut small: HICON = std::ptr::null_mut();
-    ExtractIconExW(wide(path).as_ptr(), 0, &mut large, &mut small, 1);
-    // Keep the small icon when we got one, but never free the handle we return.
-    if !large.is_null() && !small.is_null() {
-        DestroyIcon(large);
-    }
-    let icon = if !small.is_null() { small } else { large };
-    icon
-}
-
-/// Icon of the executable that owns `hwnd`.
-pub unsafe fn exe_icon(hwnd: HWND) -> HICON {
-    let mut pid = 0u32;
-    GetWindowThreadProcessId(hwnd, &mut pid);
-    if pid == 0 {
-        return std::ptr::null_mut();
-    }
-    let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-    if process.is_null() {
-        return std::ptr::null_mut();
-    }
-    let mut size = 260u32;
-    let mut buf = vec![0u16; 260];
-    let ok = QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut size);
-    CloseHandle(process);
-    if ok == 0 {
-        return std::ptr::null_mut();
-    }
-    let path = String::from_utf16_lossy(&buf[..size as usize]);
-    exe_icon_from_path(&path)
-}
-
-/// Icon for a task, copied so we own the handle.
-pub unsafe fn window_icon(hwnd: HWND) -> HICON {
-    let mut icon = SendMessageW(hwnd, WM_GETICON, ICON_SMALL2 as WPARAM, 0 as LPARAM) as HICON;
-    if icon.is_null() {
-        icon = SendMessageW(hwnd, WM_GETICON, ICON_BIG as WPARAM, 0 as LPARAM) as HICON;
-    }
-    if icon.is_null() {
-        icon = GetClassLongW(hwnd, GCLP_HICONSM) as usize as HICON;
-    }
-    if icon.is_null() {
-        let owned = exe_icon(hwnd);
-        if owned.is_null() {
-            return std::ptr::null_mut();
-        }
-        let copy = CopyIcon(owned);
-        DestroyIcon(owned);
-        return copy;
-    }
-    CopyIcon(icon)
 }
 
 /// Full path of the executable that owns `hwnd`.

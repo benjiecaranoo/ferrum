@@ -1,10 +1,12 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+use crate::icons::AppIcon;
 use crate::util::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -15,6 +17,7 @@ pub enum Hover {
     Search,
     TaskView,
     Chevron,
+    Quick,
     Bell,
     Clock,
     Desktop,
@@ -36,7 +39,7 @@ pub struct Drag {
 pub struct Task {
     pub hwnd: HWND,
     pub title: String,
-    pub icon: HICON,
+    pub icon: Option<Rc<AppIcon>>,
     /// Path of the owning executable, used to group windows of the same app.
     pub path: String,
     pub monitor: usize,
@@ -45,7 +48,7 @@ pub struct Task {
 pub struct Pin {
     pub label: String,
     pub path: String,
-    pub icon: HICON,
+    pub icon: Option<Rc<AppIcon>>,
 }
 
 /// One taskbar button: a pinned app, a running app, or both.
@@ -54,7 +57,7 @@ pub struct AppEntry {
     pub pin: Option<usize>,
     /// Indices into `AppState::tasks`.
     pub tasks: Vec<usize>,
-    pub icon: HICON,
+    pub icon: Option<Rc<AppIcon>>,
     pub focused: bool,
 }
 
@@ -83,6 +86,7 @@ pub struct Bar {
     pub search_rect: RECT,
     pub taskview_rect: RECT,
     pub chevron_rect: RECT,
+    pub quick_rect: RECT,
     pub bell_rect: RECT,
     pub clock_rect: RECT,
     pub desktop_rect: RECT,
@@ -182,7 +186,7 @@ impl AppState {
                 if path.is_empty() {
                     continue;
                 }
-                let icon = unsafe { exe_icon_from_path(&path) };
+                let icon = AppIcon::for_exe(&path);
                 self.pins.push(Pin {
                     label: label.trim().to_string(),
                     path,
@@ -232,10 +236,7 @@ impl AppState {
             .position(|p| p.path.eq_ignore_ascii_case(&path))
         {
             Some(idx) => {
-                let pin = self.pins.remove(idx);
-                if !pin.icon.is_null() {
-                    unsafe { DestroyIcon(pin.icon) };
-                }
+                self.pins.remove(idx);
             }
             None => {
                 let label = self
@@ -243,7 +244,7 @@ impl AppState {
                     .get(task_index)
                     .map(|t| t.title.clone())
                     .unwrap_or_default();
-                let icon = unsafe { exe_icon_from_path(&path) };
+                let icon = AppIcon::for_exe(&path);
                 self.pins.push(Pin { label, path, icon });
             }
         }
@@ -259,9 +260,6 @@ impl AppState {
         let old = std::mem::take(&mut self.tasks);
         for mut task in old {
             if !wanted.contains(&task.hwnd) {
-                if !task.icon.is_null() {
-                    unsafe { DestroyIcon(task.icon) };
-                }
                 continue;
             }
             let title = unsafe { window_title(task.hwnd) };
@@ -278,8 +276,9 @@ impl AppState {
             if title.trim().is_empty() {
                 continue;
             }
-            let icon = unsafe { window_icon(hwnd) };
             let path = unsafe { exe_path(hwnd) };
+            let icon = AppIcon::for_exe(&path)
+                .or_else(|| unsafe { AppIcon::from_window(hwnd) });
             next.push(Task {
                 hwnd,
                 title,
@@ -342,15 +341,12 @@ impl AppState {
                         .map(|task| unsafe { GetForegroundWindow() == task.hwnd })
                         .unwrap_or(false)
                 });
-                let icon = if !pin.icon.is_null() {
-                    pin.icon
-                } else {
+                let icon = pin.icon.clone().or_else(|| {
                     tasks
                         .first()
                         .and_then(|&t| self.tasks.get(t))
-                        .map(|task| task.icon)
-                        .unwrap_or(std::ptr::null_mut())
-                };
+                        .and_then(|task| task.icon.clone())
+                });
                 entries.push(AppEntry {
                     pin: Some(pin_index),
                     tasks,
@@ -391,8 +387,7 @@ impl AppState {
                 let icon = tasks
                     .first()
                     .and_then(|&t| self.tasks.get(t))
-                    .map(|task| task.icon)
-                    .unwrap_or(std::ptr::null_mut());
+                    .and_then(|task| task.icon.clone());
                 entries.push(AppEntry {
                     pin: None,
                     tasks,
