@@ -1,0 +1,256 @@
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Dwm::*;
+use windows_sys::Win32::Graphics::Gdi::*;
+use std::ptr::null_mut;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use crate::state::{AppState, Hover};
+use crate::util::*;
+
+pub const PREVIEW_WIDTH: i32 = 340;
+pub const PREVIEW_HEADER: i32 = 30;
+pub const PREVIEW_BODY: i32 = 210;
+
+/// How long the pointer must rest on a task before the preview appears.
+const DWELL_TICKS: u64 = 25;
+
+pub unsafe fn create(hinstance: HINSTANCE) -> HWND {
+    let class_name = wide("TaskbarRustPreview");
+    let wnd_class = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(crate::preview_wnd_proc),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: hinstance,
+        hIcon: null_mut(),
+        hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+        hbrBackground: null_mut(),
+        lpszMenuName: null_mut(),
+        lpszClassName: class_name.as_ptr(),
+        hIconSm: null_mut(),
+    };
+    RegisterClassExW(&wnd_class);
+
+    CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        class_name.as_ptr(),
+        wide("Preview").as_ptr(),
+        WS_POPUP,
+        0,
+        0,
+        PREVIEW_WIDTH,
+        PREVIEW_HEADER + PREVIEW_BODY,
+        null_mut(),
+        null_mut(),
+        hinstance,
+        null_mut(),
+    )
+}
+
+/// The hovered element changed: reset the dwell timer or hide the preview.
+pub fn hover_changed(st: &mut AppState, bar_index: usize, target: Hover) {
+    st.preview.target = target;
+    st.preview.bar = bar_index;
+    match target {
+        Hover::Task(_) => {
+            st.preview.hover_tick = st.tick;
+        }
+        _ => {
+            hide(st);
+        }
+    }
+}
+
+pub fn tick(st: &mut AppState) {
+    if let Hover::Task(_) = st.preview.target {
+        if !st.preview.visible && st.tick.saturating_sub(st.preview.hover_tick) >= DWELL_TICKS {
+            unsafe { show(st) };
+        }
+    }
+}
+
+pub fn hide(st: &mut AppState) {
+    if st.preview.thumb != 0 {
+        unsafe {
+            DwmUnregisterThumbnail(st.preview.thumb);
+        }
+        st.preview.thumb = 0;
+    }
+    if st.preview.visible {
+        unsafe {
+            ShowWindow(st.preview.hwnd, SW_HIDE);
+        }
+        st.preview.visible = false;
+    }
+}
+
+unsafe fn show(st: &mut AppState) {
+    let Hover::Task(slot) = st.preview.target else {
+        return;
+    };
+    let Some(&task_index) = st.bars[st.preview.bar].tasks.get(slot) else {
+        return;
+    };
+    let Some(task) = st.tasks.get(task_index) else {
+        return;
+    };
+    let source = task.hwnd;
+
+    let bar = &st.bars[st.preview.bar];
+    let Some(button) = bar.task_rects.get(slot).copied() else {
+        return;
+    };
+    let scale = bar.scale;
+    let width = (PREVIEW_WIDTH as f64 * scale).round() as i32;
+    let height = ((PREVIEW_HEADER + PREVIEW_BODY) as f64 * scale).round() as i32;
+    let x = button.left + (button.right - button.left - width) / 2;
+    let y = bar.rc_work.bottom - height - 6;
+
+    if st.preview.thumb != 0 {
+        DwmUnregisterThumbnail(st.preview.thumb);
+        st.preview.thumb = 0;
+    }
+
+    SetWindowPos(
+        st.preview.hwnd,
+        HWND_TOPMOST,
+        x,
+        y,
+        width,
+        height,
+        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+    );
+
+    let mut thumb: isize = 0;
+    let hr = DwmRegisterThumbnail(st.preview.hwnd, source, &mut thumb);
+    if hr == 0 && thumb != 0 {
+        st.preview.thumb = thumb;
+
+        let mut size: SIZE = std::mem::zeroed();
+        DwmQueryThumbnailSourceSize(thumb, &mut size);
+        let src_w = size.cx.max(1);
+        let src_h = size.cy.max(1);
+
+        // Letterbox the preview inside the body area.
+        let body_top = (PREVIEW_HEADER as f64 * scale).round() as i32;
+        let body_h = height - body_top;
+        let body_w = width;
+        let mut draw_w = body_w;
+        let mut draw_h = body_h;
+        if src_w * draw_h > src_h * draw_w {
+            draw_h = (src_h * draw_w) / src_w.max(1);
+        } else {
+            draw_w = (src_w * draw_h) / src_h.max(1);
+        }
+        let dest = RECT {
+            left: (body_w - draw_w) / 2,
+            top: body_top + (body_h - draw_h) / 2,
+            right: (body_w - draw_w) / 2 + draw_w,
+            bottom: body_top + (body_h - draw_h) / 2 + draw_h,
+        };
+
+        let props = DWM_THUMBNAIL_PROPERTIES {
+            dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY,
+            rcDestination: dest,
+            rcSource: RECT {
+                left: 0,
+                top: 0,
+                right: src_w,
+                bottom: src_h,
+            },
+            opacity: 255,
+            fVisible: TRUE,
+            fSourceClientAreaOnly: FALSE,
+        };
+        DwmUpdateThumbnailProperties(thumb, &props);
+    }
+
+    st.preview.visible = true;
+    st.preview.task = Some(task_index);
+    InvalidateRect(st.preview.hwnd, null_mut(), FALSE);
+}
+
+/// Paint the preview chrome (the title strip above the live thumbnail).
+pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
+    let mut ps: PAINTSTRUCT = std::mem::zeroed();
+    let hdc = BeginPaint(hwnd, &mut ps);
+    if hdc.is_null() {
+        return;
+    }
+    let mut client: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut client);
+    let width = client.right - client.left;
+    let height = client.bottom - client.top;
+
+    let scale = st.bars[st.preview.bar.min(st.bars.len().saturating_sub(1))]
+        .scale
+        .max(1.0);
+    let header = (PREVIEW_HEADER as f64 * scale).round() as i32;
+
+    let mem_dc = CreateCompatibleDC(hdc);
+    let bmp = CreateCompatibleBitmap(hdc, width, height);
+    let old_bmp = SelectObject(mem_dc, bmp as HGDIOBJ);
+
+    // Body background (visible if the thumbnail cannot be created).
+    let bg = CreateSolidBrush(rgb(20, 20, 24));
+    let mut body = client;
+    body.top = header;
+    FillRect(mem_dc, &mut body, bg);
+    DeleteObject(bg as HGDIOBJ);
+
+    // Header.
+    let head = CreateSolidBrush(rgb(32, 32, 38));
+    let mut head_rect = client;
+    head_rect.bottom = header;
+    FillRect(mem_dc, &mut head_rect, head);
+    DeleteObject(head as HGDIOBJ);
+
+    let title = st
+        .preview
+        .task
+        .and_then(|i| st.tasks.get(i))
+        .map(|t| t.title.clone())
+        .unwrap_or_default();
+    let font = CreateFontW(
+        -(9 * 96 * scale as i32 / 72),
+        0,
+        0,
+        0,
+        600,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET as u32,
+        OUT_DEFAULT_PRECIS as u32,
+        CLIP_DEFAULT_PRECIS as u32,
+        CLEARTYPE_QUALITY as u32,
+        DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
+        wide("Segoe UI Semibold").as_ptr(),
+    );
+    let mut tr = RECT {
+        left: 10,
+        top: 0,
+        right: width - 34,
+        bottom: header,
+    };
+    draw_text(mem_dc, &title, &mut tr, font, rgb(236, 236, 240), false);
+
+    // Close button.
+    let pen = CreatePen(PS_SOLID, 1, rgb(170, 170, 180));
+    let old_pen = SelectObject(mem_dc, pen as HGDIOBJ);
+    let cx = width - 18;
+    let cy = header / 2;
+    let s = (5.0 * scale) as i32;
+    Rectangle(mem_dc, cx - s, cy - s, cx + s, cy + s);
+    SelectObject(mem_dc, old_pen);
+    DeleteObject(pen as HGDIOBJ);
+
+    BitBlt(hdc, 0, 0, width, height, mem_dc, 0, 0, SRCCOPY);
+    SelectObject(mem_dc, old_bmp);
+    DeleteObject(bmp as HGDIOBJ);
+    DeleteDC(mem_dc);
+    DeleteObject(font as HGDIOBJ);
+
+    EndPaint(hwnd, &ps);
+}
