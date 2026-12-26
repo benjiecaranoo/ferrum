@@ -1,0 +1,3 @@
+[target.x86_64-pc-windows-gnu]
+# Static CRT so the release binary runs without MinGW DLLs on PATH.
+rustflags = ["-C", "target-feature=+crt-static"]
