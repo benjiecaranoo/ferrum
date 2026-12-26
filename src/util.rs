@@ -127,10 +127,7 @@ pub unsafe fn window_title(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..n as usize])
 }
 
-/// Full path of the executable that owns `hwnd`.
-pub unsafe fn exe_path(hwnd: HWND) -> String {
-    let mut pid = 0u32;
-    GetWindowThreadProcessId(hwnd, &mut pid);
+unsafe fn exe_path_of_pid(pid: u32) -> String {
     if pid == 0 {
         return String::new();
     }
@@ -146,6 +143,58 @@ pub unsafe fn exe_path(hwnd: HWND) -> String {
         return String::new();
     }
     String::from_utf16_lossy(&buf[..size as usize])
+}
+
+/// Full path of the executable that owns `hwnd`. UWP apps run inside a frame
+/// owned by ApplicationFrameHost.exe; resolve those frames to the hosted app's
+/// executable so they group with, and take the icon of, the real app.
+pub unsafe fn exe_path(hwnd: HWND) -> String {
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid == 0 {
+        return String::new();
+    }
+    let mut path = exe_path_of_pid(pid);
+    if path.to_lowercase().ends_with("\\applicationframehost.exe") {
+        if let Some(hosted_pid) = hosted_app_pid(hwnd, pid) {
+            let hosted = exe_path_of_pid(hosted_pid);
+            if !hosted.is_empty() {
+                path = hosted;
+            }
+        }
+    }
+    path
+}
+
+/// PID of the first child window that belongs to a different process than the
+/// frame host — for an ApplicationFrameWindow that is the hosted UWP app.
+unsafe fn hosted_app_pid(frame: HWND, host_pid: u32) -> Option<u32> {
+    let mut ctx: [u32; 2] = [host_pid, 0];
+    EnumChildWindows(
+        frame,
+        Some(child_app_proc),
+        &mut ctx as *mut [u32; 2] as isize,
+    );
+    if ctx[1] != 0 {
+        Some(ctx[1])
+    } else {
+        None
+    }
+}
+
+unsafe extern "system" fn child_app_proc(hwnd: HWND, lparam: isize) -> windows_sys::core::BOOL {
+    if lparam != 0 {
+        let ctx = lparam as *mut u32;
+        if *ctx.add(1) == 0 {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid != 0 && pid != *ctx {
+                *ctx.add(1) = pid;
+                return 0;
+            }
+        }
+    }
+    1
 }
 
 pub unsafe fn launch(path: &str) {

@@ -103,7 +103,7 @@ Both files live in `%APPDATA%\winrust-taskbar\`:
 | --- | --- |
 | Window | `CreateWindowExW` with `WS_EX_TOOLWINDOW \| WS_EX_TOPMOST \| WS_EX_LAYERED` |
 | Per-monitor DPI | `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)` + `GetDpiForWindow` |
-| Task list | `EnumWindows` + `GetWindowTextW`, filtering tool and owned windows |
+| Task list | `EnumWindows` + `GetWindowTextW`, filtering tool/owned windows, DWM-cloaked UWP frames (`DwmGetWindowAttribute(DWMWA_CLOAKED)`) and shell desktop surfaces; `ApplicationFrameHost.exe` frames resolve to the hosted app's process |
 | App grouping | `QueryFullProcessImageNameW` per window, grouped by executable path |
 | Icons | `LoadLibraryExW` + `RT_GROUP_ICON` to find the largest native size, `PrivateExtractIconsW` at that size, `GetIconInfo` + `GetDIBits` to premultiplied pixels, area-filtered resample, per-pixel blend (window icon fallback: `WM_GETICON` / `GetClassLongW`) |
 | Frosted glass | `BitBlt` + `CAPTUREBLT` of the screen behind the bar, box blurred, then `UpdateLayeredWindow` |

@@ -257,14 +257,18 @@ pub unsafe fn capture_smeared(
     if width <= 0 || height <= 0 {
         return None;
     }
-    let rows = 3.min(height.max(1));
-    let strip = capture_blurred(x, y - rows, width, rows, radius)?;
+    // Grab a band of screen directly above the bar (as tall as the bar, up to
+    // 32 px), blur it hard, then mirror it downwards. Mirroring keeps colours
+    // continuous at the bar's top edge, so the glass reads as a soft blurred
+    // backdrop rather than vertical streaks.
+    let rows = height.min(32).max(3) as usize;
+    let strip = capture_blurred(x, y - rows as i32, width, rows as i32, radius)?;
 
-    // Stretch the strip down over the full height.
     let stride = (width * 4) as usize;
     let mut out = vec![0u8; stride * height as usize];
     for row in 0..height as usize {
-        let src_row = (row * rows as usize / height as usize).min(rows as usize - 1);
+        let idx = row % (rows * 2);
+        let src_row = if idx < rows { rows - 1 - idx } else { idx - rows };
         let src_start = src_row * stride;
         let dst_start = row * stride;
         out[dst_start..dst_start + stride].copy_from_slice(&strip[src_start..src_start + stride]);

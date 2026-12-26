@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -434,6 +435,31 @@ pub unsafe fn collect_windows(exclude: &[HWND]) -> Vec<HWND> {
         if IsWindowVisible(hwnd) == 0 {
             continue;
         }
+        // UWP apps keep suspended or hidden frames around; DWM marks them as
+        // cloaked and the real taskbar never shows a button for them.
+        let mut cloaked: u32 = 0;
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED as u32,
+            &mut cloaked as *mut u32 as *mut core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        ) == 0
+            && cloaked != 0
+        {
+            continue;
+        }
+        // Desktop and shell surfaces are not taskbar apps.
+        let mut class_buf = [0u16; 64];
+        let class_len = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
+        if class_len > 0 {
+            let class = String::from_utf16_lossy(&class_buf[..class_len as usize]);
+            if matches!(
+                class.as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            ) {
+                continue;
+            }
+        }
         if !GetWindow(hwnd, GW_OWNER).is_null() {
             continue;
         }
@@ -442,6 +468,13 @@ pub unsafe fn collect_windows(exclude: &[HWND]) -> Vec<HWND> {
             continue;
         }
         if window_title(hwnd).trim().is_empty() {
+            continue;
+        }
+        // A UWP frame with no discoverable hosted app has nothing to show.
+        if exe_path(hwnd)
+            .to_lowercase()
+            .ends_with("\\applicationframehost.exe")
+        {
             continue;
         }
         out.push(hwnd);
