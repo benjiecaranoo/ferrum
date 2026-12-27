@@ -182,6 +182,24 @@ pub struct Jump {
     pub rows: Vec<JumpRow>,
 }
 
+/// One icon in the hidden-icons (tray overflow) flyout.
+pub struct TrayItem {
+    pub name: String,
+    pub icon: Option<Rc<AppIcon>>,
+}
+
+/// State of the hidden-icons flyout that replaces the shell's tray overflow.
+pub struct TrayFlyout {
+    pub hwnd: HWND,
+    pub visible: bool,
+    pub bar: usize,
+    /// Hovered icon index, or -1.
+    pub hover: i32,
+    pub items: Vec<TrayItem>,
+    pub cols: usize,
+    pub rows: usize,
+}
+
 /// State of the Start menu popup.
 pub struct StartMenu {
     pub hwnd: HWND,
@@ -210,6 +228,10 @@ pub struct AppState {
     pub start: StartMenu,
     pub quick: Quick,
     pub jump: Jump,
+    pub tray: TrayFlyout,
+    /// Bar index whose chevron asked to open the tray flyout; handled after
+    /// the state borrow ends because it talks to the shell through UIA.
+    pub tray_toggle: Option<usize>,
     pub dir: PathBuf,
     pub tick: u64,
     /// True while an 802.11 adapter is up, so the tray shows the Wi-Fi glyph
@@ -283,6 +305,16 @@ thread_local! {
             hwnds: Vec::new(),
             rows: Vec::new(),
         },
+        tray: TrayFlyout {
+            hwnd: std::ptr::null_mut(),
+            visible: false,
+            bar: 0,
+            hover: -1,
+            items: Vec::new(),
+            cols: 0,
+            rows: 0,
+        },
+        tray_toggle: None,
         dir: PathBuf::new(),
         tick: 0,
         wifi: false,

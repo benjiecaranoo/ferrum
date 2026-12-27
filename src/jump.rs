@@ -418,6 +418,7 @@ unsafe fn show(
     }
     // A hover thumbnail would otherwise cover the panel.
     crate::preview::hide(st);
+    crate::tray::dismiss(st);
 
     let mut rows: Vec<JumpRow> = Vec::new();
     for (label, path, icon) in recent {

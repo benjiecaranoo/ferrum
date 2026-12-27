@@ -29,6 +29,11 @@ management.
   appears above the bar, with a title strip and a close button.
 * **Clock flyout**: click the clock for a month calendar (today highlighted, previous and
   next month navigation) plus a quick-actions panel.
+* **Real hidden-icons flyout**: click the chevron and the bar opens its own dark flyout
+  with the shell's live notification-area icons — their real artwork and tooltips. Icons
+  are harvested from the shell's overflow through UI Automation, and left-clicking one
+  invokes the real tray icon, so the owning app receives its click. (Right-click tray
+  menus are not exposed through UI Automation and are not available.)
 * **Pinned launchers**: pin any running app from the right-click menu and drag the
   buttons around to reorder them.
 * **Right-click a button** to switch between the app's windows, close them, or pin them.
@@ -72,7 +77,7 @@ cargo run --release
 
 | Flag | Effect |
 | --- | --- |
-| `--hide-shell` | Also hides the built-in Windows taskbar, so this bar is the only one. |
+| `--hide-shell` | Also hides the built-in Windows taskbar, so this bar is the only one. It is made fully transparent rather than `SW_HIDE`d, which keeps its notification-area automation tree alive for the hidden-icons flyout. |
 
 ## Interaction
 
@@ -90,7 +95,7 @@ cargo run --release
 | Click the Wi-Fi / volume group | Open Quick Settings |
 | Click the bell | Open the notification centre |
 | Click the clock | Calendar + quick actions |
-| Click the chevron | Open the hidden-icons flyout |
+| Click the chevron | Toggle the hidden-icons flyout of live tray icons; click an icon to invoke it |
 | Click Show Desktop | Minimise everything |
 
 ## Configuration
@@ -114,6 +119,7 @@ Both files live in `%APPDATA%\winrust-taskbar\`:
 | Previews | `DwmRegisterThumbnail` + `DwmUpdateThumbnailProperties` |
 | Drawing | GDI into a 32-bit DIB section: `RoundRect`, `DrawTextW`, `Polygon`; glyphs are 8x supersampled, box-filtered, cached and blended per pixel; icons blend straight from decoded pixels |
 | Clock and calendar | `GetLocalTime` + a 1 s `WM_TIMER`, civil-date maths |
+| Hidden-icons flyout | UI Automation (`CUIAutomation`): invoke the shell's "Show Hidden Icons" button, walk the overflow's `NotifyItemIcon` buttons, `PrintWindow(PW_RENDERFULLCONTENT)` + soft-matte crop for the artwork, `IUIAutomationInvokePattern.Invoke` to forward clicks |
 | Focus | `SetForegroundWindow`, unlocked with the classic Alt-key trick |
 
 ## Project layout
@@ -127,6 +133,7 @@ src/glyphs.rs    vector glyphs: search, bell, chevron, task view, widgets, logo,
 src/icons.rs     icon decoding from executable resources, area-filtered resampling
 src/preview.rs   hover previews (DWM thumbnails)
 src/flyout.rs    calendar and quick-actions panel
+src/tray.rs      hidden-icons flyout backed by the shell's live tray (UI Automation)
 src/util.rs      Win32 helpers: text, rounded rects, gradients, icons
 scripts/         verification and setup helpers
 ```

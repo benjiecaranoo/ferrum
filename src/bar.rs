@@ -1,6 +1,5 @@
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
-use std::ptr::null_mut;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -558,25 +557,27 @@ pub unsafe fn open_task_view() {
     press_keys(&[VK_LWIN, VK_TAB]);
 }
 
-/// Bring up the shell's own "hidden icons" flyout.
-pub unsafe fn open_tray_overflow() {
-    let shell = FindWindowW(wide("NotifyIconOverflowWindow").as_ptr(), null_mut());
-    if !shell.is_null() {
-        ShowWindow(shell, SW_SHOW);
-        return;
-    }
-    press_keys(&[VK_LWIN, 0x42]);
-}
-
 /// Handle a mouse-down on the bar.
 pub unsafe fn on_left_down(hwnd: HWND, st: &mut AppState, bar_index: usize, x: i32, y: i32) {
-    crate::jump::dismiss(st);
     let target = hit_test(&st.bars[bar_index], x, y);
+    if !matches!(target, Hover::Chevron) {
+        crate::jump::dismiss(st);
+        crate::tray::dismiss(st);
+    }
     match target {
         Hover::Start => crate::start::toggle(st, bar_index),
         Hover::Search => open_search(),
         Hover::TaskView => open_task_view(),
-        Hover::Chevron => open_tray_overflow(),
+        Hover::Chevron => {
+            crate::jump::dismiss(st);
+            if st.tray.visible {
+                crate::tray::dismiss(st);
+            } else {
+                // Harvesting live tray icons queries the shell, so it runs
+                // outside the state borrow once this handler returns.
+                st.tray_toggle = Some(bar_index);
+            }
+        }
         Hover::Quick => crate::quick::toggle(st, bar_index),
         Hover::Clock => flyout::toggle_flyout(st, bar_index),
         Hover::Desktop => show_desktop(st),

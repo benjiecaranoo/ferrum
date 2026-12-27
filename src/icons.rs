@@ -57,6 +57,17 @@ impl AppIcon {
         data
     }
 
+    /// Wrap already-premultiplied BGRA pixels, such as an icon cropped from
+    /// the shell's rendered tray flyout.
+    pub fn from_premultiplied(width: usize, height: usize, pixels: Vec<u8>) -> Rc<AppIcon> {
+        Rc::new(AppIcon {
+            width,
+            height,
+            pixels,
+            cache: RefCell::new(Vec::new()),
+        })
+    }
+
     /// Icon of an executable on disk, picked by its path (cached).
     pub fn for_exe(path: &str) -> Option<Rc<AppIcon>> {
         if path.is_empty() {

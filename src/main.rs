@@ -20,7 +20,10 @@ mod preview;
 mod quick;
 mod start;
 mod state;
+mod tray;
 mod util;
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -34,6 +37,39 @@ use std::ptr::null_mut;
 use state::{with_state, AppState, Bar, Hover};
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
+
+/// True when `--hide-shell` asked us to cover the real taskbar.
+static HIDE_SHELL: AtomicBool = AtomicBool::new(false);
+
+/// Hide the real taskbar by making it fully transparent rather than
+/// `SW_HIDE`: a hidden `Shell_TrayWnd` unloads its XAML tray, which takes the
+/// notification-area UI Automation tree our hidden-icons flyout reads with
+/// it. A layered window at alpha 0 stays visible to the shell and to UI
+/// Automation while rendering nothing.
+unsafe fn hide_shell_layered() {
+    let shell = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null_mut());
+    if shell.is_null() {
+        return;
+    }
+    let ex = GetWindowLongPtrW(shell, GWL_EXSTYLE);
+    if (ex as u32 & WS_EX_LAYERED) == 0 {
+        SetWindowLongPtrW(shell, GWL_EXSTYLE, ex | WS_EX_LAYERED as isize);
+    }
+    SetLayeredWindowAttributes(shell, 0, 0, LWA_ALPHA);
+}
+
+/// Undo `hide_shell_layered` so the real taskbar is visible again.
+unsafe fn restore_shell() {
+    let shell = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null_mut());
+    if shell.is_null() {
+        return;
+    }
+    SetLayeredWindowAttributes(shell, 0, 255, LWA_ALPHA);
+    let ex = GetWindowLongPtrW(shell, GWL_EXSTYLE);
+    if (ex as u32 & WS_EX_LAYERED) != 0 {
+        SetWindowLongPtrW(shell, GWL_EXSTYLE, ex & !(WS_EX_LAYERED as isize));
+    }
+}
 const TIMER_ANIMATE: usize = 1;
 const TIMER_REFRESH: usize = 2;
 
@@ -113,11 +149,18 @@ unsafe extern "system" fn bar_wnd_proc(
         }
         WM_LBUTTONDOWN => {
             let (x, y) = point(lparam);
+            let mut open_tray = None;
             with_state(|st| {
                 if let Some(i) = st.bar_index_of(hwnd) {
                     bar::on_left_down(hwnd, st, i, x, y);
+                    open_tray = st.tray_toggle.take();
                 }
             });
+            // Opening the hidden-icons flyout queries the shell through UI
+            // Automation, so it runs after the state borrow ends.
+            if let Some(i) = open_tray {
+                tray::toggle(i);
+            }
             render_bars();
             0
         }
@@ -148,6 +191,9 @@ unsafe extern "system" fn bar_wnd_proc(
             0
         }
         WM_DESTROY => {
+            if HIDE_SHELL.load(Ordering::Relaxed) {
+                restore_shell();
+            }
             PostQuitMessage(0);
             0
         }
@@ -220,6 +266,9 @@ unsafe extern "system" fn controller_wnd_proc(
                     }
                 }
                 TIMER_REFRESH => {
+                    if HIDE_SHELL.load(Ordering::Relaxed) {
+                        hide_shell_layered();
+                    }
                     let ran = state::try_with_state(|st| {
                         st.wifi = util::network_is_wifi();
                         st.refresh_tasks();
@@ -236,6 +285,9 @@ unsafe extern "system" fn controller_wnd_proc(
             0
         }
         WM_DESTROY => {
+            if HIDE_SHELL.load(Ordering::Relaxed) {
+                restore_shell();
+            }
             PostQuitMessage(0);
             0
         }
@@ -374,12 +426,14 @@ fn main() {
         let start_hwnd = start::create(hinstance);
         let quick_hwnd = quick::create(hinstance);
         let jump_hwnd = jump::create(hinstance);
+        let tray_hwnd = tray::create(hinstance);
         with_state(|st| {
             st.preview.hwnd = preview_hwnd;
             st.flyout.hwnd = flyout_hwnd;
             st.start.hwnd = start_hwnd;
             st.quick.hwnd = quick_hwnd;
             st.jump.hwnd = jump_hwnd;
+            st.tray.hwnd = tray_hwnd;
             st.wifi = util::network_is_wifi();
             st.refresh_tasks();
         });
@@ -388,10 +442,8 @@ fn main() {
         SetTimer(controller, TIMER_REFRESH, 1000, None);
 
         if hide_shell {
-            let shell = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null_mut());
-            if !shell.is_null() {
-                ShowWindow(shell, SW_HIDE);
-            }
+            HIDE_SHELL.store(true, Ordering::Relaxed);
+            hide_shell_layered();
         }
 
         render_bars();
