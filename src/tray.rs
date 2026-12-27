@@ -616,13 +616,13 @@ unsafe fn paint(hwnd: HWND, st: &mut AppState) {
 // Shell integration: UI Automation over the shell's XAML tray.
 // ---------------------------------------------------------------------------
 
-unsafe fn vtable_entry<T: Copy>(obj: ComObj, index: usize) -> T {
+pub(crate) unsafe fn vtable_entry<T: Copy>(obj: ComObj, index: usize) -> T {
     let table = *(obj as *const *const *const core::ffi::c_void);
     let slot = *table.add(index);
     std::mem::transmute_copy::<*const core::ffi::c_void, T>(&slot)
 }
 
-unsafe fn release(obj: ComObj) {
+pub(crate) unsafe fn release(obj: ComObj) {
     if obj.is_null() {
         return;
     }
@@ -630,7 +630,7 @@ unsafe fn release(obj: ComObj) {
     releaser(obj);
 }
 
-unsafe fn uia_new() -> Option<ComObj> {
+pub(crate) unsafe fn uia_new() -> Option<ComObj> {
     let _ = CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED as u32);
     let mut uia: ComObj = null_mut();
     let hr = CoCreateInstance(
@@ -647,7 +647,7 @@ unsafe fn uia_new() -> Option<ComObj> {
     }
 }
 
-unsafe fn element_from_handle(uia: ComObj, hwnd: HWND) -> Option<ComObj> {
+pub(crate) unsafe fn element_from_handle(uia: ComObj, hwnd: HWND) -> Option<ComObj> {
     let f: extern "system" fn(ComObj, HWND, *mut ComObj) -> HRESULT = vtable_entry(uia, 6);
     let mut elem: ComObj = null_mut();
     if f(uia, hwnd, &mut elem) >= 0 && !elem.is_null() {
@@ -678,15 +678,15 @@ unsafe fn elem_str(elem: ComObj, index: usize) -> String {
     }
 }
 
-unsafe fn elem_automation_id(elem: ComObj) -> String {
+pub(crate) unsafe fn elem_automation_id(elem: ComObj) -> String {
     elem_str(elem, 29)
 }
 
-unsafe fn elem_name(elem: ComObj) -> String {
+pub(crate) unsafe fn elem_name(elem: ComObj) -> String {
     elem_str(elem, 23)
 }
 
-unsafe fn elem_class_name(elem: ComObj) -> String {
+pub(crate) unsafe fn elem_class_name(elem: ComObj) -> String {
     elem_str(elem, 30)
 }
 
@@ -712,7 +712,7 @@ unsafe fn collect_children(walker: ComObj, parent: ComObj, depth: usize, out: &m
     }
 }
 
-unsafe fn descendants(uia: ComObj, root: ComObj) -> Vec<ComObj> {
+pub(crate) unsafe fn descendants(uia: ComObj, root: ComObj) -> Vec<ComObj> {
     let mut out = Vec::new();
     let get_walker: extern "system" fn(ComObj, *mut ComObj) -> HRESULT = vtable_entry(uia, 16);
     let mut walker: ComObj = null_mut();
@@ -725,7 +725,7 @@ unsafe fn descendants(uia: ComObj, root: ComObj) -> Vec<ComObj> {
     out
 }
 
-unsafe fn invoke_element(elem: ComObj) -> bool {
+pub(crate) unsafe fn invoke_element(elem: ComObj) -> bool {
     let get_pattern: extern "system" fn(ComObj, i32, *const GUID, *mut ComObj) -> HRESULT =
         vtable_entry(elem, 14);
     let mut pat: ComObj = null_mut();

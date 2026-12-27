@@ -37,6 +37,8 @@ pub const WINDOW_PLUS: u8 = 19;
 pub const FOLDER: u8 = 20;
 pub const CLOSE: u8 = 21;
 pub const WIDGETS: u8 = 22;
+pub const BELL: u8 = 23;
+pub const DOT: u8 = 24;
 
 const SUPERSAMPLE: i32 = 8;
 
@@ -112,6 +114,8 @@ unsafe fn rasterize(id: u8, size: i32, color: u32, opacity: u8) -> Vec<u8> {
         FOLDER => draw_folder(tmp.dc, white, c, c, big),
         CLOSE => draw_close(tmp.dc, white, c, c, big),
         WIDGETS => draw_widgets(tmp.dc, white, c, c, big),
+        BELL => draw_bell(tmp.dc, white, c, c, big),
+        DOT => draw_dot(tmp.dc, white, c, c, big),
         _ => draw_placeholder(tmp.dc, white, c, c, big),
     }
 
@@ -791,6 +795,81 @@ unsafe fn draw_widgets(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
         fx(top + total),
         corner,
         corner,
+    );
+    SelectObject(hdc, old_p);
+    SelectObject(hdc, old_b);
+    DeleteObject(brush as HGDIOBJ);
+}
+
+/// Notification bell: dome, flared rim and clapper, with a small crown knob.
+unsafe fn draw_bell(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
+    let f = s as f32;
+    let cxf = cx as f32;
+    let cyf = cy as f32;
+    let brush = CreateSolidBrush(color);
+    let old_b = SelectObject(hdc, brush as HGDIOBJ);
+    let old_p = SelectObject(hdc, GetStockObject(NULL_PEN) as HGDIOBJ);
+
+    // Crown knob.
+    Ellipse(
+        hdc,
+        fx(cxf - 0.09 * f),
+        fx(cyf - 0.52 * f),
+        fx(cxf + 0.09 * f),
+        fx(cyf - 0.32 * f),
+    );
+    // Dome.
+    Ellipse(
+        hdc,
+        fx(cxf - 0.29 * f),
+        fx(cyf - 0.44 * f),
+        fx(cxf + 0.29 * f),
+        fx(cyf + 0.16 * f),
+    );
+    // Straight skirt down to the rim.
+    Rectangle(
+        hdc,
+        fx(cxf - 0.29 * f),
+        fx(cyf - 0.10 * f),
+        fx(cxf + 0.29 * f),
+        fx(cyf + 0.24 * f),
+    );
+    // Flared rim.
+    RoundRect(
+        hdc,
+        fx(cxf - 0.40 * f),
+        fx(cyf + 0.20 * f),
+        fx(cxf + 0.40 * f),
+        fx(cyf + 0.32 * f),
+        fx(0.10 * f),
+        fx(0.10 * f),
+    );
+    // Clapper.
+    Ellipse(
+        hdc,
+        fx(cxf - 0.11 * f),
+        fx(cyf + 0.34 * f),
+        fx(cxf + 0.11 * f),
+        fx(cyf + 0.54 * f),
+    );
+
+    SelectObject(hdc, old_p);
+    SelectObject(hdc, old_b);
+    DeleteObject(brush as HGDIOBJ);
+}
+
+/// Solid dot, used for the bell's unread indicator.
+unsafe fn draw_dot(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
+    let r = (s as f32) * 0.44;
+    let brush = CreateSolidBrush(color);
+    let old_b = SelectObject(hdc, brush as HGDIOBJ);
+    let old_p = SelectObject(hdc, GetStockObject(NULL_PEN) as HGDIOBJ);
+    Ellipse(
+        hdc,
+        fx(cx as f32 - r),
+        fx(cy as f32 - r),
+        fx(cx as f32 + r),
+        fx(cy as f32 + r),
     );
     SelectObject(hdc, old_p);
     SelectObject(hdc, old_b);

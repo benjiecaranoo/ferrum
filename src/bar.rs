@@ -25,6 +25,7 @@ const INLINE_ICON: i32 = 32;
 const QUICK_SETTINGS: i32 = 60;
 const QUICK_GAP: i32 = 14;
 const CLOCK_WIDTH: i32 = 86;
+const BELL_WIDTH: i32 = 32;
 const SHOW_DESKTOP: i32 = 4;
 
 const HIDE_DELAY_MS: u64 = 350;
@@ -41,7 +42,7 @@ pub fn layout(bar: &mut crate::state::Bar, width: i32, height: i32, inline_n: us
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
 
     // System tray, laid out from the right edge inwards the way Windows 11
-    // does: [show desktop][clock + date][network + volume][hidden icons].
+    // does: [show desktop][bell][clock + date][network + volume][hidden icons].
     let desktop = px(SHOW_DESKTOP);
     bar.desktop_rect = RECT {
         left: width - desktop,
@@ -50,11 +51,19 @@ pub fn layout(bar: &mut crate::state::Bar, width: i32, height: i32, inline_n: us
         bottom: height,
     };
 
-    let clock_w = px(CLOCK_WIDTH);
-    bar.clock_rect = RECT {
-        left: width - desktop - clock_w,
+    let bell_w = px(BELL_WIDTH);
+    bar.bell_rect = RECT {
+        left: width - desktop - bell_w,
         top: 0,
         right: width - desktop,
+        bottom: height,
+    };
+
+    let clock_w = px(CLOCK_WIDTH);
+    bar.clock_rect = RECT {
+        left: bar.bell_rect.left - clock_w,
+        top: 0,
+        right: bar.bell_rect.left,
         bottom: height,
     };
 
@@ -169,6 +178,9 @@ pub fn hit_test(bar: &crate::state::Bar, x: i32, y: i32) -> Hover {
     }
     if point_in(&bar.clock_rect, x, y) {
         return Hover::Clock;
+    }
+    if point_in(&bar.bell_rect, x, y) {
+        return Hover::Bell;
     }
     if point_in(&bar.desktop_rect, x, y) {
         return Hover::Desktop;
@@ -691,6 +703,33 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         draw_text(dc, &date, &mut r2, font, th.text, true);
     }
 
+    // Notification bell, between the clock and the show-desktop sliver. A
+    // small accent dot marks unread notifications harvested from the shell.
+    {
+        let alpha = hover_alpha(&bar, Hover::Bell);
+        if alpha > 0.0 {
+            fill_round_rect(
+                dc,
+                &tile(&bar.bell_rect, px(28)),
+                px(5),
+                mix(tile_base, th.bar_hover, alpha * 0.06),
+            );
+        }
+        let cx = (bar.bell_rect.left + bar.bell_rect.right) / 2;
+        glyphs::paint(&mut canvas, glyphs::BELL, cx, height / 2, px(16), th.text);
+        let unread: usize = st.flyout.groups.iter().map(|g| g.items.len()).sum();
+        if unread > 0 {
+            glyphs::paint(
+                &mut canvas,
+                glyphs::DOT,
+                cx + px(6),
+                height / 2 - px(7),
+                px(7),
+                th.accent,
+            );
+        }
+    }
+
     DeleteObject(font as HGDIOBJ);
     DeleteObject(font_bold as HGDIOBJ);
 
@@ -792,7 +831,7 @@ pub unsafe fn on_left_down(hwnd: HWND, st: &mut AppState, bar_index: usize, x: i
             }
         }
         Hover::Quick => crate::quick::toggle(st, bar_index),
-        Hover::Clock => flyout::toggle_flyout(st, bar_index),
+        Hover::Clock | Hover::Bell => flyout::toggle_flyout(st, bar_index),
         Hover::Desktop => show_desktop(st),
         Hover::Entry(slot) => {
             st.bars[bar_index].drag = Some(Drag {

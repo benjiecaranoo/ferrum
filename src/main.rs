@@ -7,7 +7,7 @@
 //! * Windows 11 style centred app group, grouped by application
 //! * frosted-glass backdrop, rounded buttons, running indicators
 //! * hover previews using DWM thumbnails
-//! * a clock that opens a calendar and quick-action flyout
+//! * a clock and bell that open the Notification Center + calendar flyout
 //! * pinned launchers and drag-to-reorder
 
 mod bar;
@@ -197,6 +197,13 @@ unsafe extern "system" fn bar_wnd_proc(
             if let Some((name, index)) = invoke_inline {
                 tray::invoke_inline(&name, index);
             }
+            // Opening the Notification Center flyout harvests the shell's
+            // notifications through UI Automation, which must not hold the
+            // state borrow.
+            let flyout_refresh = state::try_with_state(|st| st.flyout.refresh).unwrap_or(false);
+            if flyout_refresh {
+                flyout::refresh();
+            }
             render_bars();
             0
         }
@@ -274,12 +281,62 @@ pub unsafe extern "system" fn flyout_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_PAINT => {
-            with_state(|st| flyout::paint(hwnd, st));
+            let _ = state::try_with_state(|st| flyout::paint(hwnd, st));
             0
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = point(lparam);
+            let changed =
+                state::try_with_state(|st| flyout::on_mouse_move(st, x, y)).unwrap_or(false);
+            if changed {
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            }
+            request_mouse_leave(hwnd);
+            0
+        }
+        WM_MOUSELEAVE => {
+            let changed = state::try_with_state(flyout::on_mouse_leave).unwrap_or(false);
+            if changed {
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            }
+            0
+        }
+        WM_SETCURSOR => {
+            let hand = state::try_with_state(|st| flyout::hover_active(st)).unwrap_or(false);
+            if hand {
+                SetCursor(LoadCursorW(null_mut(), IDC_HAND));
+                1
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
         }
         WM_LBUTTONDOWN => {
             let (x, y) = point(lparam);
-            with_state(|st| flyout::on_left_down(st, x, y));
+            let _ = state::try_with_state(|st| flyout::on_left_down(st, x, y));
+            let action = state::try_with_state(|st| st.flyout.action.take()).flatten();
+            if let Some(action) = action {
+                flyout::run_action(action);
+            }
+            0
+        }
+        WM_MOUSEWHEEL => {
+            let delta = (((wparam >> 16) & 0xFFFF) as u16 as i16) as i32;
+            let _ = state::try_with_state(|st| flyout::on_wheel(st, delta));
+            0
+        }
+        WM_KEYDOWN => {
+            let _ = state::try_with_state(|st| flyout::on_key_down(st, wparam as u16));
+            0
+        }
+        WM_ACTIVATE => {
+            let active = (wparam as u32 & 0xFFFF) != 0;
+            if !active {
+                let _ = state::try_with_state(|st| flyout::hide_external(st));
+            }
+            0
+        }
+        WM_CLOSE => {
+            let _ = state::try_with_state(|st| flyout::hide(st));
             0
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -529,6 +586,7 @@ fn main() {
                     inline_rects: Vec::new(),
                     quick_rect: std::mem::zeroed(),
                     clock_rect: std::mem::zeroed(),
+                    bell_rect: std::mem::zeroed(),
                     desktop_rect: std::mem::zeroed(),
                     entry_rects: Vec::new(),
                     backdrop: None,

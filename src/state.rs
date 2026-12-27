@@ -21,6 +21,7 @@ pub enum Hover {
     InlineTray(usize),
     Quick,
     Clock,
+    Bell,
     Desktop,
     Entry(usize),
 }
@@ -91,6 +92,8 @@ pub struct Bar {
     pub inline_rects: Vec<RECT>,
     pub quick_rect: RECT,
     pub clock_rect: RECT,
+    /// Notification bell between the clock and the show-desktop sliver.
+    pub bell_rect: RECT,
     pub desktop_rect: RECT,
     pub entry_rects: Vec<RECT>,
     /// Full bounds of this bar's monitor.
@@ -116,12 +119,50 @@ pub struct Preview {
     pub target: Hover,
 }
 
+/// One notification card inside a Notification Center app group.
+pub struct NotifItem {
+    pub title: String,
+    pub body: String,
+    pub time: String,
+}
+
+/// All notifications from one application.
+pub struct NotifGroup {
+    pub app: String,
+    pub items: Vec<NotifItem>,
+}
+
+/// Shell operation requested from the flyout, run outside the state borrow
+/// because it drives UI Automation over the shell's Notification Center.
+pub enum FlyoutAction {
+    ClearAll,
+    DismissApp(String),
+    ToggleDnd,
+}
+
+/// State of the Notification Center + calendar flyout.
 pub struct Flyout {
     pub hwnd: HWND,
     pub visible: bool,
     pub bar: usize,
     pub month_offset: i32,
     pub dnd: bool,
+    /// Hover target: card index >= 0, negative button code, or
+    /// HOVER_DISMISS_BASE + group index.
+    pub hover: i32,
+    pub scroll: i32,
+    /// Tick count when the panel closed itself because focus moved away.
+    pub hidden_at: u64,
+    /// Last notifications harvested from the shell's Notification Center.
+    pub groups: Vec<NotifGroup>,
+    /// True while a fresh harvest is pending.
+    pub loading: bool,
+    /// Set when the panel opens; main runs the harvest after the state borrow.
+    pub refresh: bool,
+    /// Shell action waiting to run after the state borrow.
+    pub action: Option<FlyoutAction>,
+    /// True once the first harvest finished (success or failure).
+    pub harvested: bool,
 }
 
 /// One shortcut discovered in the Start Menu Programs folders.
@@ -371,6 +412,14 @@ thread_local! {
             bar: 0,
             month_offset: 0,
             dnd: false,
+            hover: -1,
+            scroll: 0,
+            hidden_at: 0,
+            groups: Vec::new(),
+            loading: false,
+            refresh: false,
+            action: None,
+            harvested: false,
         },
         start: StartMenu {
             hwnd: std::ptr::null_mut(),

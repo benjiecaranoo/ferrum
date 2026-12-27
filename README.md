@@ -22,8 +22,8 @@ management.
   `UpdateLayeredWindow` as a per-pixel canvas.
 * **Theme and accent aware**: follows the Windows light/dark mode and accent colour live,
   with no restart. Switch themes or pick a new accent in Settings and the bar, Start menu,
-  Quick Settings, calendar, jump list, hidden-icons flyout and window previews repaint in
-  place. Turning on "Show accent color on Start and taskbar" tints the frosted bar and
+  Quick Settings, Notification Center + calendar, jump list, hidden-icons flyout and
+  window previews repaint in place. Turning on "Show accent color on Start and taskbar" tints the frosted bar and
   panel surfaces with the accent, the way Windows 11 does.
 * **Apps are grouped**, exactly like Windows 11: several windows of the same program
   share one button, a badge shows the window count, and clicking cycles through them.
@@ -47,8 +47,15 @@ management.
   Desktop, Documents, Downloads and Pictures, or fall through to a web search row. Arrow
   keys or hover pick a result, Enter or a click opens it, Esc or clicking elsewhere closes
   the panel, and the panel resizes to fit the number of results.
-* **Clock flyout**: click the clock for a month calendar (today highlighted, previous and
-  next month navigation) plus a quick-actions panel.
+* **Notification Center + calendar**: click the clock or the notification bell for a
+  right-hand panel above the bar. The top lists real notifications harvested from the
+  shell's Notification Center, grouped by app with title, body and timestamp; scroll with
+  the wheel, arrow keys or PgUp/PgDn. "Clear all" clears every notification, "Clear" on an
+  app heading clears that app's notifications, and the "Do not disturb" pill mirrors the
+  shell's toggle state (persisted as `dnd=` in `settings.txt`). The bell shows a small
+  accent dot while notifications exist. The bottom is a month calendar with today
+  highlighted and previous/next month arrows. Esc or clicking elsewhere closes the
+  panel.
 * **Auto-hide**: right-click an empty spot on the bar and choose "Auto-hide the taskbar"
   (saved as `autohide=1` in `settings.txt`). The bar slides below the screen edge
   shortly after the pointer leaves it and slides back when the pointer touches the bottom
@@ -123,7 +130,6 @@ cargo run --release
 | Drag an app button | Reorder the app group |
 | Right-click an app button | List the app's windows / close them / pin the app |
 | Click a pinned app | Launch it |
-| Click the clock | Calendar + quick actions |
 | Click the search box or press `Win+S` | Toggle this Search panel (apps, settings, files, web) |
 | Type in the Search panel | Live results grouped into Apps, Settings, Files and Web |
 | Up/Down, Enter, Esc in the Search panel | Move the selection, open it, or close the panel |
@@ -134,8 +140,10 @@ cargo run --release
 | Scroll or press Up/Down in the Widgets board | Scroll the card column when the screen is short; Esc or a click elsewhere closes the board |
 | Click the widgets button | Open the Widgets board |
 | Click the Wi-Fi / volume group | Open Quick Settings |
-| Click the bell | Open the notification centre |
-| Click the clock | Calendar + quick actions |
+| Click the clock or the bell | Toggle the Notification Center + calendar flyout |
+| Click Clear all / Clear / Do not disturb in the flyout | Clear all notifications, clear one app's notifications, or toggle the shell's Do not disturb |
+| Scroll, Up/Down or PgUp/PgDn in the flyout | Scroll the notification list; Esc or a click elsewhere closes the panel |
+| Click the month arrows in the flyout | Previous / next month in the calendar |
 | Click the chevron | Toggle the hidden-icons flyout of live tray icons; click an icon to invoke it |
 | Click an inline tray icon | Invoke the app's real tray icon (same as clicking it on the Windows tray) |
 | Right-click empty bar space | Toggle "Auto-hide the taskbar" (saved to `settings.txt`) |
@@ -148,8 +156,9 @@ Both files live in `%APPDATA%\winrust-taskbar\`:
 
 * `pins.txt` — one pinned launcher per line, `Label|full path to exe`.
   Right-clicking a task writes the entry for you.
-* `settings.txt` — `dnd=0|1` for the do-not-disturb toggle in the flyout and
-  `autohide=0|1` for auto-hide (also toggled by right-clicking the bar).
+* `settings.txt` — `dnd=0|1` for the Do not disturb pill in the Notification Center
+  flyout (synced with the shell's own toggle) and `autohide=0|1` for auto-hide (also
+  toggled by right-clicking the bar).
 
 ## How it works
 
@@ -165,6 +174,7 @@ Both files live in `%APPDATA%\winrust-taskbar\`:
 | Previews and Task View | `DwmRegisterThumbnail` + `DwmQueryThumbnailSourceSize` + `DwmUpdateThumbnailProperties`; the Task View overlay paints its own blurred screen backdrop with a tint, lays out cards in an adaptive grid and repaints thumbnails over it |
 | Drawing | GDI into a 32-bit DIB section: `RoundRect`, `DrawTextW`, `Polygon`; glyphs are 8x supersampled, box-filtered, cached and blended per pixel; icons blend straight from decoded pixels |
 | Clock and calendar | `GetLocalTime` + a 1 s `WM_TIMER`, civil-date maths |
+| Notification Center | UI Automation (`CUIAutomation`) on the shell's persistent, DWM-cloaked `Windows.UI.Core.CoreWindow` "Notification Center": place it at its right-edge rect while cloaked so XAML builds the tree, open it with `Win+N`, move it offscreen as soon as it uncloaks (`DwmGetWindowAttribute(DWMWA_CLOAKED)`), read grouped `ListViewHeaderItem` / `ListViewItem` titles, bodies and timestamps, then close it with Esc and park it back on screen so the shell's own `Win+N` is unaffected; Clear all, per-app clear and Do not disturb use `IUIAutomationInvokePattern` / `IUIAutomationTogglePattern` on the same offscreen tree |
 | Hidden-icons flyout | UI Automation (`CUIAutomation`): invoke the shell's "Show Hidden Icons" button, walk the overflow's `NotifyItemIcon` buttons, `PrintWindow(PW_RENDERFULLCONTENT)` + soft-matte crop for the artwork, `IUIAutomationInvokePattern.Invoke` to forward clicks |
 | Inline tray icons | UI Automation on `Shell_TrayWnd`: read its promoted `NotifyItemIcon` buttons (refreshed every 2 s), crop their artwork from a `PrintWindow(PW_RENDERFULLCONTENT)` of the shell tray, and `IUIAutomationInvokePattern.Invoke` the matching button on click; `WM_MOUSEACTIVATE` returns `MA_NOACTIVATE` for those clicks so an open flyout keeps focus until its owner toggles it |
 | Focus | `SetForegroundWindow`, unlocked with the classic Alt-key trick |
@@ -187,7 +197,7 @@ src/preview.rs   hover previews (DWM thumbnails)
 src/taskview.rs  full-screen Task View overlay with live DWM thumbnail cards
 src/widgets.rs   Widgets board: clock, calendar, power, storage, system and network cards
 src/search.rs    search panel: apps, settings pages, files and web search, opened from the bar or Win+S
-src/flyout.rs    calendar and quick-actions panel
+src/flyout.rs    Notification Center + calendar flyout backed by the shell's notifications (UI Automation)
 src/tray.rs      hidden-icons flyout and inline tray icons backed by the shell's live tray (UI Automation)
 src/winkey.rs    low-level keyboard hook that gives the Windows key to our Start menu
 src/util.rs      Win32 helpers: text, rounded rects, gradients, icons
