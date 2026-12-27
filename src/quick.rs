@@ -922,7 +922,7 @@ unsafe fn make_font(pt: i32, dpi: i32, weight: i32, face: &str) -> HFONT {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        ANTIALIASED_QUALITY as u32,
+        CLEARTYPE_QUALITY as u32,
         DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
         face_w.as_ptr(),
     )
@@ -998,9 +998,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
 
     let font = make_font(9, dpi, 400, "Segoe UI");
 
-    let bg = CreateSolidBrush(th.panel_bg);
-    FillRect(dc, &client, bg);
-    DeleteObject(bg as HGDIOBJ);
+    fill_panel(dc, &client, th.panel_bg);
 
     // Quick tiles: Wi-Fi, Mute, Focus.
     for i in 0..3 {
@@ -1034,11 +1032,11 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             th.panel_tile
         };
         let fill = if hovered {
-            mix(base, th.text, 0.10)
+            mix(base, th.text, 0.16)
         } else {
             base
         };
-        fill_round_rect(dc, &rect, px(6), fill);
+        fill_round_rect(dc, &rect, px(8), fill);
         let fg = if !enabled {
             th.text_dim
         } else if active {
@@ -1047,10 +1045,10 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             th.text
         };
         let cy = (rect.top + rect.bottom) / 2;
-        let gx = rect.left + px(19);
-        glyphs::paint(&mut canvas, glyph_id, gx, cy, px(18), fg);
+        let gx = rect.left + px(20);
+        glyphs::paint(&mut canvas, glyph_id, gx, cy, px(20), fg);
         let mut lr = RECT {
-            left: rect.left + px(32),
+            left: rect.left + px(36),
             top: rect.top,
             right: rect.right - px(6),
             bottom: rect.bottom,
@@ -1114,22 +1112,23 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         th.text_secondary,
         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
     );
-    if st.quick.hover == HOVER_SETTINGS {
+    let gear_hover = st.quick.hover == HOVER_SETTINGS;
+    if gear_hover {
         let r = RECT {
             left: lay.settings.left + px(2),
             top: lay.settings.top + px(2),
             right: lay.settings.right - px(2),
             bottom: lay.settings.bottom - px(2),
         };
-        fill_round_rect(dc, &r, px(5), th.panel_item_hover);
+        fill_round_rect(dc, &r, px(14), mix(th.panel_bg, th.text, 0.08));
     }
     glyphs::paint(
         &mut canvas,
         glyphs::GEAR,
         (lay.settings.left + lay.settings.right) / 2,
         (lay.settings.top + lay.settings.bottom) / 2,
-        px(16),
-        th.text_secondary,
+        px(18),
+        if gear_hover { th.text } else { th.text_secondary },
     );
 
     BitBlt(hdc, 0, 0, width, height, dc, 0, 0, SRCCOPY);

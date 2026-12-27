@@ -36,10 +36,10 @@ use crate::util::*;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_TRAY_DISMISS: u32 = WM_APP + 0x52;
 
-const PANEL_PAD: i32 = 8;
-const TILE: i32 = 40;
+const PANEL_PAD: i32 = 10;
+const TILE: i32 = 44;
 const ICON_SIZE: i32 = 16;
-const FOOTER_H: i32 = 28;
+const FOOTER_H: i32 = 30;
 const MAX_ROWS: usize = 5;
 
 const HOVER_NONE: i32 = -1;
@@ -497,7 +497,7 @@ unsafe fn make_font(pt: i32, dpi: i32, weight: i32, face: &str) -> HFONT {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        ANTIALIASED_QUALITY as u32,
+        CLEARTYPE_QUALITY as u32,
         DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
         face_w.as_ptr(),
     )
@@ -533,9 +533,7 @@ unsafe fn paint(hwnd: HWND, st: &mut AppState) {
 
     let font = make_font(9, dpi, 400, "Segoe UI");
 
-    let bg = CreateSolidBrush(th.panel_bg);
-    FillRect(dc, &client, bg);
-    DeleteObject(bg as HGDIOBJ);
+    fill_panel(dc, &client, th.panel_bg);
 
     for (i, item) in st.tray.items.iter().enumerate() {
         let Some(tile) = lay.tiles.get(i).copied() else {
@@ -545,12 +543,12 @@ unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         let cy = (tile.top + tile.bottom) / 2;
         if st.tray.hover == i as i32 {
             let inset = RECT {
-                left: tile.left + px(2),
-                top: tile.top + px(2),
-                right: tile.right - px(2),
-                bottom: tile.bottom - px(2),
+                left: tile.left + px(3),
+                top: tile.top + px(3),
+                right: tile.right - px(3),
+                bottom: tile.bottom - px(3),
             };
-            fill_round_rect(dc, &inset, px(5), th.panel_hover);
+            fill_round_rect(dc, &inset, px(7), mix(th.panel_hover, th.text, 0.05));
         }
         let size = px(ICON_SIZE);
         if let Some(icon) = &item.icon {

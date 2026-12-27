@@ -117,6 +117,17 @@ fn animate(st: &mut AppState) -> bool {
             changed = true;
         }
     }
+    let mask = (st.flyout.visible as u32)
+        | ((st.start.visible as u32) << 1)
+        | ((st.search.visible as u32) << 2)
+        | ((st.widgets.visible as u32) << 3)
+        | ((st.quick.visible as u32) << 4)
+        | ((st.tray.visible as u32) << 5)
+        | ((st.taskview.visible as u32) << 6);
+    if mask != st.panel_mask {
+        st.panel_mask = mask;
+        changed = true;
+    }
     changed
 }
 

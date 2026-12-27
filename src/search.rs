@@ -803,7 +803,7 @@ unsafe fn make_font(pt: i32, dpi: i32, weight: i32, face: &str) -> HFONT {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        ANTIALIASED_QUALITY as u32,
+        CLEARTYPE_QUALITY as u32,
         DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
         face_w.as_ptr(),
     )
@@ -917,9 +917,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let font_head = make_font(10, dpi, 600, "Segoe UI Semibold");
 
     // Panel background.
-    let bg = CreateSolidBrush(th.panel_bg);
-    FillRect(dc, &client, bg);
-    DeleteObject(bg as HGDIOBJ);
+    fill_panel(dc, &client, th.panel_bg);
 
     // Search field.
     let field = RECT {

@@ -138,6 +138,12 @@ unsafe fn show(st: &mut AppState) {
     let bar_rect = bar.rc_shown;
     let y = bar_rect.top - height - 6;
 
+    let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
+    let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, px(8) * 2, px(8) * 2);
+    if !region.is_null() {
+        SetWindowRgn(st.preview.hwnd, region, TRUE);
+    }
+
     if st.preview.thumb != 0 {
         DwmUnregisterThumbnail(st.preview.thumb);
         st.preview.thumb = 0;
@@ -270,13 +276,20 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     };
     draw_text(mem_dc, &title, &mut tr, font, th.preview_text, false);
 
-    // Close button.
-    let pen = CreatePen(PS_SOLID, 1, th.preview_icon);
+    // Close button: a crisp cross in the header's right corner.
+    let pen = CreatePen(
+        PS_SOLID,
+        ((1.5 * scale).round() as i32).max(1),
+        th.preview_icon,
+    );
     let old_pen = SelectObject(mem_dc, pen as HGDIOBJ);
     let cx = width - 18;
     let cy = header / 2;
-    let s = (5.0 * scale) as i32;
-    Rectangle(mem_dc, cx - s, cy - s, cx + s, cy + s);
+    let s = (4.0 * scale).round().max(2.0) as i32;
+    MoveToEx(mem_dc, cx - s, cy - s, null_mut());
+    LineTo(mem_dc, cx + s, cy + s);
+    MoveToEx(mem_dc, cx + s, cy - s, null_mut());
+    LineTo(mem_dc, cx - s, cy + s);
     SelectObject(mem_dc, old_pen);
     DeleteObject(pen as HGDIOBJ);
 

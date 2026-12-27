@@ -394,6 +394,9 @@ pub struct AppState {
     /// Auto-hide: the bar slides below the screen unless the pointer is on
     /// it or resting on the bottom edge of its monitor.
     pub autohide: bool,
+    /// Bitmask of the bar-anchored panels that were open on the last tick, so
+    /// the bar repaints its active-button highlights when one opens or closes.
+    pub panel_mask: u32,
 }
 
 thread_local! {
@@ -542,6 +545,7 @@ thread_local! {
         tick: 0,
         wifi: false,
         autohide: false,
+        panel_mask: 0,
     });
 }
 

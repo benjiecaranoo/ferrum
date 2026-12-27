@@ -119,6 +119,13 @@ pub unsafe fn fill_gradient(hdc: HDC, rect: &RECT, top: u32, bottom: u32) {
     }
 }
 
+/// Panel surface: the flat panel colour with a faint lighter sheen along the
+/// top edge, so popups read as raised surfaces instead of flat slabs.
+pub unsafe fn fill_panel(hdc: HDC, rect: &RECT, color: u32) {
+    let top = mix(color, rgb(255, 255, 255), 0.045);
+    fill_gradient(hdc, rect, top, color);
+}
+
 pub unsafe fn window_title(hwnd: HWND) -> String {
     let len = GetWindowTextLengthW(hwnd);
     if len <= 0 {

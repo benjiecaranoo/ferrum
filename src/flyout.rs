@@ -182,6 +182,11 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
     }
     let y = bar.rc_shown.top - height - px(4);
 
+    let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, px(10) * 2, px(10) * 2);
+    if !region.is_null() {
+        SetWindowRgn(st.flyout.hwnd, region, TRUE);
+    }
+
     SetWindowPos(
         st.flyout.hwnd,
         HWND_TOPMOST,
