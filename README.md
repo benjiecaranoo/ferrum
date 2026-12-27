@@ -124,6 +124,8 @@ cargo run --release
 | --- | --- |
 | `--hide-shell` | Accepted for compatibility. Every launch now makes this bar the main taskbar by hiding the built-in Windows taskbar; it is made fully transparent rather than `SW_HIDE`d, which keeps its notification-area automation tree alive. Turn **Replace Windows taskbar** off in the bar's right-click menu (or exit the app) to restore the Windows taskbar. |
 
+If the bar is ended abruptly (for example from Task Manager), a small detached watchdog process automatically puts the Windows taskbar back.
+
 ## Interaction
 
 | Action | Result |

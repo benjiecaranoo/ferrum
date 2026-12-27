@@ -37,6 +37,13 @@ use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
     HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ,
 };
+use windows_sys::Win32::System::Threading::{
+    CreateProcessW, GetCurrentProcessId, OpenProcess, WaitForSingleObject, CREATE_NO_WINDOW,
+    INFINITE, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
+};
+
+/// `SYNCHRONIZE` access right for `OpenProcess`.
+const SYNCHRONIZE: u32 = 0x0010_0000;
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -162,6 +169,80 @@ unsafe fn restore_shell() {
     let ex = GetWindowLongPtrW(shell, GWL_EXSTYLE);
     if (ex as u32 & WS_EX_LAYERED) != 0 {
         SetWindowLongPtrW(shell, GWL_EXSTYLE, ex & !(WS_EX_LAYERED as isize));
+    }
+}
+
+/// Command-line marks for the recovery watchdog process.
+const WATCHDOG_FLAG: &str = "--watchdog";
+const WATCHDOG_SPAWN_FLAG: &str = "--watchdog-spawn";
+
+/// Launch this executable with extra arguments; returns the process handle.
+unsafe fn spawn_self(extra: &str) -> HANDLE {
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(_) => return null_mut(),
+    };
+    let cmd = format!("\"{}\" {}", exe.display(), extra);
+    let mut buf = wide(&cmd);
+    let mut si: STARTUPINFOW = std::mem::zeroed();
+    si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+    let ok = CreateProcessW(
+        std::ptr::null(),
+        buf.as_mut_ptr(),
+        std::ptr::null(),
+        std::ptr::null(),
+        0,
+        CREATE_NO_WINDOW,
+        std::ptr::null_mut(),
+        std::ptr::null(),
+        &si,
+        &mut pi,
+    );
+    if ok == 0 {
+        return null_mut();
+    }
+    CloseHandle(pi.hThread);
+    pi.hProcess
+}
+
+/// Start the detached recovery watchdog. Being killed from Task Manager skips
+/// the `WM_DESTROY` cleanup, so a separate small process waits on us and puts
+/// the Windows taskbar back if we disappear without restoring it.
+unsafe fn launch_watchdog() {
+    // An intermediate launcher spawns the real watchdog and exits at once,
+    // so the watchdog is orphaned and survives a process-tree kill of ours.
+    let launcher = spawn_self(&format!("{} {}", WATCHDOG_SPAWN_FLAG, GetCurrentProcessId()));
+    if !launcher.is_null() {
+        // Only waits for the launcher, which ends as soon as the watchdog exists.
+        WaitForSingleObject(launcher, 2000);
+        CloseHandle(launcher);
+    }
+}
+
+/// Launcher mode: create the real watchdog, then exit so it is no longer our
+/// child process.
+unsafe fn spawn_watchdog(parent_pid: u32) {
+    let watchdog = spawn_self(&format!("{} {}", WATCHDOG_FLAG, parent_pid));
+    if !watchdog.is_null() {
+        CloseHandle(watchdog);
+    }
+}
+
+/// Watchdog mode: wait for the bar process to end, then restore the Windows
+/// taskbar unless a newer instance of the bar is already running.
+unsafe fn watchdog(parent_pid: u32) {
+    let parent = OpenProcess(
+        SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+        0,
+        parent_pid,
+    );
+    if !parent.is_null() {
+        WaitForSingleObject(parent, INFINITE);
+        CloseHandle(parent);
+    }
+    if FindWindowW(wide("TaskbarRustWindow").as_ptr(), null_mut()).is_null() {
+        restore_shell();
     }
 }
 const TIMER_ANIMATE: usize = 1;
@@ -549,6 +630,19 @@ unsafe extern "system" fn controller_wnd_proc(
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() >= 3 {
+        if let Ok(pid) = args[2].parse::<u32>() {
+            if args[1] == WATCHDOG_FLAG {
+                unsafe { watchdog(pid) };
+                return;
+            }
+            if args[1] == WATCHDOG_SPAWN_FLAG {
+                unsafe { spawn_watchdog(pid) };
+                return;
+            }
+        }
+    }
 
     unsafe {
         // Per-monitor DPI awareness so every bar can scale itself.
@@ -721,6 +815,10 @@ fn main() {
         // A standalone Windows-key press opens our Start menu, not the
         // shell's; Win+<key> shortcuts still reach the shell.
         winkey::install(controller);
+
+        // A detached watchdog restores the Windows taskbar if this process
+        // is killed without running its cleanup.
+        launch_watchdog();
 
         // Every launch makes this bar the main taskbar; the bar's right-click
         // menu can hand the desktop back to the Windows taskbar.
