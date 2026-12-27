@@ -32,6 +32,10 @@ pub const MAGNIFY: u8 = 14;
 pub const GEAR: u8 = 15;
 pub const SUN: u8 = 16;
 pub const MOON: u8 = 17;
+pub const PIN: u8 = 18;
+pub const WINDOW_PLUS: u8 = 19;
+pub const FOLDER: u8 = 20;
+pub const CLOSE: u8 = 21;
 
 const SUPERSAMPLE: i32 = 8;
 
@@ -102,6 +106,10 @@ unsafe fn rasterize(id: u8, size: i32, color: u32, opacity: u8) -> Vec<u8> {
         GEAR => draw_gear(tmp.dc, white, c, c, big),
         SUN => draw_sun(tmp.dc, white, c, c, big),
         MOON => draw_moon(tmp.dc, white, c, c, big),
+        PIN => draw_pin(tmp.dc, white, c, c, big),
+        WINDOW_PLUS => draw_window_plus(tmp.dc, white, c, c, big),
+        FOLDER => draw_folder(tmp.dc, white, c, c, big),
+        CLOSE => draw_close(tmp.dc, white, c, c, big),
         _ => draw_placeholder(tmp.dc, white, c, c, big),
     }
 
@@ -623,6 +631,125 @@ unsafe fn draw_moon(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
     SelectObject(hdc, old_p2);
     SelectObject(hdc, old_b2);
     DeleteObject(black as HGDIOBJ);
+}
+
+/// Pushpin for "Pin to taskbar": rounded head, collar and a needle down.
+unsafe fn draw_pin(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
+    let f = s as f32;
+    let cxf = cx as f32;
+    let cyf = cy as f32;
+
+    let pw = ((f * 0.085).round() as i32).max(2);
+    let pen = CreatePen(PS_SOLID, pw, color);
+    let old_pen = SelectObject(hdc, pen as HGDIOBJ);
+    MoveToEx(hdc, cx, fx(cyf + 0.06 * f), std::ptr::null_mut());
+    LineTo(hdc, cx, fx(cyf + 0.46 * f));
+
+    let brush = CreateSolidBrush(color);
+    let old_b = SelectObject(hdc, brush as HGDIOBJ);
+    let old_p = SelectObject(hdc, GetStockObject(NULL_PEN) as HGDIOBJ);
+    let corner = fx(0.22 * f);
+    RoundRect(
+        hdc,
+        fx(cxf - 0.28 * f),
+        fx(cyf - 0.48 * f),
+        fx(cxf + 0.28 * f),
+        fx(cyf - 0.20 * f),
+        corner,
+        corner,
+    );
+    Rectangle(
+        hdc,
+        fx(cxf - 0.38 * f),
+        fx(cyf - 0.20 * f),
+        fx(cxf + 0.38 * f),
+        fx(cyf - 0.06 * f),
+    );
+    SelectObject(hdc, old_p);
+    SelectObject(hdc, old_b);
+    SelectObject(hdc, old_pen);
+    DeleteObject(brush as HGDIOBJ);
+    DeleteObject(pen as HGDIOBJ);
+}
+
+/// Window outline with a plus, for "Open new window".
+unsafe fn draw_window_plus(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
+    let f = s as f32;
+    let cxf = cx as f32;
+    let cyf = cy as f32;
+    let pw = ((f * 0.085).round() as i32).max(2);
+    let pen = CreatePen(PS_SOLID, pw, color);
+    let old_pen = SelectObject(hdc, pen as HGDIOBJ);
+    let old_b = SelectObject(hdc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
+
+    let half = 0.40 * f;
+    let corner = fx(0.16 * f);
+    RoundRect(
+        hdc,
+        fx(cxf - half),
+        fx(cyf - half),
+        fx(cxf + half),
+        fx(cyf + half),
+        corner,
+        corner,
+    );
+    let arm = 0.19 * f;
+    MoveToEx(hdc, cx, fx(cyf - arm), std::ptr::null_mut());
+    LineTo(hdc, cx, fx(cyf + arm));
+    MoveToEx(hdc, fx(cxf - arm), cy, std::ptr::null_mut());
+    LineTo(hdc, fx(cxf + arm), cy);
+
+    SelectObject(hdc, old_b);
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen as HGDIOBJ);
+}
+
+/// Folder outline with a tab, for "Open file location".
+unsafe fn draw_folder(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
+    let f = s as f32;
+    let cxf = cx as f32;
+    let cyf = cy as f32;
+    let pw = ((f * 0.085).round() as i32).max(2);
+    let pen = CreatePen(PS_SOLID, pw, color);
+    let old_pen = SelectObject(hdc, pen as HGDIOBJ);
+    let old_b = SelectObject(hdc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
+
+    let l = cxf - 0.42 * f;
+    let r = cxf + 0.42 * f;
+    let t = cyf - 0.32 * f;
+    let b = cyf + 0.34 * f;
+    let pts = [
+        POINT { x: fx(l), y: fx(t) },
+        POINT { x: fx(l + 0.30 * f), y: fx(t) },
+        POINT { x: fx(l + 0.40 * f), y: fx(t + 0.12 * f) },
+        POINT { x: fx(r), y: fx(t + 0.12 * f) },
+        POINT { x: fx(r), y: fx(b) },
+        POINT { x: fx(l), y: fx(b) },
+    ];
+    Polygon(hdc, pts.as_ptr(), pts.len() as i32);
+
+    SelectObject(hdc, old_b);
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen as HGDIOBJ);
+}
+
+/// Diagonal cross, for "Close window".
+unsafe fn draw_close(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
+    let f = s as f32;
+    let cxf = cx as f32;
+    let cyf = cy as f32;
+    let pw = ((f * 0.09).round() as i32).max(2);
+    let pen = CreatePen(PS_SOLID, pw, color);
+    let old_pen = SelectObject(hdc, pen as HGDIOBJ);
+
+    let e = 0.30 * f;
+    MoveToEx(hdc, fx(cxf - e), fx(cyf - e), std::ptr::null_mut());
+    LineTo(hdc, fx(cxf + e), fx(cyf + e));
+    MoveToEx(hdc, fx(cxf + e), fx(cyf - e), std::ptr::null_mut());
+    LineTo(hdc, fx(cxf - e), fx(cyf + e));
+
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen as HGDIOBJ);
 }
 
 /// Placeholder for an app whose icon could not be extracted.

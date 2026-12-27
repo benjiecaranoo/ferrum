@@ -146,6 +146,42 @@ pub struct Quick {
     pub battery_charging: bool,
 }
 
+/// One actionable row in the jump list popup.
+pub struct JumpRow {
+    /// 0 recent documents, 1 open windows, 2 tasks.
+    pub section: u8,
+    pub label: String,
+    pub icon: Option<Rc<AppIcon>>,
+    pub kind: JumpKind,
+}
+
+#[derive(Clone)]
+pub enum JumpKind {
+    Recent(String),
+    Window(HWND),
+    NewWindow,
+    PinToggle,
+    Explore,
+    CloseOne(usize),
+    CloseAll,
+}
+
+/// State of the jump list popup (right-click on an app button).
+pub struct Jump {
+    pub hwnd: HWND,
+    pub visible: bool,
+    pub bar: usize,
+    /// Hovered row index, or -1.
+    pub hover: i32,
+    pub title: String,
+    pub icon: Option<Rc<AppIcon>>,
+    pub exe: String,
+    pub pin_index: Option<usize>,
+    pub pin_task: Option<usize>,
+    pub hwnds: Vec<HWND>,
+    pub rows: Vec<JumpRow>,
+}
+
 /// State of the Start menu popup.
 pub struct StartMenu {
     pub hwnd: HWND,
@@ -173,6 +209,7 @@ pub struct AppState {
     pub flyout: Flyout,
     pub start: StartMenu,
     pub quick: Quick,
+    pub jump: Jump,
     pub dir: PathBuf,
     pub tick: u64,
     /// True while an 802.11 adapter is up, so the tray shows the Wi-Fi glyph
@@ -232,6 +269,19 @@ thread_local! {
             bright_max: 0,
             battery_percent: -1,
             battery_charging: false,
+        },
+        jump: Jump {
+            hwnd: std::ptr::null_mut(),
+            visible: false,
+            bar: 0,
+            hover: -1,
+            title: String::new(),
+            icon: None,
+            exe: String::new(),
+            pin_index: None,
+            pin_task: None,
+            hwnds: Vec::new(),
+            rows: Vec::new(),
         },
         dir: PathBuf::new(),
         tick: 0,

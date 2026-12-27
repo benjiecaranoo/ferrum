@@ -15,6 +15,7 @@ mod canvas;
 mod flyout;
 mod glyphs;
 mod icons;
+mod jump;
 mod preview;
 mod quick;
 mod start;
@@ -132,14 +133,17 @@ unsafe extern "system" fn bar_wnd_proc(
         }
         WM_RBUTTONDOWN => {
             let (x, y) = point(lparam);
-            with_state(|st| {
-                if let Some(i) = st.bar_index_of(hwnd) {
-                    let target = bar::hit_test(&st.bars[i], x, y);
-                    if let Hover::Entry(slot) = target {
-                        bar::entry_context_menu(hwnd, st, i, slot);
-                    }
-                }
+            let target = with_state(|st| {
+                st.bar_index_of(hwnd).and_then(|i| match bar::hit_test(&st.bars[i], x, y) {
+                    Hover::Entry(slot) => Some((i, slot)),
+                    _ => None,
+                })
             });
+            // The jump list is its own popup: opening it happens outside the
+            // state borrow because it queries the shell and pumps messages.
+            if let Some((i, slot)) = target {
+                jump::open(i, slot);
+            }
             render_bars();
             0
         }
@@ -369,11 +373,13 @@ fn main() {
         let flyout_hwnd = flyout::create(hinstance);
         let start_hwnd = start::create(hinstance);
         let quick_hwnd = quick::create(hinstance);
+        let jump_hwnd = jump::create(hinstance);
         with_state(|st| {
             st.preview.hwnd = preview_hwnd;
             st.flyout.hwnd = flyout_hwnd;
             st.start.hwnd = start_hwnd;
             st.quick.hwnd = quick_hwnd;
+            st.jump.hwnd = jump_hwnd;
             st.wifi = util::network_is_wifi();
             st.refresh_tasks();
         });
