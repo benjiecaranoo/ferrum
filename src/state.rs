@@ -88,6 +88,14 @@ pub struct Bar {
     pub clock_rect: RECT,
     pub desktop_rect: RECT,
     pub entry_rects: Vec<RECT>,
+    /// Full bounds of this bar's monitor.
+    pub rc_monitor: RECT,
+    /// Where the bar rests when fully revealed.
+    pub rc_shown: RECT,
+    /// Auto-hide progress: 0.0 shown, 1.0 slid below the screen edge.
+    pub slide: f32,
+    /// Tick count when the bar should slide away, or 0 while not counting.
+    pub hide_at: u64,
     /// Cached frosted-glass backdrop, refreshed every few hundred ms.
     pub backdrop: Option<Vec<u8>>,
     pub backdrop_age: u32,
@@ -237,6 +245,9 @@ pub struct AppState {
     /// True while an 802.11 adapter is up, so the tray shows the Wi-Fi glyph
     /// instead of the wired Ethernet one.
     pub wifi: bool,
+    /// Auto-hide: the bar slides below the screen unless the pointer is on
+    /// it or resting on the bottom edge of its monitor.
+    pub autohide: bool,
 }
 
 thread_local! {
@@ -318,6 +329,7 @@ thread_local! {
         dir: PathBuf::new(),
         tick: 0,
         wifi: false,
+        autohide: false,
     });
 }
 
@@ -381,6 +393,9 @@ impl AppState {
                 if let Some(v) = line.trim().strip_prefix("dnd=") {
                     self.flyout.dnd = v.trim() == "1";
                 }
+                if let Some(v) = line.trim().strip_prefix("autohide=") {
+                    self.autohide = v.trim() == "1";
+                }
             }
         }
     }
@@ -397,8 +412,11 @@ impl AppState {
     pub fn save_settings(&self) {
         let _ = std::fs::write(
             self.settings_path(),
-            format!("dnd={}
-", if self.flyout.dnd { 1 } else { 0 }),
+            format!(
+                "dnd={}\nautohide={}\n",
+                if self.flyout.dnd { 1 } else { 0 },
+                if self.autohide { 1 } else { 0 }
+            ),
         );
     }
 

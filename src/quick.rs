@@ -405,8 +405,7 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
 
     let scale = st.bars[bar_index].scale.max(0.5);
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
-    let mut bar_rect: RECT = std::mem::zeroed();
-    GetWindowRect(st.bars[bar_index].hwnd, &mut bar_rect);
+    let bar_rect = st.bars[bar_index].rc_shown;
     let work = st.bars[bar_index].rc_work;
 
     let width = px(PANEL_WIDTH);

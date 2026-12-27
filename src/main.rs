@@ -27,6 +27,7 @@ mod winkey;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
@@ -179,14 +180,19 @@ unsafe extern "system" fn bar_wnd_proc(
             let (x, y) = point(lparam);
             let target = with_state(|st| {
                 st.bar_index_of(hwnd).and_then(|i| match bar::hit_test(&st.bars[i], x, y) {
-                    Hover::Entry(slot) => Some((i, slot)),
+                    Hover::Entry(slot) => Some((i, Some(slot))),
+                    Hover::None => Some((i, None)),
                     _ => None,
                 })
             });
-            // The jump list is its own popup: opening it happens outside the
-            // state borrow because it queries the shell and pumps messages.
-            if let Some((i, slot)) = target {
-                jump::open(i, slot);
+            // Popups run outside the state borrow: the jump list queries the
+            // shell, and the bar menu pumps its own modal message loop.
+            match target {
+                Some((i, Some(slot))) => jump::open(i, slot),
+                Some((i, None)) => {
+                    bar::show_bar_menu(i);
+                }
+                None => {}
             }
             render_bars();
             0
@@ -261,6 +267,7 @@ unsafe extern "system" fn controller_wnd_proc(
                         st.tick += 1;
                         redraw = animate(st);
                         preview::tick(st);
+                        bar::tick_autohide(st);
                     });
                     if ran.is_some() && redraw {
                         render_bars();
@@ -392,12 +399,25 @@ fn main() {
             let dpi = if dpi == 0 { 96 } else { dpi };
             let scale = dpi as f64 / 96.0;
             let height = (BAR_HEIGHT as f64 * scale).round() as i32;
+            let rc_shown = RECT {
+                left: work.left,
+                top: work.bottom - height,
+                right: work.right,
+                bottom: work.bottom,
+            };
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            let rc_monitor = if GetMonitorInfoW(monitor, &mut mi) != 0 {
+                mi.rcMonitor
+            } else {
+                work
+            };
             SetWindowPos(
                 hwnd,
                 HWND_TOPMOST,
-                work.left,
-                work.bottom - height,
-                work.right - work.left,
+                rc_shown.left,
+                rc_shown.top,
+                rc_shown.right - rc_shown.left,
                 height,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
@@ -408,6 +428,10 @@ fn main() {
                     index,
                     monitor,
                     rc_work: work,
+                    rc_monitor,
+                    rc_shown,
+                    slide: 0.0,
+                    hide_at: 0,
                     dpi,
                     scale,
                     task_order: Vec::new(),

@@ -323,8 +323,7 @@ unsafe fn show(st: &mut AppState, bar_index: usize, items: Vec<TrayItem>) {
     };
     let height = compute_layout(width, scale, n, cols, rows).height;
 
-    let mut bar_rect: RECT = std::mem::zeroed();
-    GetWindowRect(st.bars[bar_index].hwnd, &mut bar_rect);
+    let bar_rect = st.bars[bar_index].rc_shown;
     let work = st.bars[bar_index].rc_work;
     let chevron = st.bars[bar_index].chevron_rect;
     let center = bar_rect.left + (chevron.left + chevron.right) / 2;

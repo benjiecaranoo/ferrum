@@ -505,8 +505,7 @@ unsafe fn show(
     let width = px(PANEL_WIDTH);
     let height = compute_layout(width, scale, &st.jump.rows).height;
 
-    let mut bar_rect: RECT = std::mem::zeroed();
-    GetWindowRect(st.bars[info.bar].hwnd, &mut bar_rect);
+    let bar_rect = st.bars[info.bar].rc_shown;
     let work = st.bars[info.bar].rc_work;
     let entry = st.bars[info.bar]
         .entry_rects

@@ -29,6 +29,11 @@ management.
   appears above the bar, with a title strip and a close button.
 * **Clock flyout**: click the clock for a month calendar (today highlighted, previous and
   next month navigation) plus a quick-actions panel.
+* **Auto-hide**: right-click an empty spot on the bar and choose "Auto-hide the taskbar"
+  (saved as `autohide=1` in `settings.txt`). The bar slides below the screen edge
+  shortly after the pointer leaves it and slides back when the pointer touches the bottom
+  edge of its monitor. Popups opened from the bar stay where they are, and the Windows key
+  still opens the Start menu at its usual spot.
 * **The Windows key is ours**: a standalone press of `Win` toggles this Start menu
   instead of the shell's, intercepted with a low-level keyboard hook that only swallows
   the key release of a press that never became a shortcut — `Win+<key>` combinations
@@ -100,6 +105,7 @@ cargo run --release
 | Click the bell | Open the notification centre |
 | Click the clock | Calendar + quick actions |
 | Click the chevron | Toggle the hidden-icons flyout of live tray icons; click an icon to invoke it |
+| Right-click empty bar space | Toggle "Auto-hide the taskbar" (saved to `settings.txt`) |
 | Press the Windows key | Toggle this Start menu; Win+<key> shortcuts still go to Windows |
 | Click Show Desktop | Minimise everything |
 
@@ -109,7 +115,8 @@ Both files live in `%APPDATA%\winrust-taskbar\`:
 
 * `pins.txt` — one pinned launcher per line, `Label|full path to exe`.
   Right-clicking a task writes the entry for you.
-* `settings.txt` — `dnd=0|1` for the do-not-disturb toggle in the flyout.
+* `settings.txt` — `dnd=0|1` for the do-not-disturb toggle in the flyout and
+  `autohide=0|1` for auto-hide (also toggled by right-clicking the bar).
 
 ## How it works
 
@@ -127,6 +134,7 @@ Both files live in `%APPDATA%\winrust-taskbar\`:
 | Hidden-icons flyout | UI Automation (`CUIAutomation`): invoke the shell's "Show Hidden Icons" button, walk the overflow's `NotifyItemIcon` buttons, `PrintWindow(PW_RENDERFULLCONTENT)` + soft-matte crop for the artwork, `IUIAutomationInvokePattern.Invoke` to forward clicks |
 | Focus | `SetForegroundWindow`, unlocked with the classic Alt-key trick |
 | Windows key | `SetWindowsHookExW(WH_KEYBOARD_LL)`: pass the press through, swallow the release unless another key was pressed while it was held |
+| Auto-hide | 33 ms `GetCursorPos` poll: after a 350 ms grace period away from the bar the window slides below the monitor edge with `SetWindowPos`; the pointer touching the monitor's bottom row slides it back; popups anchor to the cached resting rect |
 
 ## Project layout
 

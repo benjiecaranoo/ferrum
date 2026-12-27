@@ -135,8 +135,7 @@ unsafe fn show(st: &mut AppState) {
     let height = ((PREVIEW_HEADER + PREVIEW_BODY) as f64 * scale).round() as i32;
     let x = button.left + (button.right - button.left - width) / 2;
     // Anchor to the top of the bar itself so the preview never covers it.
-    let mut bar_rect: RECT = std::mem::zeroed();
-    GetWindowRect(bar.hwnd, &mut bar_rect);
+    let bar_rect = bar.rc_shown;
     let y = bar_rect.top - height - 6;
 
     if st.preview.thumb != 0 {

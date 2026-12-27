@@ -1,8 +1,11 @@
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GetTickCount64};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::canvas::Canvas;
 use crate::flyout;
@@ -21,6 +24,13 @@ const QUICK_SETTINGS: i32 = 60;
 const QUICK_GAP: i32 = 14;
 const CLOCK_WIDTH: i32 = 86;
 const SHOW_DESKTOP: i32 = 4;
+
+const HIDE_DELAY_MS: u64 = 350;
+const SLIDE_STEP: f32 = 0.25;
+const MENU_AUTOHIDE: u32 = 1;
+
+/// True while the bar's right-click menu is open, so auto-hide waits.
+static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 
 pub const COLOR_TEXT: u32 = rgb(255, 255, 255);
 pub const COLOR_HOVER: u32 = rgb(255, 255, 255);
@@ -152,6 +162,106 @@ fn hover_alpha(bar: &crate::state::Bar, target: Hover) -> f32 {
     } else {
         0.0
     }
+}
+
+/// Advance the auto-hide slide for every bar. A bar stays up while the
+/// pointer is on it or resting on the bottom edge of its monitor; once the
+/// pointer leaves it waits a short grace period, then slides below the screen
+/// edge and comes back when the pointer returns to the edge. The layered
+/// canvas moves with the window, so a step only needs `SetWindowPos`.
+pub unsafe fn tick_autohide(st: &mut AppState) {
+    let mut cursor: POINT = std::mem::zeroed();
+    GetCursorPos(&mut cursor);
+    let now = GetTickCount64();
+    let autohide = st.autohide;
+    let menu_open = MENU_OPEN.load(Ordering::Relaxed);
+    for bar in st.bars.iter_mut() {
+        let hide_offset = (bar.rc_monitor.bottom - bar.rc_shown.top).max(0);
+        if hide_offset <= 0 {
+            continue;
+        }
+        let over_x = cursor.x >= bar.rc_shown.left && cursor.x < bar.rc_shown.right;
+        let on_bar = over_x && cursor.y >= bar.rc_shown.top && cursor.y < bar.rc_shown.bottom;
+        let at_edge = over_x && cursor.y >= bar.rc_monitor.bottom - 1;
+        let reveal = !autohide || on_bar || at_edge || menu_open || bar.drag.is_some();
+
+        let before = bar.slide;
+        if reveal {
+            bar.hide_at = 0;
+            if bar.slide > 0.0 {
+                bar.slide = (bar.slide - SLIDE_STEP).max(0.0);
+            }
+        } else if bar.slide <= 0.0 {
+            if bar.hide_at == 0 {
+                bar.hide_at = now + HIDE_DELAY_MS;
+            } else if now >= bar.hide_at {
+                bar.hide_at = 0;
+                bar.slide = SLIDE_STEP.min(1.0);
+            }
+        } else if bar.slide < 1.0 {
+            bar.slide = (bar.slide + SLIDE_STEP).min(1.0);
+        }
+
+        if bar.slide != before {
+            let offset = (hide_offset as f32 * bar.slide).round() as i32;
+            SetWindowPos(
+                bar.hwnd,
+                null_mut(),
+                bar.rc_shown.left,
+                bar.rc_shown.top + offset,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+/// Right-click menu for the empty part of the bar: a checkable auto-hide
+/// toggle whose state is saved to settings.txt. Runs its own modal loop, so
+/// the caller must not hold the state borrow.
+pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
+    let Some((hwnd, autohide)) =
+        crate::state::with_state(|st| st.bars.get(bar_index).map(|b| (b.hwnd, st.autohide)))
+    else {
+        return false;
+    };
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return false;
+    }
+    let label = wide("Auto-hide the taskbar");
+    let flags = MF_STRING | if autohide { MF_CHECKED } else { 0 };
+    AppendMenuW(menu, flags, MENU_AUTOHIDE as usize, label.as_ptr());
+    let mut pt: POINT = std::mem::zeroed();
+    GetCursorPos(&mut pt);
+
+    MENU_OPEN.store(true, Ordering::Relaxed);
+    SetForegroundWindow(hwnd);
+    let cmd = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_LEFTALIGN | TPM_RIGHTBUTTON,
+        pt.x,
+        pt.y,
+        0,
+        hwnd,
+        null_mut(),
+    );
+    PostMessageW(hwnd, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+    MENU_OPEN.store(false, Ordering::Relaxed);
+
+    if cmd == MENU_AUTOHIDE as i32 {
+        crate::state::with_state(|st| {
+            st.autohide = !st.autohide;
+            st.save_settings();
+            for b in st.bars.iter_mut() {
+                b.hide_at = 0;
+            }
+        });
+        return true;
+    }
+    false
 }
 
 /// Draw the whole bar into a layered canvas and push it to the screen.
