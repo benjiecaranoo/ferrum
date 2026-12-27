@@ -32,6 +32,11 @@ management.
   background.
 * **Hover previews**: rest on an app button and a live DWM thumbnail of that window
   appears above the bar, with a title strip and a close button.
+* **Task View overlay**: click the Task View button for a full-screen window switcher over
+  a blurred, tinted backdrop. Every open window gets a card with a live DWM thumbnail, its
+  app icon and title; hover or arrow keys select a card, Enter or a click switches to it,
+  Esc or a click on empty space returns to the previous app, and the close button on a
+  card closes that window. The grid follows windows opening and closing live.
 * **Clock flyout**: click the clock for a month calendar (today highlighted, previous and
   next month navigation) plus a quick-actions panel.
 * **Auto-hide**: right-click an empty spot on the bar and choose "Auto-hide the taskbar"
@@ -109,7 +114,9 @@ cargo run --release
 | Click a pinned app | Launch it |
 | Click the clock | Calendar + quick actions |
 | Click the search box | Open Windows search |
-| Click the task-view button | Open Task View |
+| Click the task-view button | Toggle this Task View overlay (live thumbnails, arrow keys/Tab, Enter to switch, Esc to dismiss) |
+| Task View card close button | Close that window; the overlay stays open and refreshes |
+| Task View card / empty backdrop | Switch to the window, or dismiss back to the previous app |
 | Click the widgets button | Open the Widgets board |
 | Click the Wi-Fi / volume group | Open Quick Settings |
 | Click the bell | Open the notification centre |
@@ -140,7 +147,7 @@ Both files live in `%APPDATA%\winrust-taskbar\`:
 | Icons | `LoadLibraryExW` + `RT_GROUP_ICON` to find the largest native size, `PrivateExtractIconsW` at that size, `GetIconInfo` + `GetDIBits` to premultiplied pixels, area-filtered resample, per-pixel blend (window icon fallback: `WM_GETICON` / `GetClassLongW`) |
 | Frosted glass | `BitBlt` + `CAPTUREBLT` of the screen behind the bar, box blurred, then `UpdateLayeredWindow` |
 | Theme and accent | Registry `HKCU\...\Themes\Personalize` (`SystemUsesLightTheme`, `ColorPrevalence`) and `HKCU\...\DWM\ColorizationColor` (fallback `AccentColor`), polled once a second; light, dark and accent-tinted palettes are derived in `theme.rs`, and open panels are invalidated when the theme changes |
-| Previews | `DwmRegisterThumbnail` + `DwmUpdateThumbnailProperties` |
+| Previews and Task View | `DwmRegisterThumbnail` + `DwmQueryThumbnailSourceSize` + `DwmUpdateThumbnailProperties`; the Task View overlay paints its own blurred screen backdrop with a tint, lays out cards in an adaptive grid and repaints thumbnails over it |
 | Drawing | GDI into a 32-bit DIB section: `RoundRect`, `DrawTextW`, `Polygon`; glyphs are 8x supersampled, box-filtered, cached and blended per pixel; icons blend straight from decoded pixels |
 | Clock and calendar | `GetLocalTime` + a 1 s `WM_TIMER`, civil-date maths |
 | Hidden-icons flyout | UI Automation (`CUIAutomation`): invoke the shell's "Show Hidden Icons" button, walk the overflow's `NotifyItemIcon` buttons, `PrintWindow(PW_RENDERFULLCONTENT)` + soft-matte crop for the artwork, `IUIAutomationInvokePattern.Invoke` to forward clicks |
@@ -148,6 +155,7 @@ Both files live in `%APPDATA%\winrust-taskbar\`:
 | Focus | `SetForegroundWindow`, unlocked with the classic Alt-key trick |
 | Windows key | `SetWindowsHookExW(WH_KEYBOARD_LL)`: pass the press through, swallow the release unless another key was pressed while it was held |
 | Auto-hide | 33 ms `GetCursorPos` poll: after a 350 ms grace period away from the bar the window slides below the monitor edge with `SetWindowPos`; the pointer touching the monitor's bottom row slides it back; popups anchor to the cached resting rect |
+| Task View focus | `SetForegroundWindow` retried for ~500 ms after showing, then the 33 ms tick hides the overlay if focus moved elsewhere; the last foreground window is remembered so Esc returns to it |
 
 ## Project layout
 
@@ -159,6 +167,7 @@ src/canvas.rs    layered window canvas, screen capture and blur
 src/glyphs.rs    vector glyphs: search, bell, chevron, task view, widgets, logo, Wi-Fi, volume
 src/icons.rs     icon decoding from executable resources, area-filtered resampling
 src/preview.rs   hover previews (DWM thumbnails)
+src/taskview.rs  full-screen Task View overlay with live DWM thumbnail cards
 src/flyout.rs    calendar and quick-actions panel
 src/tray.rs      hidden-icons flyout and inline tray icons backed by the shell's live tray (UI Automation)
 src/winkey.rs    low-level keyboard hook that gives the Windows key to our Start menu

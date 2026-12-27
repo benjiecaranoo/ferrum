@@ -1,0 +1,859 @@
+//! Task View: our own full-screen window switcher. The Task View button dims
+//! the desktop, lays out every open window as a card and fills each card with
+//! a live DWM thumbnail. Click a card to switch to it, use its close button to
+//! close the window, or drive the grid from the keyboard (arrows/Tab, Enter,
+//! Esc).
+
+use std::ptr::null_mut;
+
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Dwm::*;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use crate::canvas::{capture_blurred, Canvas};
+use crate::state::{AppState, TaskView, TaskViewCard};
+use crate::theme;
+use crate::util::*;
+
+/// Height of the title strip under each thumbnail, at 100% DPI.
+const TITLE_H: f64 = 40.0;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
+pub unsafe fn create(hinstance: HINSTANCE) -> HWND {
+    let class_name = wide("TaskbarRustTaskView");
+    let wnd_class = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(wnd_proc),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: hinstance,
+        hIcon: null_mut(),
+        hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+        hbrBackground: null_mut(),
+        lpszMenuName: null_mut(),
+        lpszClassName: class_name.as_ptr(),
+        hIconSm: null_mut(),
+    };
+    RegisterClassExW(&wnd_class);
+
+    CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+        class_name.as_ptr(),
+        wide("Task View").as_ptr(),
+        WS_POPUP,
+        0,
+        0,
+        100,
+        100,
+        null_mut(),
+        null_mut(),
+        hinstance,
+        null_mut(),
+    )
+}
+
+fn point(lparam: LPARAM) -> (i32, i32) {
+    let x = (lparam as u32 & 0xFFFF) as i32 as i16 as i32;
+    let y = ((lparam as u32 >> 16) & 0xFFFF) as i32 as i16 as i32;
+    (x, y)
+}
+
+fn point_in(rect: &RECT, x: i32, y: i32) -> bool {
+    x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
+}
+
+fn title_h(scale: f64) -> i32 {
+    (TITLE_H * scale).round() as i32
+}
+
+/// Close button in the right end of a card's title strip.
+fn close_rect(card: &RECT, scale: f64) -> RECT {
+    let side = (24.0 * scale).round() as i32;
+    let th = title_h(scale);
+    let top = card.bottom - th + (th - side) / 2;
+    let right = card.right - (8.0 * scale).round() as i32;
+    RECT {
+        left: right - side,
+        top,
+        right,
+        bottom: top + side,
+    }
+}
+
+/// Toggle the overlay for a bar.
+pub fn toggle(st: &mut AppState, bar_index: usize) {
+    if st.taskview.visible {
+        hide(st);
+    } else {
+        unsafe { show(st, bar_index) };
+    }
+}
+
+unsafe fn show(st: &mut AppState, bar_index: usize) {
+    let Some(bar) = st.bars.get(bar_index) else {
+        return;
+    };
+    let mon = bar.rc_monitor;
+    let scale = bar.scale;
+    let hwnd = st.taskview.hwnd;
+    if hwnd.is_null() {
+        return;
+    }
+    let w = mon.right - mon.left;
+    let h = mon.bottom - mon.top;
+    if w <= 0 || h <= 0 {
+        return;
+    }
+
+    // The overlay takes the foreground, so close anything that was open.
+    crate::preview::hide(st);
+    crate::flyout::hide(st);
+    crate::quick::hide(st);
+    crate::start::hide(st);
+    crate::jump::dismiss(st);
+    crate::tray::dismiss(st);
+
+    // Blur what is on screen before the overlay itself appears.
+    let th = theme::current();
+    let radius = (22.0 * scale).round().max(1.0) as i32;
+    let mut backdrop = capture_blurred(mon.left, mon.top, w, h, radius);
+    if let Some(pixels) = backdrop.as_mut() {
+        let tint: (u8, u8, u8) = if th.light {
+            (240, 240, 244)
+        } else {
+            (14, 14, 18)
+        };
+        let strength = if th.light { 0.70f32 } else { 0.68f32 };
+        let inv = 1.0 - strength;
+        for p in pixels.chunks_exact_mut(4) {
+            p[0] = (p[0] as f32 * inv + tint.2 as f32 * strength) as u8;
+            p[1] = (p[1] as f32 * inv + tint.1 as f32 * strength) as u8;
+            p[2] = (p[2] as f32 * inv + tint.0 as f32 * strength) as u8;
+            p[3] = 255;
+        }
+    }
+
+    let hwnds: Vec<HWND> = st.tasks.iter().map(|t| t.hwnd).collect();
+    let focused = GetForegroundWindow();
+    let selected = hwnds
+        .iter()
+        .position(|&h| h == focused)
+        .map(|i| i as i32)
+        .unwrap_or(if hwnds.is_empty() { -1 } else { 0 });
+    let (cards, cols) = build_layout(&hwnds, w, h, scale);
+
+    let view = &mut st.taskview;
+    view.visible = true;
+    view.bar = bar_index;
+    view.scale = scale;
+    view.width = w;
+    view.height = h;
+    view.cols = cols;
+    view.cards = cards;
+    view.hwnds = hwnds;
+    view.hover = -1;
+    view.close_hover = false;
+    view.selected = selected;
+    view.shown_tick = st.tick;
+    view.backdrop = backdrop;
+
+    register_thumbs(view);
+
+    SetWindowPos(hwnd, HWND_TOPMOST, mon.left, mon.top, w, h, SWP_SHOWWINDOW);
+    ShowWindow(hwnd, SW_SHOW);
+    press_keys(&[VK_MENU]);
+    SetForegroundWindow(hwnd);
+    SetFocus(hwnd);
+    InvalidateRect(hwnd, null_mut(), FALSE);
+}
+
+/// Remember the last foreground window that is not one of our own surfaces,
+/// so dismissing the overlay can hand focus back to the app the user was on.
+pub fn track_foreground(st: &mut AppState) {
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_null() {
+        return;
+    }
+    let own = st.bars.iter().any(|b| b.hwnd == fg)
+        || st.flyout.hwnd == fg
+        || st.start.hwnd == fg
+        || st.quick.hwnd == fg
+        || st.jump.hwnd == fg
+        || st.tray.hwnd == fg
+        || st.preview.hwnd == fg
+        || st.taskview.hwnd == fg;
+    if !own {
+        st.taskview.return_to = fg;
+    }
+}
+
+/// Set the previous app as the focus target when dismissing the overlay.
+fn remember_return(st: &mut AppState) {
+    let target = st.taskview.return_to;
+    if !target.is_null() {
+        let ok = unsafe { IsWindow(target) != 0 && IsWindowVisible(target) != 0 };
+        if ok {
+            st.taskview_activate = Some(target);
+        }
+    }
+}
+
+/// Called every animation tick while the overlay may be open: if another
+/// window has taken the foreground (Alt+Tab, a modal prompt, ...), close.
+pub fn tick(st: &mut AppState) {
+    if !st.taskview.visible {
+        return;
+    }
+    if st.tick <= st.taskview.shown_tick + 4 {
+        return;
+    }
+    let hwnd = st.taskview.hwnd;
+    if hwnd.is_null() {
+        return;
+    }
+    if unsafe { GetForegroundWindow() } == hwnd {
+        return;
+    }
+    // Right after opening, Windows may still be handing foreground to the bar
+    // from the click; keep insisting on the overlay during the grace window.
+    if st.tick <= st.taskview.shown_tick + 15 {
+        unsafe {
+            SetForegroundWindow(hwnd);
+            SetFocus(hwnd);
+        }
+        return;
+    }
+    hide(st);
+}
+
+/// Close the overlay and release every DWM thumbnail.
+pub fn hide(st: &mut AppState) {
+    let view = &mut st.taskview;
+    for thumb in view.thumbs.drain(..) {
+        if thumb != 0 {
+            unsafe {
+                DwmUnregisterThumbnail(thumb);
+            }
+        }
+    }
+    if view.visible {
+        if !view.hwnd.is_null() {
+            unsafe {
+                ShowWindow(view.hwnd, SW_HIDE);
+            }
+        }
+        view.visible = false;
+        view.hover = -1;
+        view.close_hover = false;
+        view.selected = -1;
+        view.backdrop = None;
+        view.cards.clear();
+        view.hwnds.clear();
+    }
+}
+
+/// Called once a second while the overlay may be open: follow windows that
+/// opened or closed and keep titles fresh.
+pub fn refresh(st: &mut AppState) {
+    if !st.taskview.visible {
+        return;
+    }
+    let hwnds: Vec<HWND> = st.tasks.iter().map(|t| t.hwnd).collect();
+    if hwnds != st.taskview.hwnds {
+        let selected_hwnd = if st.taskview.selected >= 0 {
+            st.taskview
+                .cards
+                .get(st.taskview.selected as usize)
+                .map(|c| c.hwnd)
+        } else {
+            None
+        };
+        let (cards, cols) = build_layout(&hwnds, st.taskview.width, st.taskview.height, st.taskview.scale);
+        let view = &mut st.taskview;
+        view.cards = cards;
+        view.cols = cols;
+        view.hwnds = hwnds;
+        view.hover = -1;
+        view.close_hover = false;
+        view.selected = selected_hwnd
+            .and_then(|h| view.cards.iter().position(|c| c.hwnd == h))
+            .map(|i| i as i32)
+            .unwrap_or(if view.cards.is_empty() { -1 } else { 0 });
+        unsafe {
+            register_thumbs(view);
+        }
+    }
+    if !st.taskview.hwnd.is_null() {
+        unsafe {
+            InvalidateRect(st.taskview.hwnd, null_mut(), FALSE);
+        }
+    }
+}
+
+unsafe fn register_thumbs(view: &mut TaskView) {
+    for thumb in view.thumbs.drain(..) {
+        if thumb != 0 {
+            DwmUnregisterThumbnail(thumb);
+        }
+    }
+    for card in &view.cards {
+        let mut thumb: isize = 0;
+        let hr = DwmRegisterThumbnail(view.hwnd, card.hwnd, &mut thumb);
+        if hr == 0 && thumb != 0 {
+            let mut size: SIZE = std::mem::zeroed();
+            DwmQueryThumbnailSourceSize(thumb, &mut size);
+            let src_w = size.cx.max(1);
+            let src_h = size.cy.max(1);
+            let box_w = (card.thumb.right - card.thumb.left).max(1);
+            let box_h = (card.thumb.bottom - card.thumb.top).max(1);
+            let mut draw_w = box_w;
+            let mut draw_h = box_h;
+            if src_w * draw_h > src_h * draw_w {
+                draw_h = (src_h * draw_w) / src_w;
+            } else {
+                draw_w = (src_w * draw_h) / src_h;
+            }
+            let left = card.thumb.left + (box_w - draw_w) / 2;
+            let top = card.thumb.top + (box_h - draw_h) / 2;
+            let props = DWM_THUMBNAIL_PROPERTIES {
+                dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_VISIBLE | DWM_TNP_OPACITY,
+                rcDestination: RECT {
+                    left,
+                    top,
+                    right: left + draw_w,
+                    bottom: top + draw_h,
+                },
+                rcSource: RECT {
+                    left: 0,
+                    top: 0,
+                    right: src_w,
+                    bottom: src_h,
+                },
+                opacity: 255,
+                fVisible: TRUE,
+                fSourceClientAreaOnly: FALSE,
+            };
+            DwmUpdateThumbnailProperties(thumb, &props);
+            view.thumbs.push(thumb);
+        } else {
+            view.thumbs.push(0);
+        }
+    }
+}
+
+fn build_layout(hwnds: &[HWND], w: i32, h: i32, scale: f64) -> (Vec<TaskViewCard>, usize) {
+    let n = hwnds.len();
+    if n == 0 {
+        return (Vec::new(), 1);
+    }
+    let px = |v: f64| -> i32 { (v * scale).round() as i32 };
+    let header_h = px(96.0);
+    let margin_x = px(56.0);
+    let margin_bottom = px(52.0);
+    let gap = px(24.0);
+    let title = title_h(scale);
+    let avail_w = (w - margin_x * 2).max(px(160.0));
+    let avail_h = (h - header_h - margin_bottom).max(px(160.0));
+    let cap = match n {
+        1 => px(720.0),
+        2 => px(560.0),
+        3..=4 => px(470.0),
+        5..=9 => px(410.0),
+        _ => px(350.0),
+    };
+
+    let mut best_cols = 1usize;
+    let mut best_w = 0i32;
+    let mut best_score = -1.0f64;
+    let max_cols = n.min(6);
+    for c in (1..=max_cols).rev() {
+        let rows = (n + c - 1) / c;
+        let cw_by_w = (avail_w - gap * (c as i32 - 1)) / c as i32;
+        let cell_h = (avail_h - gap * (rows as i32 - 1)) / rows as i32;
+        let cw_by_h = ((cell_h - title).max(1) as f64 * 16.0 / 9.0).round() as i32;
+        let cw = cw_by_w.min(cw_by_h).min(cap);
+        if cw < px(70.0) {
+            continue;
+        }
+        let thumb_h = ((cw as f64 * 9.0 / 16.0).round() as i32).max(1);
+        let last_fill = (n - (rows - 1) * c) as f64 / c as f64;
+        let score = (cw as f64 * thumb_h as f64) * (0.85 + 0.15 * last_fill);
+        if score > best_score {
+            best_score = score;
+            best_cols = c;
+            best_w = cw;
+        }
+    }
+    if best_w <= 0 {
+        best_cols = 1;
+        best_w = ((avail_w as f64 * 0.5) as i32).max(px(120.0));
+    }
+
+    let cols = best_cols;
+    let card_w = best_w;
+    let thumb_h = ((card_w as f64 * 9.0 / 16.0).round() as i32).max(1);
+    let card_h = thumb_h + title;
+    let rows = (n + cols - 1) / cols;
+    let grid_h = rows as i32 * card_h + (rows as i32 - 1) * gap;
+    let grid_top = header_h + ((avail_h - grid_h) / 2).max(0);
+
+    let mut cards = Vec::with_capacity(n);
+    for r in 0..rows {
+        let row_n = (n - r * cols).min(cols);
+        let row_w = row_n as i32 * card_w + (row_n as i32 - 1) * gap;
+        let row_left = (w - row_w) / 2;
+        for c in 0..row_n {
+            let left = row_left + c as i32 * (card_w + gap);
+            let top = grid_top + r as i32 * (card_h + gap);
+            let rect = RECT {
+                left,
+                top,
+                right: left + card_w,
+                bottom: top + card_h,
+            };
+            let inset = px(2.0).max(1);
+            let thumb = RECT {
+                left: rect.left + inset,
+                top: rect.top + inset,
+                right: rect.right - inset,
+                bottom: rect.top + thumb_h - inset,
+            };
+            cards.push(TaskViewCard {
+                hwnd: hwnds[r * cols + c],
+                rect,
+                thumb,
+            });
+        }
+    }
+    (cards, cols)
+}
+
+fn on_mouse_move(st: &mut AppState, x: i32, y: i32) {
+    if !st.taskview.visible {
+        return;
+    }
+    let scale = st.taskview.scale;
+    let mut hover = -1;
+    let mut close_hover = false;
+    for (i, card) in st.taskview.cards.iter().enumerate() {
+        if point_in(&card.rect, x, y) {
+            hover = i as i32;
+            close_hover = point_in(&close_rect(&card.rect, scale), x, y);
+            break;
+        }
+    }
+    if hover != st.taskview.hover || close_hover != st.taskview.close_hover {
+        st.taskview.hover = hover;
+        st.taskview.close_hover = close_hover;
+        unsafe {
+            InvalidateRect(st.taskview.hwnd, null_mut(), FALSE);
+        }
+    }
+}
+
+fn on_left_down(st: &mut AppState, x: i32, y: i32) {
+    if !st.taskview.visible {
+        return;
+    }
+    let scale = st.taskview.scale;
+    let hit = st
+        .taskview
+        .cards
+        .iter()
+        .find(|c| point_in(&c.rect, x, y))
+        .map(|c| (c.hwnd, point_in(&close_rect(&c.rect, scale), x, y)));
+    match hit {
+        Some((hwnd, true)) => {
+            unsafe {
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            }
+        }
+        Some((hwnd, false)) => {
+            st.taskview_activate = Some(hwnd);
+            hide(st);
+        }
+        None => {
+            remember_return(st);
+            hide(st);
+        }
+    }
+}
+
+fn on_key(st: &mut AppState, vk: u16) {
+    if !st.taskview.visible {
+        return;
+    }
+    match vk {
+        VK_ESCAPE => {
+            remember_return(st);
+            hide(st);
+        }
+        VK_RETURN => {
+            let hwnd = if st.taskview.selected >= 0 {
+                st.taskview
+                    .cards
+                    .get(st.taskview.selected as usize)
+                    .map(|c| c.hwnd)
+            } else {
+                None
+            };
+            if let Some(hwnd) = hwnd {
+                st.taskview_activate = Some(hwnd);
+                hide(st);
+            }
+        }
+        VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_TAB | VK_HOME | VK_END => {
+            let n = st.taskview.cards.len() as i32;
+            if n == 0 {
+                return;
+            }
+            let cols = st.taskview.cols.max(1) as i32;
+            let cur = if st.taskview.selected >= 0 {
+                st.taskview.selected.min(n - 1)
+            } else {
+                0
+            };
+            let shift = unsafe { (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0 };
+            let next = match vk {
+                VK_LEFT => (cur - 1).max(0),
+                VK_RIGHT => (cur + 1).min(n - 1),
+                VK_UP => {
+                    if cur >= cols {
+                        cur - cols
+                    } else {
+                        cur
+                    }
+                }
+                VK_DOWN => {
+                    if cur + cols < n {
+                        cur + cols
+                    } else {
+                        cur
+                    }
+                }
+                VK_HOME => 0,
+                VK_END => n - 1,
+                VK_TAB => {
+                    if shift {
+                        (cur + n - 1) % n
+                    } else {
+                        (cur + 1) % n
+                    }
+                }
+                _ => cur,
+            };
+            if next != st.taskview.selected {
+                st.taskview.selected = next;
+                unsafe {
+                    InvalidateRect(st.taskview.hwnd, null_mut(), FALSE);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Bring the chosen window to the front once the state borrow has ended.
+unsafe fn focus_window(hwnd: HWND) {
+    if hwnd.is_null() || IsWindow(hwnd) == 0 {
+        return;
+    }
+    if IsIconic(hwnd) != 0 {
+        ShowWindow(hwnd, SW_RESTORE);
+    }
+    press_keys(&[VK_MENU]);
+    SetForegroundWindow(hwnd);
+}
+
+unsafe fn outline_round_rect(hdc: HDC, rect: &RECT, radius: i32, color: u32, thickness: i32) {
+    let pen = CreatePen(PS_SOLID, thickness, color);
+    let old_pen = SelectObject(hdc, pen as HGDIOBJ);
+    let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
+    RoundRect(
+        hdc,
+        rect.left,
+        rect.top,
+        rect.right,
+        rect.bottom,
+        radius * 2,
+        radius * 2,
+    );
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen as HGDIOBJ);
+}
+
+unsafe fn paint(hwnd: HWND, st: &AppState) {
+    let mut ps: PAINTSTRUCT = std::mem::zeroed();
+    let hdc = BeginPaint(hwnd, &mut ps);
+    if hdc.is_null() {
+        return;
+    }
+    let mut client: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut client);
+    let w = client.right - client.left;
+    let h = client.bottom - client.top;
+    let view = &st.taskview;
+    if w <= 0 || h <= 0 {
+        EndPaint(hwnd, &ps);
+        return;
+    }
+    let Some(mut canvas) = Canvas::new(w, h) else {
+        EndPaint(hwnd, &ps);
+        return;
+    };
+    let dc = canvas.dc;
+    let th = theme::current();
+    let scale = view.scale;
+    let px = |v: f64| -> i32 { (v * scale).round() as i32 };
+
+    let total = (w as usize) * (h as usize) * 4;
+    let copied = view
+        .backdrop
+        .as_ref()
+        .map(|bg| {
+            if bg.len() >= total {
+                std::ptr::copy_nonoverlapping(bg.as_ptr(), canvas.bits, total);
+                true
+            } else {
+                false
+            }
+        })
+        .unwrap_or(false);
+    if !copied {
+        let brush = CreateSolidBrush(th.panel_bg);
+        FillRect(dc, &mut client, brush);
+        DeleteObject(brush as HGDIOBJ);
+    }
+
+    let dpi = (scale * 96.0).round() as i32;
+    let font_title = CreateFontW(
+        -(px(27.0)),
+        0,
+        0,
+        0,
+        600,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET as u32,
+        OUT_DEFAULT_PRECIS as u32,
+        CLIP_DEFAULT_PRECIS as u32,
+        CLEARTYPE_QUALITY as u32,
+        DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
+        wide("Segoe UI Semibold").as_ptr(),
+    );
+    let font_item = CreateFontW(
+        -(9 * dpi / 72),
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET as u32,
+        OUT_DEFAULT_PRECIS as u32,
+        CLIP_DEFAULT_PRECIS as u32,
+        CLEARTYPE_QUALITY as u32,
+        DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
+        wide("Segoe UI").as_ptr(),
+    );
+    let font_hint = CreateFontW(
+        -(px(13.0)),
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET as u32,
+        OUT_DEFAULT_PRECIS as u32,
+        CLIP_DEFAULT_PRECIS as u32,
+        CLEARTYPE_QUALITY as u32,
+        DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
+        wide("Segoe UI").as_ptr(),
+    );
+
+    // Heading and a subtle keyboard hint.
+    let mut head = RECT {
+        left: px(56.0),
+        top: px(34.0),
+        right: w - px(56.0),
+        bottom: px(34.0) + px(40.0),
+    };
+    draw_text(dc, "Task View", &mut head, font_title, th.text, false);
+    let mut hint = RECT {
+        left: w - px(280.0),
+        top: px(40.0),
+        right: w - px(56.0),
+        bottom: px(40.0) + px(28.0),
+    };
+    draw_text(dc, "Arrows / Tab  ·  Enter  ·  Esc", &mut hint, font_hint, th.text_dim, true);
+
+    if view.cards.is_empty() {
+        let mut centered = RECT {
+            left: 0,
+            top: h / 2 - px(20.0),
+            right: w,
+            bottom: h / 2 + px(20.0),
+        };
+        let buf = wide("No open windows");
+        let old_font = SelectObject(dc, font_title as HGDIOBJ);
+        let old_color = SetTextColor(dc, th.text_dim);
+        SetBkMode(dc, TRANSPARENT as i32);
+        DrawTextW(
+            dc,
+            buf.as_ptr(),
+            buf.len() as i32 - 1,
+            &mut centered,
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
+        );
+        SelectObject(dc, old_font);
+        SetTextColor(dc, old_color);
+    }
+
+    let radius = px(9.0).max(2);
+    let title = title_h(scale);
+    let icon_sz = px(20.0).max(8);
+    for (i, card) in view.cards.iter().enumerate() {
+        let hovered = view.hover == i as i32;
+        let selected = view.selected == i as i32;
+        let active = hovered || selected;
+        let bg = if active { th.panel_hover } else { th.panel_bg };
+        fill_round_rect(dc, &card.rect, radius, bg);
+        if active {
+            outline_round_rect(dc, &card.rect, radius, th.accent, px(2.0).max(2));
+        } else {
+            outline_round_rect(dc, &card.rect, radius, th.divider, 1);
+        }
+
+        let task = st.tasks.iter().find(|t| t.hwnd == card.hwnd);
+        let title_top = card.rect.bottom - title;
+        if let Some(task) = task {
+            let icon_left = card.rect.left + px(12.0);
+            if let Some(icon) = &task.icon {
+                let pixels = icon.bitmap(icon_sz);
+                canvas.blend_icon(&pixels, icon_sz, icon_left, title_top + (title - icon_sz) / 2);
+            }
+            let mut tr = RECT {
+                left: icon_left + icon_sz + px(8.0),
+                top: title_top,
+                right: card.rect.right - px(8.0) - if active { px(26.0) } else { 0 },
+                bottom: card.rect.bottom,
+            };
+            draw_text(dc, &task.title, &mut tr, font_item, th.text, false);
+        }
+
+        // Fallback art when DWM could not register a thumbnail.
+        let has_thumb = view.thumbs.get(i).map(|&t| t != 0).unwrap_or(false);
+        if !has_thumb {
+            if let Some(task) = task {
+                if let Some(icon) = &task.icon {
+                    let big = px(56.0).max(16);
+                    let bx = (card.thumb.left + card.thumb.right) / 2 - big / 2;
+                    let by = (card.thumb.top + card.thumb.bottom) / 2 - big / 2;
+                    let pixels = icon.bitmap(big);
+                    canvas.blend_icon(&pixels, big, bx, by);
+                }
+            }
+        }
+
+        if active {
+            let cr = close_rect(&card.rect, scale);
+            if hovered && view.close_hover {
+                fill_round_rect(dc, &cr, px(5.0).max(2), th.panel_field);
+            }
+            let pen = CreatePen(PS_SOLID, px(1.5).max(1), th.text);
+            let old_pen = SelectObject(dc, pen as HGDIOBJ);
+            let old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
+            let cx = (cr.left + cr.right) / 2;
+            let cy = (cr.top + cr.bottom) / 2;
+            let s = px(5.0).max(3);
+            MoveToEx(dc, cx - s, cy - s, null_mut());
+            LineTo(dc, cx + s, cy + s);
+            MoveToEx(dc, cx + s, cy - s, null_mut());
+            LineTo(dc, cx - s, cy + s);
+            SelectObject(dc, old_brush);
+            SelectObject(dc, old_pen);
+            DeleteObject(pen as HGDIOBJ);
+        }
+    }
+
+    BitBlt(hdc, 0, 0, w, h, dc, 0, 0, SRCCOPY);
+
+    DeleteObject(font_title as HGDIOBJ);
+    DeleteObject(font_item as HGDIOBJ);
+    DeleteObject(font_hint as HGDIOBJ);
+    EndPaint(hwnd, &ps);
+}
+
+unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            let _ = crate::state::try_with_state(|st| paint(hwnd, st));
+            0
+        }
+        WM_ERASEBKGND => 1,
+        WM_MOUSEMOVE => {
+            let (x, y) = point(lparam);
+            let _ = crate::state::try_with_state(|st| on_mouse_move(st, x, y));
+            let mut tme: TRACKMOUSEEVENT = std::mem::zeroed();
+            tme.cbSize = std::mem::size_of::<TRACKMOUSEEVENT>() as u32;
+            tme.dwFlags = TME_LEAVE;
+            tme.hwndTrack = hwnd;
+            TrackMouseEvent(&mut tme);
+            0
+        }
+        WM_MOUSELEAVE => {
+            let _ = crate::state::try_with_state(|st| {
+                if st.taskview.hover != -1 || st.taskview.close_hover {
+                    st.taskview.hover = -1;
+                    st.taskview.close_hover = false;
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                }
+            });
+            0
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = point(lparam);
+            let mut activate = None;
+            let _ = crate::state::try_with_state(|st| {
+                on_left_down(st, x, y);
+                activate = st.taskview_activate.take();
+            });
+            if let Some(h) = activate {
+                focus_window(h);
+            }
+            0
+        }
+        WM_KEYDOWN => {
+            let vk = wparam as u16;
+            let mut activate = None;
+            let _ = crate::state::try_with_state(|st| {
+                on_key(st, vk);
+                activate = st.taskview_activate.take();
+            });
+            if let Some(h) = activate {
+                focus_window(h);
+            }
+            0
+        }
+        WM_CLOSE => {
+            let _ = crate::state::try_with_state(|st| hide(st));
+            0
+        }
+        WM_DESTROY => {
+            let _ = crate::state::try_with_state(|st| {
+                hide(st);
+                st.taskview.hwnd = null_mut();
+            });
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}

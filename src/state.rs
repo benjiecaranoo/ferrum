@@ -211,6 +211,44 @@ pub struct TrayFlyout {
     pub rows: usize,
 }
 
+/// One window card in the Task View overlay.
+#[derive(Clone, Copy)]
+pub struct TaskViewCard {
+    pub hwnd: HWND,
+    /// Card bounds in overlay client coordinates.
+    pub rect: RECT,
+    /// Area of the card filled by the DWM thumbnail.
+    pub thumb: RECT,
+}
+
+/// State of the full-screen Task View window switcher.
+pub struct TaskView {
+    pub hwnd: HWND,
+    pub visible: bool,
+    pub bar: usize,
+    pub scale: f64,
+    pub width: i32,
+    pub height: i32,
+    /// Column count of the current grid, used for arrow-key navigation.
+    pub cols: usize,
+    pub cards: Vec<TaskViewCard>,
+    /// DWM thumbnail handles, parallel to `cards` (0 when registration failed).
+    pub thumbs: Vec<isize>,
+    /// Window handles currently shown, to notice the task list changing.
+    pub hwnds: Vec<HWND>,
+    pub hover: i32,
+    pub close_hover: bool,
+    pub selected: i32,
+    /// Tick at which the overlay opened, so focus loss can be checked after a
+    /// short settling grace period.
+    pub shown_tick: u64,
+    /// Last foreground window that was not one of our own surfaces; focus
+    /// returns to it when the overlay is dismissed with Esc or a click.
+    pub return_to: HWND,
+    /// Blurred, tinted screen capture behind the overlay.
+    pub backdrop: Option<Vec<u8>>,
+}
+
 /// State of the Start menu popup.
 pub struct StartMenu {
     pub hwnd: HWND,
@@ -240,6 +278,9 @@ pub struct AppState {
     pub quick: Quick,
     pub jump: Jump,
     pub tray: TrayFlyout,
+    pub taskview: TaskView,
+    /// Window Task View asked to focus; handled after the state borrow ends.
+    pub taskview_activate: Option<HWND>,
     /// Bar index whose chevron asked to open the tray flyout; handled after
     /// the state borrow ends because it talks to the shell through UIA.
     pub tray_toggle: Option<usize>,
@@ -334,6 +375,25 @@ thread_local! {
             cols: 0,
             rows: 0,
         },
+        taskview: TaskView {
+            hwnd: std::ptr::null_mut(),
+            visible: false,
+            bar: 0,
+            scale: 1.0,
+            width: 0,
+            height: 0,
+            cols: 1,
+            cards: Vec::new(),
+            thumbs: Vec::new(),
+            hwnds: Vec::new(),
+            hover: -1,
+            close_hover: false,
+            selected: -1,
+            shown_tick: 0,
+            return_to: std::ptr::null_mut(),
+            backdrop: None,
+        },
+        taskview_activate: None,
         tray_toggle: None,
         inline_tray: Vec::new(),
         inline_tray_invoke: None,

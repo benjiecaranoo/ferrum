@@ -65,7 +65,7 @@ pub fn hover_changed(st: &mut AppState, bar_index: usize, target: Hover) {
 pub fn tick(st: &mut AppState) {
     // The jump list and the hidden-icons flyout own the space above the bar
     // while they are open.
-    if st.jump.visible || st.tray.visible {
+    if st.jump.visible || st.tray.visible || st.taskview.visible {
         if st.preview.visible || st.preview.thumb != 0 {
             hide(st);
         }
