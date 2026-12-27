@@ -305,6 +305,7 @@ unsafe fn show(st: &mut AppState, bar_index: usize, items: Vec<TrayItem>) {
     }
     crate::preview::hide(st);
     crate::jump::dismiss(st);
+    crate::widgets::hide(st);
 
     let n = items.len();
     let (cols, rows) = grid_for(n);

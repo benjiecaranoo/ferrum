@@ -24,6 +24,7 @@ mod taskview;
 mod theme;
 mod tray;
 mod util;
+mod widgets;
 mod winkey;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -319,6 +320,7 @@ unsafe extern "system" fn controller_wnd_proc(
                             quick::refresh_battery(st);
                         }
                         taskview::refresh(st);
+                        widgets::refresh(st);
                         if theme_changed {
                             // Open panels were painted with the old palette.
                             for hwnd in [
@@ -328,6 +330,7 @@ unsafe extern "system" fn controller_wnd_proc(
                                 st.jump.hwnd,
                                 st.tray.hwnd,
                                 st.taskview.hwnd,
+                                st.widgets.hwnd,
                             ] {
                                 if !hwnd.is_null() {
                                     InvalidateRect(hwnd, std::ptr::null_mut(), FALSE);
@@ -357,6 +360,7 @@ unsafe extern "system" fn controller_wnd_proc(
                 if st.taskview.visible {
                     taskview::hide(st);
                 }
+                widgets::hide(st);
                 if !st.bars.is_empty() {
                     start::toggle_from_key(st, 0);
                 }
@@ -502,6 +506,7 @@ fn main() {
                     start_rect: std::mem::zeroed(),
                     search_rect: std::mem::zeroed(),
                     taskview_rect: std::mem::zeroed(),
+                    widgets_rect: std::mem::zeroed(),
                     chevron_rect: std::mem::zeroed(),
                     inline_rects: Vec::new(),
                     quick_rect: std::mem::zeroed(),
@@ -521,6 +526,7 @@ fn main() {
         let jump_hwnd = jump::create(hinstance);
         let tray_hwnd = tray::create(hinstance);
         let taskview_hwnd = taskview::create(hinstance);
+        let widgets_hwnd = widgets::create(hinstance);
         with_state(|st| {
             st.preview.hwnd = preview_hwnd;
             st.flyout.hwnd = flyout_hwnd;
@@ -529,6 +535,7 @@ fn main() {
             st.jump.hwnd = jump_hwnd;
             st.tray.hwnd = tray_hwnd;
             st.taskview.hwnd = taskview_hwnd;
+            st.widgets.hwnd = widgets_hwnd;
             st.wifi = util::network_is_wifi();
             st.refresh_tasks();
         });

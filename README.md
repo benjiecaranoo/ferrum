@@ -37,6 +37,11 @@ management.
   app icon and title; hover or arrow keys select a card, Enter or a click switches to it,
   Esc or a click on empty space returns to the previous app, and the close button on a
   card closes that window. The grid follows windows opening and closing live.
+* **Widgets board**: click the Widgets button for a tall panel that opens from the left edge
+  of the monitor above the bar. Live cards show a clock and date hero, a month calendar with
+  today marked, power (battery level or AC), the Windows drive's free space, CPU load, memory
+  use and uptime, and the active network adapter with its IPv4 address. Everything is read
+  from Win32, so it works offline, and the board follows light/dark and accent changes live.
 * **Clock flyout**: click the clock for a month calendar (today highlighted, previous and
   next month navigation) plus a quick-actions panel.
 * **Auto-hide**: right-click an empty spot on the bar and choose "Auto-hide the taskbar"
@@ -117,6 +122,8 @@ cargo run --release
 | Click the task-view button | Toggle this Task View overlay (live thumbnails, arrow keys/Tab, Enter to switch, Esc to dismiss) |
 | Task View card close button | Close that window; the overlay stays open and refreshes |
 | Task View card / empty backdrop | Switch to the window, or dismiss back to the previous app |
+| Click the widgets button | Toggle this Widgets board (clock, calendar, power, storage, system and network cards) |
+| Scroll or press Up/Down in the Widgets board | Scroll the card column when the screen is short; Esc or a click elsewhere closes the board |
 | Click the widgets button | Open the Widgets board |
 | Click the Wi-Fi / volume group | Open Quick Settings |
 | Click the bell | Open the notification centre |
@@ -156,6 +163,7 @@ Both files live in `%APPDATA%\winrust-taskbar\`:
 | Windows key | `SetWindowsHookExW(WH_KEYBOARD_LL)`: pass the press through, swallow the release unless another key was pressed while it was held |
 | Auto-hide | 33 ms `GetCursorPos` poll: after a 350 ms grace period away from the bar the window slides below the monitor edge with `SetWindowPos`; the pointer touching the monitor's bottom row slides it back; popups anchor to the cached resting rect |
 | Task View focus | `SetForegroundWindow` retried for ~500 ms after showing, then the 33 ms tick hides the overlay if focus moved elsewhere; the last foreground window is remembered so Esc returns to it |
+| Widgets board | `GetLocalTime` plus civil-date maths for the calendar; `GetSystemTimes` deltas for CPU load, `GlobalMemoryStatusEx` for memory, `GetTickCount64` for uptime, `GetSystemPowerStatus` for power, `GetDiskFreeSpaceExW` for the Windows drive, `GetAdaptersAddresses` for the active adapter name and IPv4 address; sampled once a second while the board is open |
 
 ## Project layout
 
@@ -168,6 +176,7 @@ src/glyphs.rs    vector glyphs: search, bell, chevron, task view, widgets, logo,
 src/icons.rs     icon decoding from executable resources, area-filtered resampling
 src/preview.rs   hover previews (DWM thumbnails)
 src/taskview.rs  full-screen Task View overlay with live DWM thumbnail cards
+src/widgets.rs   Widgets board: clock, calendar, power, storage, system and network cards
 src/flyout.rs    calendar and quick-actions panel
 src/tray.rs      hidden-icons flyout and inline tray icons backed by the shell's live tray (UI Automation)
 src/winkey.rs    low-level keyboard hook that gives the Windows key to our Start menu

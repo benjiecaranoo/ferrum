@@ -36,6 +36,7 @@ pub const PIN: u8 = 18;
 pub const WINDOW_PLUS: u8 = 19;
 pub const FOLDER: u8 = 20;
 pub const CLOSE: u8 = 21;
+pub const WIDGETS: u8 = 22;
 
 const SUPERSAMPLE: i32 = 8;
 
@@ -110,6 +111,7 @@ unsafe fn rasterize(id: u8, size: i32, color: u32, opacity: u8) -> Vec<u8> {
         WINDOW_PLUS => draw_window_plus(tmp.dc, white, c, c, big),
         FOLDER => draw_folder(tmp.dc, white, c, c, big),
         CLOSE => draw_close(tmp.dc, white, c, c, big),
+        WIDGETS => draw_widgets(tmp.dc, white, c, c, big),
         _ => draw_placeholder(tmp.dc, white, c, c, big),
     }
 
@@ -750,6 +752,49 @@ unsafe fn draw_close(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
 
     SelectObject(hdc, old_pen);
     DeleteObject(pen as HGDIOBJ);
+}
+
+/// Widgets: a rounded board with one tall left pane and two stacked right
+/// panes, the Windows 11 dashboard glyph.
+unsafe fn draw_widgets(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
+    let f = s as f32;
+    let brush = CreateSolidBrush(color);
+    let old_b = SelectObject(hdc, brush as HGDIOBJ);
+    let old_p = SelectObject(hdc, GetStockObject(NULL_PEN) as HGDIOBJ);
+    let total = 0.74 * f;
+    let left = cx as f32 - total / 2.0;
+    let top = cy as f32 - total / 2.0;
+    let gap = (0.07 * f).max(1.0);
+    let corner = fx(0.09 * f).max(1);
+    let left_w = ((total - gap) * 0.42).round();
+    let right_x = left + left_w + gap;
+    let right_w = left + total - right_x;
+    let right_top_h = ((total - gap) * 0.42).round();
+    // Left tall pane.
+    RoundRect(hdc, fx(left), fx(top), fx(left + left_w), fx(top + total), corner, corner);
+    // Right top pane.
+    RoundRect(
+        hdc,
+        fx(right_x),
+        fx(top),
+        fx(right_x + right_w),
+        fx(top + right_top_h),
+        corner,
+        corner,
+    );
+    // Right bottom pane.
+    RoundRect(
+        hdc,
+        fx(right_x),
+        fx(top + right_top_h + gap),
+        fx(right_x + right_w),
+        fx(top + total),
+        corner,
+        corner,
+    );
+    SelectObject(hdc, old_p);
+    SelectObject(hdc, old_b);
+    DeleteObject(brush as HGDIOBJ);
 }
 
 /// Placeholder for an app whose icon could not be extracted.

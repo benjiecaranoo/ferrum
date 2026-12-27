@@ -113,6 +113,7 @@ unsafe fn show(st: &mut AppState, bar_index: usize) {
     crate::flyout::hide(st);
     crate::quick::hide(st);
     crate::start::hide(st);
+    crate::widgets::hide(st);
     crate::jump::dismiss(st);
     crate::tray::dismiss(st);
 

@@ -18,6 +18,7 @@ pub const BAR_HEIGHT: i32 = 48;
 const START_BUTTON: i32 = 44;
 const SEARCH_BUTTON: i32 = 44;
 const TASK_VIEW: i32 = 44;
+const WIDGET_BUTTON: i32 = 44;
 const ENTRY_WIDTH: i32 = 44;
 const CHEVRON: i32 = 32;
 const INLINE_ICON: i32 = 32;
@@ -92,6 +93,7 @@ pub fn layout(bar: &mut crate::state::Bar, width: i32, height: i32, inline_n: us
     let group_width = px(START_BUTTON)
         + px(SEARCH_BUTTON)
         + px(TASK_VIEW)
+        + px(WIDGET_BUTTON)
         + bar.entries.len() as i32 * px(ENTRY_WIDTH);
     let group_left = (width - group_width) / 2;
 
@@ -120,6 +122,14 @@ pub fn layout(bar: &mut crate::state::Bar, width: i32, height: i32, inline_n: us
     };
     x += px(TASK_VIEW);
 
+    bar.widgets_rect = RECT {
+        left: x,
+        top: 0,
+        right: x + px(WIDGET_BUTTON),
+        bottom: height,
+    };
+    x += px(WIDGET_BUTTON);
+
     bar.entry_rects.clear();
     for _ in &bar.entries {
         bar.entry_rects.push(RECT {
@@ -142,6 +152,9 @@ pub fn hit_test(bar: &crate::state::Bar, x: i32, y: i32) -> Hover {
     }
     if point_in(&bar.taskview_rect, x, y) {
         return Hover::TaskView;
+    }
+    if point_in(&bar.widgets_rect, x, y) {
+        return Hover::Widgets;
     }
     if point_in(&bar.chevron_rect, x, y) {
         return Hover::Chevron;
@@ -510,6 +523,21 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         glyphs::paint(&mut canvas, glyphs::TASK_FRONT, cx, height / 2, px(24), th.text);
     }
 
+    // Widgets: a dashboard board split into one tall pane and two stacked ones.
+    {
+        let alpha = hover_alpha(&bar, Hover::Widgets);
+        if alpha > 0.0 {
+            fill_round_rect(
+                dc,
+                &tile(&bar.widgets_rect, box_h),
+                px(5),
+                mix(tile_base, th.bar_hover, alpha * 0.06),
+            );
+        }
+        let cx = (bar.widgets_rect.left + bar.widgets_rect.right) / 2;
+        glyphs::paint(&mut canvas, glyphs::WIDGETS, cx, height / 2, px(24), th.text);
+    }
+
     // Promoted inline tray icons, between the chevron and Quick Settings.
     for i in 0..bar.inline_rects.len() {
         let Some(rect) = bar.inline_rects.get(i).copied() else {
@@ -749,6 +777,7 @@ pub unsafe fn on_left_down(hwnd: HWND, st: &mut AppState, bar_index: usize, x: i
         Hover::Start => crate::start::toggle(st, bar_index),
         Hover::Search => open_search(),
         Hover::TaskView => crate::taskview::toggle(st, bar_index),
+        Hover::Widgets => crate::widgets::toggle(st, bar_index),
         Hover::Chevron => {
             crate::jump::dismiss(st);
             if st.tray.visible {

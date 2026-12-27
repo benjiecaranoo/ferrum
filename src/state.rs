@@ -16,6 +16,7 @@ pub enum Hover {
     Start,
     Search,
     TaskView,
+    Widgets,
     Chevron,
     InlineTray(usize),
     Quick,
@@ -84,6 +85,7 @@ pub struct Bar {
     pub start_rect: RECT,
     pub search_rect: RECT,
     pub taskview_rect: RECT,
+    pub widgets_rect: RECT,
     pub chevron_rect: RECT,
     /// Hit rectangles of the promoted inline tray icons, left to right.
     pub inline_rects: Vec<RECT>,
@@ -249,6 +251,36 @@ pub struct TaskView {
     pub backdrop: Option<Vec<u8>>,
 }
 
+/// State of the Widgets board panel.
+pub struct WidgetsPanel {
+    pub hwnd: HWND,
+    pub visible: bool,
+    pub bar: usize,
+    pub scale: f64,
+    pub scroll: i32,
+    /// Tick count when the board closed itself because focus moved away.
+    pub hidden_at: u64,
+    /// Last sampled CPU load, 0..=100.
+    pub cpu: u32,
+    /// True once a baseline sample exists, so the first delta is meaningful.
+    pub cpu_ready: bool,
+    pub prev_idle: u64,
+    pub prev_kernel: u64,
+    pub prev_user: u64,
+    pub mem_total: u64,
+    pub mem_used: u64,
+    pub uptime: u64,
+    /// Battery percentage, or -1 when there is no battery.
+    pub battery: i32,
+    pub charging: bool,
+    pub disk_total: u64,
+    pub disk_free: u64,
+    /// 0 offline, 1 wired, 2 Wi-Fi.
+    pub net_kind: u8,
+    pub net_name: String,
+    pub net_ip: String,
+}
+
 /// State of the Start menu popup.
 pub struct StartMenu {
     pub hwnd: HWND,
@@ -275,6 +307,7 @@ pub struct AppState {
     pub preview: Preview,
     pub flyout: Flyout,
     pub start: StartMenu,
+    pub widgets: WidgetsPanel,
     pub quick: Quick,
     pub jump: Jump,
     pub tray: TrayFlyout,
@@ -333,6 +366,29 @@ thread_local! {
             hover: -1,
             hidden_at: 0,
             user: String::new(),
+        },
+        widgets: WidgetsPanel {
+            hwnd: std::ptr::null_mut(),
+            visible: false,
+            bar: 0,
+            scale: 1.0,
+            scroll: 0,
+            hidden_at: 0,
+            cpu: 0,
+            cpu_ready: false,
+            prev_idle: 0,
+            prev_kernel: 0,
+            prev_user: 0,
+            mem_total: 0,
+            mem_used: 0,
+            uptime: 0,
+            battery: -1,
+            charging: false,
+            disk_total: 0,
+            disk_free: 0,
+            net_kind: 0,
+            net_name: String::new(),
+            net_ip: String::new(),
         },
         quick: Quick {
             hwnd: std::ptr::null_mut(),

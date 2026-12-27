@@ -445,6 +445,7 @@ pub fn toggle_from_key(st: &mut AppState, bar_index: usize) {
         crate::preview::hide(st);
         crate::jump::dismiss(st);
         crate::tray::dismiss(st);
+        crate::widgets::hide(st);
         st.start.hidden_at = 0;
         // A key press does not hand us the foreground the way a click on the
         // bar does, so unlock SetForegroundWindow before showing the menu.
