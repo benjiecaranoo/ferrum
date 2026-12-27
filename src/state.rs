@@ -17,6 +17,7 @@ pub enum Hover {
     Search,
     TaskView,
     Chevron,
+    InlineTray(usize),
     Quick,
     Clock,
     Desktop,
@@ -84,6 +85,8 @@ pub struct Bar {
     pub search_rect: RECT,
     pub taskview_rect: RECT,
     pub chevron_rect: RECT,
+    /// Hit rectangles of the promoted inline tray icons, left to right.
+    pub inline_rects: Vec<RECT>,
     pub quick_rect: RECT,
     pub clock_rect: RECT,
     pub desktop_rect: RECT,
@@ -240,6 +243,12 @@ pub struct AppState {
     /// Bar index whose chevron asked to open the tray flyout; handled after
     /// the state borrow ends because it talks to the shell through UIA.
     pub tray_toggle: Option<usize>,
+    /// Live inline tray icons the shell shows on its own tray (promoted in
+    /// Settings > Personalization > Taskbar > Other system tray icons).
+    pub inline_tray: Vec<TrayItem>,
+    /// Inline icon click waiting to be forwarded to the shell after the state
+    /// borrow ends: tooltip name plus slot.
+    pub inline_tray_invoke: Option<(String, usize)>,
     pub dir: PathBuf,
     pub tick: u64,
     /// True while an 802.11 adapter is up, so the tray shows the Wi-Fi glyph
@@ -326,6 +335,8 @@ thread_local! {
             rows: 0,
         },
         tray_toggle: None,
+        inline_tray: Vec::new(),
+        inline_tray_invoke: None,
         dir: PathBuf::new(),
         tick: 0,
         wifi: false,

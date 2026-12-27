@@ -38,6 +38,11 @@ management.
   instead of the shell's, intercepted with a low-level keyboard hook that only swallows
   the key release of a press that never became a shortcut — `Win+<key>` combinations
   (Win+E, Win+Tab, Win+Shift+S …) still reach Windows untouched.
+* **Inline tray icons**: icons promoted in Settings > Personalization > Taskbar >
+  "Other system tray icons" are read live from the shell's own tray and drawn on the bar
+  between the hidden-icons chevron and Quick Settings, with their real artwork. Clicking
+  one invokes the owning app's tray icon, exactly like clicking it on the Windows tray,
+  and the bar follows promotion changes without a restart.
 * **Real hidden-icons flyout**: click the chevron and the bar opens its own dark flyout
   with the shell's live notification-area icons — their real artwork and tooltips. Icons
   are harvested from the shell's overflow through UI Automation, and left-clicking one
@@ -105,6 +110,7 @@ cargo run --release
 | Click the bell | Open the notification centre |
 | Click the clock | Calendar + quick actions |
 | Click the chevron | Toggle the hidden-icons flyout of live tray icons; click an icon to invoke it |
+| Click an inline tray icon | Invoke the app's real tray icon (same as clicking it on the Windows tray) |
 | Right-click empty bar space | Toggle "Auto-hide the taskbar" (saved to `settings.txt`) |
 | Press the Windows key | Toggle this Start menu; Win+<key> shortcuts still go to Windows |
 | Click Show Desktop | Minimise everything |
@@ -132,6 +138,7 @@ Both files live in `%APPDATA%\winrust-taskbar\`:
 | Drawing | GDI into a 32-bit DIB section: `RoundRect`, `DrawTextW`, `Polygon`; glyphs are 8x supersampled, box-filtered, cached and blended per pixel; icons blend straight from decoded pixels |
 | Clock and calendar | `GetLocalTime` + a 1 s `WM_TIMER`, civil-date maths |
 | Hidden-icons flyout | UI Automation (`CUIAutomation`): invoke the shell's "Show Hidden Icons" button, walk the overflow's `NotifyItemIcon` buttons, `PrintWindow(PW_RENDERFULLCONTENT)` + soft-matte crop for the artwork, `IUIAutomationInvokePattern.Invoke` to forward clicks |
+| Inline tray icons | UI Automation on `Shell_TrayWnd`: read its promoted `NotifyItemIcon` buttons (refreshed every 2 s), crop their artwork from a `PrintWindow(PW_RENDERFULLCONTENT)` of the shell tray, and `IUIAutomationInvokePattern.Invoke` the matching button on click; `WM_MOUSEACTIVATE` returns `MA_NOACTIVATE` for those clicks so an open flyout keeps focus until its owner toggles it |
 | Focus | `SetForegroundWindow`, unlocked with the classic Alt-key trick |
 | Windows key | `SetWindowsHookExW(WH_KEYBOARD_LL)`: pass the press through, swallow the release unless another key was pressed while it was held |
 | Auto-hide | 33 ms `GetCursorPos` poll: after a 350 ms grace period away from the bar the window slides below the monitor edge with `SetWindowPos`; the pointer touching the monitor's bottom row slides it back; popups anchor to the cached resting rect |
@@ -147,7 +154,7 @@ src/glyphs.rs    vector glyphs: search, bell, chevron, task view, widgets, logo,
 src/icons.rs     icon decoding from executable resources, area-filtered resampling
 src/preview.rs   hover previews (DWM thumbnails)
 src/flyout.rs    calendar and quick-actions panel
-src/tray.rs      hidden-icons flyout backed by the shell's live tray (UI Automation)
+src/tray.rs      hidden-icons flyout and inline tray icons backed by the shell's live tray (UI Automation)
 src/winkey.rs    low-level keyboard hook that gives the Windows key to our Start menu
 src/util.rs      Win32 helpers: text, rounded rects, gradients, icons
 scripts/         verification and setup helpers

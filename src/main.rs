@@ -24,10 +24,10 @@ mod tray;
 mod util;
 mod winkey;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
+use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, ScreenToClient, MONITORINFO};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
@@ -74,6 +74,10 @@ unsafe fn restore_shell() {
 }
 const TIMER_ANIMATE: usize = 1;
 const TIMER_REFRESH: usize = 2;
+
+/// Counts refresh ticks so inline tray icons are re-harvested every other
+/// second rather than on every tick.
+static INLINE_TICK: AtomicU32 = AtomicU32::new(0);
 
 fn point(lparam: LPARAM) -> (i32, i32) {
     let x = (lparam as u32 & 0xFFFF) as i32 as i16 as i32;
@@ -149,19 +153,45 @@ unsafe extern "system" fn bar_wnd_proc(
             render_bars();
             0
         }
+        WM_MOUSEACTIVATE => {
+            // Clicking an inline tray icon must not activate the bar: its
+            // owner (e.g. a tray flyout that is open) would lose focus and
+            // hide, then our forwarded click would reopen it instead of
+            // toggling it closed. Leave activation alone everywhere else.
+            let mut pt: POINT = std::mem::zeroed();
+            GetCursorPos(&mut pt);
+            ScreenToClient(hwnd, &mut pt);
+            let inline = state::try_with_state(|st| {
+                st.bar_index_of(hwnd)
+                    .map(|i| matches!(bar::hit_test(&st.bars[i], pt.x, pt.y), Hover::InlineTray(_)))
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false);
+            if inline {
+                MA_NOACTIVATE as LRESULT
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
         WM_LBUTTONDOWN => {
             let (x, y) = point(lparam);
             let mut open_tray = None;
+            let mut invoke_inline = None;
             with_state(|st| {
                 if let Some(i) = st.bar_index_of(hwnd) {
                     bar::on_left_down(hwnd, st, i, x, y);
                     open_tray = st.tray_toggle.take();
+                    invoke_inline = st.inline_tray_invoke.take();
                 }
             });
-            // Opening the hidden-icons flyout queries the shell through UI
-            // Automation, so it runs after the state borrow ends.
+            // Opening the hidden-icons flyout and clicking an inline tray icon
+            // both query the shell through UI Automation, so they run after
+            // the state borrow ends.
             if let Some(i) = open_tray {
                 tray::toggle(i);
+            }
+            if let Some((name, index)) = invoke_inline {
+                tray::invoke_inline(&name, index);
             }
             render_bars();
             0
@@ -284,7 +314,9 @@ unsafe extern "system" fn controller_wnd_proc(
                             quick::refresh_battery(st);
                         }
                     });
-                    if ran.is_some() {
+                    let inline_due = INLINE_TICK.fetch_add(1, Ordering::Relaxed) % 2 == 0;
+                    let inline_changed = inline_due && tray::refresh_inline();
+                    if ran.is_some() || inline_changed {
                         render_bars();
                     }
                 }
@@ -447,6 +479,7 @@ fn main() {
                     search_rect: std::mem::zeroed(),
                     taskview_rect: std::mem::zeroed(),
                     chevron_rect: std::mem::zeroed(),
+                    inline_rects: Vec::new(),
                     quick_rect: std::mem::zeroed(),
                     clock_rect: std::mem::zeroed(),
                     desktop_rect: std::mem::zeroed(),
@@ -486,6 +519,8 @@ fn main() {
             hide_shell_layered();
         }
 
+        // Pick up any icons the shell currently promotes to its tray.
+        let _ = tray::refresh_inline();
         render_bars();
 
         let mut msg: MSG = std::mem::zeroed();

@@ -7,6 +7,11 @@
 //! Automation, the rendered flyout is captured with PrintWindow and the tiles
 //! are cropped into real icons. Clicking a tile invokes the matching shell
 //! button through UI Automation, so the owning app receives its real click.
+//!
+//! Promoted inline icons (Settings > Personalization > Taskbar > Other system
+//! tray icons) are read from the shell's own tray buttons in `Shell_TrayWnd`,
+//! which stay live while the shell is hidden: the bar draws them beside the
+//! chevron and forwards clicks through the same UI Automation invoke.
 
 use std::ptr::null_mut;
 use std::rc::Rc;
@@ -1092,4 +1097,130 @@ unsafe fn invoke_tray_icon(name: &str, index: usize) {
     if IsWindowVisible(ov) != 0 {
         ShowWindow(ov, SW_HIDE);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Inline (promoted) tray icons shown on the bar.
+// ---------------------------------------------------------------------------
+
+unsafe fn elem_rect(elem: ComObj) -> RECT {
+    let f: extern "system" fn(ComObj, *mut RECT) -> HRESULT = vtable_entry(elem, 43);
+    let mut r: RECT = std::mem::zeroed();
+    if f(elem, &mut r) < 0 {
+        std::mem::zeroed()
+    } else {
+        r
+    }
+}
+
+/// The shell's own promoted tray buttons in `Shell_TrayWnd`, in tray order:
+/// tooltip name, screen bounds and the element used to invoke them.
+unsafe fn inline_elements(uia: ComObj) -> Vec<(String, RECT, ComObj)> {
+    let shell = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null_mut());
+    if shell.is_null() {
+        return Vec::new();
+    }
+    let Some(root) = element_from_handle(uia, shell) else {
+        return Vec::new();
+    };
+    let elems = descendants(uia, root);
+    release(root);
+    let mut items = Vec::new();
+    for e in elems {
+        if elem_automation_id(e) == "NotifyItemIcon"
+            && elem_class_name(e) == "SystemTray.NormalButton"
+        {
+            let name = elem_name(e).trim().to_string();
+            if name.is_empty() {
+                release(e);
+            } else {
+                let rect = elem_rect(e);
+                items.push((name, rect, e));
+            }
+        } else {
+            release(e);
+        }
+    }
+    items
+}
+
+/// Live promoted icons with art cropped from the shell's rendered tray. The
+/// shell stays paintable through PrintWindow while it is hidden at alpha 0.
+unsafe fn harvest_inline() -> Vec<(String, Option<Rc<AppIcon>>)> {
+    let Some(uia) = uia_new() else {
+        return Vec::new();
+    };
+    let found = inline_elements(uia);
+    release(uia);
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let shell = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null_mut());
+    let mut win_rect: RECT = std::mem::zeroed();
+    let captured = if !shell.is_null() && GetWindowRect(shell, &mut win_rect) != 0 {
+        capture_window(shell)
+    } else {
+        None
+    };
+    let mut out = Vec::with_capacity(found.len());
+    for (name, rect, elem) in found {
+        release(elem);
+        let icon = captured.as_ref().and_then(|cap| {
+            let w = 20;
+            let h = 20;
+            let rx = rect.left - win_rect.left + ((rect.right - rect.left) - w) / 2;
+            let ry = rect.top - win_rect.top + ((rect.bottom - rect.top) - h) / 2;
+            extract_icon(cap, rx, ry, w, h)
+                .map(|pixels| AppIcon::from_premultiplied(w as usize, h as usize, pixels))
+        });
+        out.push((name, icon));
+    }
+    out
+}
+
+/// Re-read the promoted tray icons. Keeps the cached art while the names are
+/// unchanged and returns true when the bar needs to be redrawn.
+pub unsafe fn refresh_inline() -> bool {
+    let items: Vec<TrayItem> = harvest_inline()
+        .into_iter()
+        .map(|(name, icon)| TrayItem { name, icon })
+        .collect();
+    with_state(|st| {
+        let same_names = st.inline_tray.len() == items.len()
+            && st
+                .inline_tray
+                .iter()
+                .zip(items.iter())
+                .all(|(a, b)| a.name == b.name);
+        let have_icons = st.inline_tray.iter().all(|it| it.icon.is_some());
+        if same_names && (items.is_empty() || have_icons) {
+            false
+        } else {
+            st.inline_tray = items;
+            true
+        }
+    })
+}
+
+/// Forward a click on an inline tray icon to the shell's own tray button with
+/// the same tooltip (or the same slot when the tooltip has changed).
+pub unsafe fn invoke_inline(name: &str, index: usize) {
+    let Some(uia) = uia_new() else {
+        return;
+    };
+    let elems: Vec<(String, ComObj)> = inline_elements(uia)
+        .into_iter()
+        .map(|(n, _, e)| (n, e))
+        .collect();
+    let pick = elems
+        .iter()
+        .position(|(n, _)| n == name)
+        .or_else(|| if index < elems.len() { Some(index) } else { None });
+    if let Some(i) = pick {
+        invoke_element(elems[i].1);
+    }
+    for (_, e) in elems {
+        release(e);
+    }
+    release(uia);
 }

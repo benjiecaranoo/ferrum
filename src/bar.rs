@@ -20,6 +20,7 @@ const SEARCH_BUTTON: i32 = 44;
 const TASK_VIEW: i32 = 44;
 const ENTRY_WIDTH: i32 = 44;
 const CHEVRON: i32 = 32;
+const INLINE_ICON: i32 = 32;
 const QUICK_SETTINGS: i32 = 60;
 const QUICK_GAP: i32 = 14;
 const CLOCK_WIDTH: i32 = 86;
@@ -36,7 +37,8 @@ pub const COLOR_TEXT: u32 = rgb(255, 255, 255);
 pub const COLOR_HOVER: u32 = rgb(255, 255, 255);
 
 /// Compute the geometry of one bar and cache the hit-test rectangles.
-pub fn layout(bar: &mut crate::state::Bar, width: i32, height: i32) {
+/// `inline_n` is the number of promoted tray icons shown left of Quick Settings.
+pub fn layout(bar: &mut crate::state::Bar, width: i32, height: i32, inline_n: usize) {
     let scale = bar.scale;
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
 
@@ -66,13 +68,27 @@ pub fn layout(bar: &mut crate::state::Bar, width: i32, height: i32) {
         bottom: height,
     };
 
+    // Promoted inline tray icons sit between the hidden-icons chevron and the
+    // quick settings group, in the same order the shell uses.
+    let inline_w = px(INLINE_ICON);
     let chev_w = px(CHEVRON);
+    let chevron_left = bar.quick_rect.left - inline_n as i32 * inline_w - chev_w;
     bar.chevron_rect = RECT {
-        left: bar.quick_rect.left - chev_w,
+        left: chevron_left,
         top: 0,
-        right: bar.quick_rect.left,
+        right: chevron_left + chev_w,
         bottom: height,
     };
+    bar.inline_rects.clear();
+    for i in 0..inline_n {
+        let left = bar.chevron_rect.right + i as i32 * inline_w;
+        bar.inline_rects.push(RECT {
+            left,
+            top: 0,
+            right: left + inline_w,
+            bottom: height,
+        });
+    }
 
     // Centred group in Windows 11 order: [Start][Search][Task View] followed
     // by pinned and running apps, all on a uniform 44 px pitch.
@@ -132,6 +148,11 @@ pub fn hit_test(bar: &crate::state::Bar, x: i32, y: i32) -> Hover {
     }
     if point_in(&bar.chevron_rect, x, y) {
         return Hover::Chevron;
+    }
+    for (i, rect) in bar.inline_rects.iter().enumerate() {
+        if point_in(rect, x, y) {
+            return Hover::InlineTray(i);
+        }
     }
     if point_in(&bar.quick_rect, x, y) {
         return Hover::Quick;
@@ -278,7 +299,8 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         return;
     }
 
-    layout(&mut st.bars[index], width, height);
+    let inline_n = st.inline_tray.len();
+    layout(&mut st.bars[index], width, height, inline_n);
     let scale = st.bars[index].scale;
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
 
@@ -490,6 +512,61 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         glyphs::paint(&mut canvas, glyphs::TASK_FRONT, cx, height / 2, px(24), rgb(255, 255, 255));
     }
 
+    // Promoted inline tray icons, between the chevron and Quick Settings.
+    for i in 0..bar.inline_rects.len() {
+        let Some(rect) = bar.inline_rects.get(i).copied() else {
+            continue;
+        };
+        let alpha = hover_alpha(&bar, Hover::InlineTray(i));
+        if alpha > 0.0 {
+            fill_round_rect(
+                dc,
+                &tile(&rect, px(28)),
+                px(5),
+                mix(tile_base, COLOR_HOVER, alpha * 0.06),
+            );
+        }
+        let Some(item) = st.inline_tray.get(i) else {
+            continue;
+        };
+        if let Some(icon) = &item.icon {
+            let s = px(16);
+            let pixels = icon.bitmap(s);
+            canvas.blend_icon(
+                &pixels,
+                s,
+                (rect.left + rect.right) / 2 - s / 2,
+                height / 2 - s / 2,
+            );
+        } else {
+            let mut tr = RECT {
+                left: rect.left,
+                top: 0,
+                right: rect.right,
+                bottom: height,
+            };
+            let label: String = item
+                .name
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_else(|| "?".to_string());
+            let buf = wide(&label);
+            let old_font = SelectObject(dc, font as HGDIOBJ);
+            let old_color = SetTextColor(dc, COLOR_TEXT);
+            SetBkMode(dc, TRANSPARENT as i32);
+            DrawTextW(
+                dc,
+                buf.as_ptr(),
+                buf.len() as i32 - 1,
+                &mut tr,
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
+            );
+            SelectObject(dc, old_font);
+            SetTextColor(dc, old_color);
+        }
+    }
+
     // Tray, left to right: hidden icons, network + volume, clock + date.
     {
         let alpha = hover_alpha(&bar, Hover::Chevron);
@@ -686,6 +763,13 @@ pub unsafe fn on_left_down(hwnd: HWND, st: &mut AppState, bar_index: usize, x: i
                 // Harvesting live tray icons queries the shell, so it runs
                 // outside the state borrow once this handler returns.
                 st.tray_toggle = Some(bar_index);
+            }
+        }
+        Hover::InlineTray(i) => {
+            if let Some(item) = st.inline_tray.get(i) {
+                // Forwarding the click to the shell's own button queries UI
+                // Automation, so it runs outside the state borrow.
+                st.inline_tray_invoke = Some((item.name.clone(), i));
             }
         }
         Hover::Quick => crate::quick::toggle(st, bar_index),
