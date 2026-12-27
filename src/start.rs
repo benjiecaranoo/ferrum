@@ -1,0 +1,1323 @@
+//! Own Start menu.
+//!
+//! A dark, rounded popup anchored above the Start button: a search field, a
+//! scrollable grid of every shortcut in the Start Menu Programs folders, an
+//! alphabetical all-apps list, and a footer with the user name and a power
+//! button that locks, signs out, shuts down or restarts the machine.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::ptr::null_mut;
+use std::rc::Rc;
+
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::Security::{
+    AdjustTokenPrivileges, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, SE_SHUTDOWN_NAME,
+    TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+};
+use windows_sys::Win32::System::Shutdown::{
+    ExitWindowsEx, LockWorkStation, EWX_FORCEIFHUNG, EWX_LOGOFF, EWX_REBOOT, EWX_SHUTDOWN,
+    SHTDN_REASON_FLAG_PLANNED, SHTDN_REASON_MAJOR_OTHER, SHTDN_REASON_MINOR_OTHER,
+};
+use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::WindowsProgramming::GetUserNameW;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use crate::canvas::Canvas;
+use crate::glyphs;
+use crate::icons::AppIcon;
+use crate::state::{try_with_state, AppState, StartApp};
+use crate::util::*;
+
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
+const PANEL_WIDTH: i32 = 640;
+const PANEL_MAX_HEIGHT: i32 = 720;
+
+const HOVER_NONE: i32 = -1;
+const HOVER_SEARCH: i32 = -2;
+const HOVER_ALL: i32 = -3;
+const HOVER_POWER: i32 = -4;
+
+const COLOR_BG: u32 = rgb(32, 32, 32);
+const COLOR_FOOTER: u32 = rgb(26, 26, 26);
+const COLOR_FIELD: u32 = rgb(46, 46, 46);
+const COLOR_TEXT: u32 = rgb(255, 255, 255);
+const COLOR_DIM: u32 = rgb(160, 160, 160);
+const COLOR_ITEM_TEXT: u32 = rgb(245, 245, 245);
+
+pub enum StartAction {
+    None,
+    Launch(String),
+    Power,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ViewMode {
+    Grid,
+    List,
+}
+
+struct Layout {
+    search: RECT,
+    all_btn: RECT,
+    heading: RECT,
+    content: RECT,
+    footer: RECT,
+    power: RECT,
+    avatar: RECT,
+    name_rect: RECT,
+    pad: i32,
+    grid_cols: i32,
+    cell_w: i32,
+    cell_h: i32,
+    row_h: i32,
+}
+
+pub unsafe fn create(hinstance: HINSTANCE) -> HWND {
+    let class_name = wide("TaskbarRustStart");
+    let wnd_class = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(wnd_proc),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: hinstance,
+        hIcon: null_mut(),
+        hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+        hbrBackground: null_mut(),
+        lpszMenuName: null_mut(),
+        lpszClassName: class_name.as_ptr(),
+        hIconSm: null_mut(),
+    };
+    RegisterClassExW(&wnd_class);
+
+    CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+        class_name.as_ptr(),
+        wide("Start").as_ptr(),
+        WS_POPUP,
+        0,
+        0,
+        PANEL_WIDTH,
+        PANEL_MAX_HEIGHT,
+        null_mut(),
+        null_mut(),
+        hinstance,
+        null_mut(),
+    )
+}
+
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            try_with_state(|st| paint(hwnd, st));
+            0
+        }
+        WM_ERASEBKGND => 1,
+        WM_MOUSEMOVE => {
+            let (x, y) = point(lparam);
+            try_with_state(|st| on_mouse_move(st, x, y));
+            let mut tme: TRACKMOUSEEVENT = std::mem::zeroed();
+            tme.cbSize = std::mem::size_of::<TRACKMOUSEEVENT>() as u32;
+            tme.dwFlags = TME_LEAVE;
+            tme.hwndTrack = hwnd;
+            TrackMouseEvent(&mut tme);
+            0
+        }
+        WM_MOUSELEAVE => {
+            try_with_state(|st| {
+                if st.start.hover != HOVER_NONE {
+                    st.start.hover = HOVER_NONE;
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                }
+            });
+            0
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = point(lparam);
+            let action = try_with_state(|st| on_left_down(st, x, y));
+            match action {
+                Some(StartAction::Launch(p)) => launch(&p),
+                Some(StartAction::Power) => power_menu(hwnd),
+                Some(StartAction::None) | None => {}
+            }
+            0
+        }
+        WM_MOUSEWHEEL => {
+            let delta = (((wparam >> 16) & 0xFFFF) as u16 as i16) as i32;
+            try_with_state(|st| on_wheel(st, delta));
+            0
+        }
+        WM_SETCURSOR => {
+            let hand = try_with_state(|st| {
+                st.start.hover != HOVER_NONE && st.start.hover != HOVER_SEARCH
+            })
+            .unwrap_or(false);
+            if hand {
+                SetCursor(LoadCursorW(null_mut(), IDC_HAND));
+                1
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        WM_KEYDOWN => {
+            let action = try_with_state(|st| on_key_down(st, wparam as u16));
+            if let Some(StartAction::Launch(p)) = action {
+                launch(&p);
+            }
+            0
+        }
+        WM_CHAR => {
+            try_with_state(|st| on_char(st, wparam as u32));
+            0
+        }
+        WM_ACTIVATE => {
+            let active = (wparam as u32 & 0xFFFF) != 0;
+            if !active {
+                try_with_state(|st| hide_external(st));
+            }
+            0
+        }
+        WM_CLOSE => {
+            try_with_state(|st| hide(st));
+            0
+        }
+        WM_DESTROY => {
+            try_with_state(|st| {
+                st.start.visible = false;
+                st.start.hwnd = null_mut();
+            });
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn point(lparam: LPARAM) -> (i32, i32) {
+    let x = (lparam as u32 & 0xFFFF) as i32 as i16 as i32;
+    let y = ((lparam as u32 >> 16) & 0xFFFF) as i32 as i16 as i32;
+    (x, y)
+}
+
+fn point_in(rect: &RECT, x: i32, y: i32) -> bool {
+    x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
+}
+
+fn scale_of(st: &AppState) -> f64 {
+    st.bars
+        .get(st.start.bar)
+        .map(|b| b.scale)
+        .unwrap_or(1.0)
+        .max(0.5)
+}
+
+fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
+    let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
+    let margin = px(32);
+    let search = RECT {
+        left: margin,
+        top: px(28),
+        right: width - margin,
+        bottom: px(64),
+    };
+    let footer_h = px(64);
+    let footer = RECT {
+        left: 0,
+        top: height - footer_h,
+        right: width,
+        bottom: height,
+    };
+    let heading = RECT {
+        left: px(40),
+        top: px(74),
+        right: width - px(170),
+        bottom: px(104),
+    };
+    let all_btn = RECT {
+        left: width - margin - px(116),
+        top: px(74),
+        right: width - margin,
+        bottom: px(104),
+    };
+    let content = RECT {
+        left: px(16),
+        top: px(110),
+        right: width - px(16),
+        bottom: (footer.top - px(6)).max(px(150)),
+    };
+    let cy = footer.top + footer_h / 2;
+    let avatar_s = px(28);
+    let avatar = RECT {
+        left: px(28),
+        top: cy - avatar_s / 2,
+        right: px(28) + avatar_s,
+        bottom: cy - avatar_s / 2 + avatar_s,
+    };
+    let name_rect = RECT {
+        left: avatar.right + px(12),
+        top: footer.top,
+        right: width - px(84),
+        bottom: footer.bottom,
+    };
+    let power_s = px(36);
+    let power = RECT {
+        left: width - px(24) - power_s,
+        top: cy - power_s / 2,
+        right: width - px(24),
+        bottom: cy - power_s / 2 + power_s,
+    };
+    let pad = px(10);
+    let grid_cols = 6;
+    let cell_w = ((content.right - content.left - pad * 2) / grid_cols).max(px(40));
+    let cell_h = px(92);
+    let row_h = px(40);
+
+    Layout {
+        search,
+        all_btn,
+        heading,
+        content,
+        footer,
+        power,
+        avatar,
+        name_rect,
+        pad,
+        grid_cols,
+        cell_w,
+        cell_h,
+        row_h,
+    }
+}
+
+fn view_mode(st: &AppState) -> ViewMode {
+    if !st.start.query.is_empty() || st.start.all_apps {
+        ViewMode::List
+    } else {
+        ViewMode::Grid
+    }
+}
+
+fn match_count(st: &AppState) -> usize {
+    let q = st.start.query.to_lowercase();
+    if q.is_empty() {
+        st.start.apps.len()
+    } else {
+        st.start.apps.iter().filter(|a| a.key.contains(&q)).count()
+    }
+}
+
+/// App index of the pos-th visible item in the current view.
+fn match_at(st: &AppState, pos: usize) -> Option<usize> {
+    let q = st.start.query.to_lowercase();
+    if q.is_empty() {
+        return if pos < st.start.apps.len() {
+            Some(pos)
+        } else {
+            None
+        };
+    }
+    let mut n = 0usize;
+    for (i, app) in st.start.apps.iter().enumerate() {
+        if app.key.contains(&q) {
+            if n == pos {
+                return Some(i);
+            }
+            n += 1;
+        }
+    }
+    None
+}
+
+fn max_scroll(lay: &Layout, mode: ViewMode, count: usize) -> i32 {
+    let total = match mode {
+        ViewMode::Grid => {
+            let rows = (count as i32 + lay.grid_cols - 1) / lay.grid_cols;
+            rows * lay.cell_h + lay.pad * 2
+        }
+        ViewMode::List => count as i32 * lay.row_h + lay.pad * 2,
+    };
+    let view_h = lay.content.bottom - lay.content.top;
+    (total - view_h).max(0)
+}
+
+fn item_at(lay: &Layout, st: &AppState, x: i32, y: i32, count: usize) -> Option<usize> {
+    if count == 0 || !point_in(&lay.content, x, y) {
+        return None;
+    }
+    let left = lay.content.left + lay.pad;
+    let right = lay.content.right - lay.pad;
+    if x < left || x >= right {
+        return None;
+    }
+    let ry = y - lay.content.top - lay.pad + st.start.scroll;
+    if ry < 0 {
+        return None;
+    }
+    match view_mode(st) {
+        ViewMode::Grid => {
+            let col = (x - left) / lay.cell_w;
+            if col < 0 || col >= lay.grid_cols {
+                return None;
+            }
+            let row = ry / lay.cell_h;
+            let pos = row * lay.grid_cols + col;
+            if pos >= 0 && (pos as usize) < count {
+                Some(pos as usize)
+            } else {
+                None
+            }
+        }
+        ViewMode::List => {
+            let row = ry / lay.row_h;
+            if row >= 0 && (row as usize) < count {
+                Some(row as usize)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+unsafe fn layout_for(hwnd: HWND, st: &AppState) -> Option<(i32, i32, Layout)> {
+    let mut client: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut client);
+    let width = client.right - client.left;
+    let height = client.bottom - client.top;
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    Some((width, height, compute_layout(width, height, scale_of(st))))
+}
+
+fn hit(lay: &Layout, st: &AppState, x: i32, y: i32) -> i32 {
+    if point_in(&lay.search, x, y) {
+        return HOVER_SEARCH;
+    }
+    if st.start.query.is_empty() && point_in(&lay.all_btn, x, y) {
+        return HOVER_ALL;
+    }
+    if point_in(&lay.power, x, y) {
+        return HOVER_POWER;
+    }
+    let count = match_count(st);
+    if let Some(pos) = item_at(lay, st, x, y, count) {
+        return pos as i32;
+    }
+    HOVER_NONE
+}
+
+/// Open the Start menu above the Start button, or close it when open.
+pub fn toggle(st: &mut AppState, bar_index: usize) {
+    unsafe {
+        if st.start.hwnd.is_null() {
+            return;
+        }
+        if st.start.visible {
+            hide(st);
+            return;
+        }
+        // A click on the bar moves activation away from the menu first, which
+        // closes it; that same click must not reopen it straight away.
+        let now = GetTickCount64();
+        if st.start.hidden_at != 0 && now.saturating_sub(st.start.hidden_at) < 300 {
+            st.start.hidden_at = 0;
+            return;
+        }
+        st.start.hidden_at = 0;
+        show(st, bar_index);
+    }
+}
+
+pub fn hide(st: &mut AppState) {
+    if st.start.visible {
+        unsafe {
+            ShowWindow(st.start.hwnd, SW_HIDE);
+        }
+        st.start.visible = false;
+    }
+    st.start.hover = HOVER_NONE;
+}
+
+fn hide_external(st: &mut AppState) {
+    if st.start.visible {
+        hide(st);
+        st.start.hidden_at = unsafe { GetTickCount64() };
+    }
+}
+
+pub unsafe fn show(st: &mut AppState, bar_index: usize) {
+    if bar_index >= st.bars.len() {
+        return;
+    }
+    ensure_loaded(st);
+    st.start.bar = bar_index;
+    st.start.query.clear();
+    st.start.all_apps = false;
+    st.start.scroll = 0;
+    st.start.hover = HOVER_NONE;
+    st.start.visible = true;
+
+    let bar = &st.bars[bar_index];
+    let scale = bar.scale.max(0.5);
+    let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
+    let mut bar_rect: RECT = std::mem::zeroed();
+    GetWindowRect(bar.hwnd, &mut bar_rect);
+    let work = bar.rc_work;
+
+    let width = px(PANEL_WIDTH);
+    let avail = (bar_rect.top - work.top - px(10)).max(px(260));
+    let height = px(PANEL_MAX_HEIGHT).min(avail);
+    let center = bar_rect.left + (bar.start_rect.left + bar.start_rect.right) / 2;
+    let mut x = center - width / 2;
+    let min_x = work.left + px(8);
+    let max_x = work.right - width - px(8);
+    if max_x >= min_x {
+        x = x.clamp(min_x, max_x);
+    }
+    let mut y = bar_rect.top - height - px(8);
+    if y < work.top + px(8) {
+        y = work.top + px(8);
+    }
+
+    let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, px(8) * 2, px(8) * 2);
+    if !region.is_null() {
+        SetWindowRgn(st.start.hwnd, region, TRUE);
+    }
+    SetWindowPos(
+        st.start.hwnd,
+        HWND_TOPMOST,
+        x,
+        y,
+        width,
+        height,
+        SWP_SHOWWINDOW,
+    );
+    ShowWindow(st.start.hwnd, SW_SHOW);
+    SetForegroundWindow(st.start.hwnd);
+    SetFocus(st.start.hwnd);
+    InvalidateRect(st.start.hwnd, null_mut(), FALSE);
+}
+
+/// Enumerate every shortcut in the per-user and all-users Start Menu folders.
+unsafe fn ensure_loaded(st: &mut AppState) {
+    if st.start.loaded {
+        return;
+    }
+    st.start.loaded = true;
+    st.start.user = user_name();
+
+    let mut raw: Vec<(String, String)> = Vec::new();
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let dir = PathBuf::from(appdata).join("Microsoft\\Windows\\Start Menu\\Programs");
+        collect_shortcuts(&dir, &mut raw, 0);
+    }
+    if let Ok(programdata) = std::env::var("ProgramData") {
+        let dir = PathBuf::from(programdata).join("Microsoft\\Windows\\Start Menu\\Programs");
+        collect_shortcuts(&dir, &mut raw, 0);
+    }
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut apps: Vec<StartApp> = Vec::new();
+    for (name, path) in raw {
+        let key = name.to_lowercase();
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        apps.push(StartApp {
+            name,
+            key,
+            path,
+            icon: None,
+            icon_tried: false,
+        });
+    }
+    apps.sort_by(|a, b| a.key.cmp(&b.key));
+    apps.truncate(600);
+    st.start.apps = apps;
+}
+
+fn collect_shortcuts(dir: &Path, out: &mut Vec<(String, String)>, depth: usize) {
+    if depth > 6 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let file_name = entry.file_name();
+        let fname = file_name.to_string_lossy();
+        if path.is_dir() {
+            if fname.eq_ignore_ascii_case("Startup") {
+                continue;
+            }
+            collect_shortcuts(&path, out, depth + 1);
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        if ext != "lnk" && ext != "url" && ext != "appref-ms" {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let label = stem.trim();
+        if label.is_empty() {
+            continue;
+        }
+        let low = label.to_lowercase();
+        if low.contains("uninstall")
+            || low.starts_with("unins")
+            || low.contains("readme")
+            || low.contains("release notes")
+        {
+            continue;
+        }
+        if let Some(p) = path.to_str() {
+            out.push((label.to_string(), p.to_string()));
+        }
+    }
+}
+
+unsafe fn user_name() -> String {
+    let mut buf = [0u16; 256];
+    let mut len = buf.len() as u32;
+    if GetUserNameW(buf.as_mut_ptr(), &mut len) != 0 && len > 1 {
+        String::from_utf16_lossy(&buf[..(len as usize - 1)])
+    } else {
+        "User".to_string()
+    }
+}
+
+fn app_icon_for(st: &mut AppState, idx: usize) -> (String, Option<Rc<AppIcon>>) {
+    let app = match st.start.apps.get_mut(idx) {
+        Some(app) => app,
+        None => return (String::new(), None),
+    };
+    if !app.icon_tried {
+        app.icon_tried = true;
+        app.icon = AppIcon::for_shell_path(&app.path);
+    }
+    (app.name.clone(), app.icon.clone())
+}
+
+pub unsafe fn on_mouse_move(st: &mut AppState, x: i32, y: i32) {
+    let hwnd = st.start.hwnd;
+    let Some((_, _, lay)) = layout_for(hwnd, st) else {
+        return;
+    };
+    let h = hit(&lay, st, x, y);
+    if h != st.start.hover {
+        st.start.hover = h;
+        InvalidateRect(hwnd, null_mut(), FALSE);
+    }
+}
+
+pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> StartAction {
+    let hwnd = st.start.hwnd;
+    let Some((_, _, lay)) = layout_for(hwnd, st) else {
+        return StartAction::None;
+    };
+    let h = hit(&lay, st, x, y);
+    match h {
+        HOVER_SEARCH => {
+            SetFocus(hwnd);
+        }
+        HOVER_ALL => {
+            st.start.all_apps = !st.start.all_apps;
+            st.start.scroll = 0;
+            st.start.hover = HOVER_NONE;
+            InvalidateRect(hwnd, null_mut(), FALSE);
+        }
+        HOVER_POWER => {
+            // The modal menu pumps messages, so release the state borrow
+            // before showing it.
+            return StartAction::Power;
+        }
+        p if p >= 0 => {
+            if let Some(app_idx) = match_at(st, p as usize) {
+                let path = st.start.apps[app_idx].path.clone();
+                hide(st);
+                return StartAction::Launch(path);
+            }
+        }
+        _ => {}
+    }
+    StartAction::None
+}
+
+pub fn on_wheel(st: &mut AppState, delta: i32) {
+    unsafe {
+        let hwnd = st.start.hwnd;
+        let Some((_, _, lay)) = layout_for(hwnd, st) else {
+            return;
+        };
+        let mode = view_mode(st);
+        let count = match_count(st);
+        let max = max_scroll(&lay, mode, count);
+        if max <= 0 {
+            st.start.scroll = 0;
+            return;
+        }
+        let step = if mode == ViewMode::Grid {
+            lay.cell_h
+        } else {
+            lay.row_h
+        };
+        let steps = if delta > 0 {
+            (delta + 119) / 120
+        } else {
+            -((-delta + 119) / 120)
+        };
+        st.start.scroll = (st.start.scroll - steps * step).clamp(0, max);
+        st.start.hover = HOVER_NONE;
+        InvalidateRect(hwnd, null_mut(), FALSE);
+    }
+}
+
+pub unsafe fn on_key_down(st: &mut AppState, vk: u16) -> StartAction {
+    match vk {
+        VK_ESCAPE => hide(st),
+        VK_RETURN => {
+            if !st.start.query.is_empty() {
+                if let Some(app_idx) = match_at(st, 0) {
+                    let path = st.start.apps[app_idx].path.clone();
+                    hide(st);
+                    return StartAction::Launch(path);
+                }
+            }
+        }
+        VK_DOWN => on_wheel(st, -120),
+        VK_UP => on_wheel(st, 120),
+        _ => {}
+    }
+    StartAction::None
+}
+
+pub fn on_char(st: &mut AppState, ch: u32) {
+    unsafe {
+        let hwnd = st.start.hwnd;
+        if ch == 8 {
+            if st.start.query.pop().is_some() {
+                st.start.scroll = 0;
+                st.start.hover = HOVER_NONE;
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            }
+            return;
+        }
+        if ch == 13 || ch == 27 || ch < 32 {
+            return;
+        }
+        if let Some(c) = char::from_u32(ch) {
+            if st.start.query.chars().count() < 64 {
+                st.start.query.push(c);
+                st.start.scroll = 0;
+                st.start.hover = HOVER_NONE;
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            }
+        }
+    }
+}
+
+fn shutdown_reason() -> u32 {
+    SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_MINOR_OTHER | SHTDN_REASON_FLAG_PLANNED
+}
+
+unsafe fn enable_shutdown_privilege() {
+    let mut token: HANDLE = null_mut();
+    if OpenProcessToken(
+        GetCurrentProcess(),
+        TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+        &mut token,
+    ) == 0
+        || token.is_null()
+    {
+        return;
+    }
+    let mut luid: LUID = std::mem::zeroed();
+    if LookupPrivilegeValueW(std::ptr::null(), SE_SHUTDOWN_NAME, &mut luid) != 0 {
+        let mut tp: TOKEN_PRIVILEGES = std::mem::zeroed();
+        tp.PrivilegeCount = 1;
+        tp.Privileges[0].Luid = luid;
+        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        AdjustTokenPrivileges(token, 0, &tp, 0, null_mut(), null_mut());
+    }
+    CloseHandle(token);
+}
+
+unsafe fn power_menu(hwnd: HWND) {
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+    for (id, label) in [
+        (1usize, "Lock"),
+        (2, "Sign out"),
+        (3, "Shut down"),
+        (4, "Restart"),
+    ] {
+        AppendMenuW(menu, MF_STRING, id, wide(label).as_ptr());
+    }
+    let mut pt: POINT = std::mem::zeroed();
+    GetCursorPos(&mut pt);
+    SetForegroundWindow(hwnd);
+    let cmd = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN,
+        pt.x,
+        pt.y,
+        0,
+        hwnd,
+        std::ptr::null(),
+    );
+    PostMessageW(hwnd, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+    if cmd == 0 {
+        return;
+    }
+    try_with_state(|st| hide(st));
+    match cmd as usize {
+        1 => {
+            let _ = LockWorkStation();
+        }
+        2 => {
+            enable_shutdown_privilege();
+            let _ = ExitWindowsEx(EWX_LOGOFF, shutdown_reason());
+        }
+        3 => {
+            enable_shutdown_privilege();
+            let _ = ExitWindowsEx(EWX_SHUTDOWN | EWX_FORCEIFHUNG, shutdown_reason());
+        }
+        4 => {
+            enable_shutdown_privilege();
+            let _ = ExitWindowsEx(EWX_REBOOT | EWX_FORCEIFHUNG, shutdown_reason());
+        }
+        _ => {}
+    }
+}
+
+unsafe fn draw_text_flags(
+    dc: HDC,
+    text: &str,
+    rect: &mut RECT,
+    font: HFONT,
+    color: u32,
+    flags: u32,
+) {
+    let buf = wide(text);
+    let old_font = SelectObject(dc, font as HGDIOBJ);
+    let old_color = SetTextColor(dc, color);
+    SetBkMode(dc, TRANSPARENT as i32);
+    DrawTextW(
+        dc,
+        buf.as_ptr(),
+        buf.len() as i32 - 1,
+        rect,
+        flags | DT_NOPREFIX,
+    );
+    SelectObject(dc, old_font);
+    SetTextColor(dc, old_color);
+}
+
+/// Split a label into at most two lines that fit the cell width.
+unsafe fn wrap_two_lines(dc: HDC, text: &str, font: HFONT, max_w: i32) -> (String, String) {
+    let old = SelectObject(dc, font as HGDIOBJ);
+    let width_of = |s: &str| -> i32 {
+        let w = wide(s);
+        let mut sz: SIZE = std::mem::zeroed();
+        GetTextExtentPoint32W(dc, w.as_ptr(), w.len() as i32 - 1, &mut sz);
+        sz.cx
+    };
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut line1 = String::new();
+    let mut line2 = String::new();
+    let mut i = 0usize;
+    while i < words.len() {
+        let cand = if line1.is_empty() {
+            words[i].to_string()
+        } else {
+            format!("{} {}", line1, words[i])
+        };
+        if width_of(&cand) <= max_w || line1.is_empty() {
+            line1 = cand;
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    while i < words.len() {
+        let cand = if line2.is_empty() {
+            words[i].to_string()
+        } else {
+            format!("{} {}", line2, words[i])
+        };
+        if width_of(&cand) <= max_w || line2.is_empty() {
+            line2 = cand;
+        } else {
+            line2.push(' ');
+            line2.push_str(words[i]);
+        }
+        i += 1;
+    }
+    SelectObject(dc, old);
+    if line1.is_empty() && !line2.is_empty() {
+        std::mem::swap(&mut line1, &mut line2);
+    }
+    (line1, line2)
+}
+
+unsafe fn draw_grid_label(
+    dc: HDC,
+    text: &str,
+    left: i32,
+    right: i32,
+    top: i32,
+    line_h: i32,
+    font: HFONT,
+) {
+    let max_w = (right - left).max(10);
+    let (line1, line2) = wrap_two_lines(dc, text, font, max_w);
+    let mut r1 = RECT {
+        left,
+        top,
+        right,
+        bottom: top + line_h,
+    };
+    draw_text_flags(
+        dc,
+        &line1,
+        &mut r1,
+        font,
+        COLOR_ITEM_TEXT,
+        DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS,
+    );
+    if !line2.is_empty() {
+        let mut r2 = RECT {
+            left,
+            top: top + line_h,
+            right,
+            bottom: top + line_h * 2,
+        };
+        draw_text_flags(
+            dc,
+            &line2,
+            &mut r2,
+            font,
+            COLOR_ITEM_TEXT,
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS,
+        );
+    }
+}
+
+unsafe fn fill_ellipse(dc: HDC, rect: &RECT, color: u32) {
+    let brush = CreateSolidBrush(color);
+    let old_b = SelectObject(dc, brush as HGDIOBJ);
+    let old_p = SelectObject(dc, GetStockObject(NULL_PEN) as HGDIOBJ);
+    Ellipse(dc, rect.left, rect.top, rect.right, rect.bottom);
+    SelectObject(dc, old_p);
+    SelectObject(dc, old_b);
+    DeleteObject(brush as HGDIOBJ);
+}
+
+unsafe fn make_font(pt: i32, dpi: i32, weight: i32, face: &str) -> HFONT {
+    let face_w = wide(face);
+    CreateFontW(
+        -(pt * dpi / 72),
+        0,
+        0,
+        0,
+        weight,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET as u32,
+        OUT_DEFAULT_PRECIS as u32,
+        CLIP_DEFAULT_PRECIS as u32,
+        ANTIALIASED_QUALITY as u32,
+        DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
+        face_w.as_ptr(),
+    )
+}
+
+pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
+    let mut ps: PAINTSTRUCT = std::mem::zeroed();
+    let hdc = BeginPaint(hwnd, &mut ps);
+    if hdc.is_null() {
+        return;
+    }
+    let mut client: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut client);
+    let width = client.right - client.left;
+    let height = client.bottom - client.top;
+    if width <= 0 || height <= 0 {
+        EndPaint(hwnd, &ps);
+        return;
+    }
+
+    let scale = scale_of(st);
+    let dpi = (96.0 * scale).round().max(48.0) as i32;
+    let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
+    let lay = compute_layout(width, height, scale);
+
+    let Some(mut canvas) = Canvas::new(width, height) else {
+        EndPaint(hwnd, &ps);
+        return;
+    };
+    let dc = canvas.dc;
+
+    let font_body = make_font(9, dpi, 400, "Segoe UI");
+    let font_med = make_font(10, dpi, 400, "Segoe UI");
+    let font_semi = make_font(10, dpi, 600, "Segoe UI Semibold");
+    let font_head = make_font(12, dpi, 600, "Segoe UI Semibold");
+
+    // Panel background.
+    let bg = CreateSolidBrush(COLOR_BG);
+    FillRect(dc, &client, bg);
+    DeleteObject(bg as HGDIOBJ);
+
+    // Search field.
+    fill_round_rect(dc, &lay.search, px(18), COLOR_FIELD);
+    let scx = lay.search.left + px(20);
+    let scy = (lay.search.top + lay.search.bottom) / 2;
+    glyphs::paint(&mut canvas, glyphs::MAGNIFY, scx, scy, px(16), rgb(210, 210, 210));
+    let text_left = lay.search.left + px(38);
+    let mut tr = RECT {
+        left: text_left,
+        top: lay.search.top,
+        right: lay.search.right - px(14),
+        bottom: lay.search.bottom,
+    };
+    if st.start.query.is_empty() {
+        draw_text_flags(
+            dc,
+            "Search for apps",
+            &mut tr,
+            font_med,
+            COLOR_DIM,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+        );
+    } else {
+        let query = st.start.query.clone();
+        draw_text_flags(
+            dc,
+            &query,
+            &mut tr,
+            font_med,
+            COLOR_TEXT,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+        );
+        let old_font = SelectObject(dc, font_med as HGDIOBJ);
+        let wq = wide(&query);
+        let mut sz: SIZE = std::mem::zeroed();
+        GetTextExtentPoint32W(dc, wq.as_ptr(), wq.len() as i32 - 1, &mut sz);
+        SelectObject(dc, old_font);
+        let caret_x = (text_left + sz.cx + px(1)).min(lay.search.right - px(12));
+        let caret_w = px(1).max(1);
+        let caret_brush = CreateSolidBrush(COLOR_TEXT);
+        let caret_rect = RECT {
+            left: caret_x,
+            top: lay.search.top + px(9),
+            right: caret_x + caret_w,
+            bottom: lay.search.bottom - px(9),
+        };
+        FillRect(dc, &caret_rect, caret_brush);
+        DeleteObject(caret_brush as HGDIOBJ);
+    }
+
+    // Heading and the grid/list switch.
+    let heading = if !st.start.query.is_empty() {
+        "Search results".to_string()
+    } else if st.start.all_apps {
+        "All apps".to_string()
+    } else {
+        "Pinned".to_string()
+    };
+    let mut hr = lay.heading;
+    draw_text_flags(
+        dc,
+        &heading,
+        &mut hr,
+        font_head,
+        COLOR_TEXT,
+        DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+    );
+    if st.start.query.is_empty() {
+        if st.start.hover == HOVER_ALL {
+            let r = RECT {
+                left: lay.all_btn.left + px(2),
+                top: lay.all_btn.top + px(3),
+                right: lay.all_btn.right - px(2),
+                bottom: lay.all_btn.bottom - px(3),
+            };
+            fill_round_rect(dc, &r, px(5), rgb(48, 48, 48));
+        }
+        let label = if st.start.all_apps {
+            "\u{2039}  Back"
+        } else {
+            "All apps  \u{203a}"
+        };
+        let mut br = RECT {
+            left: lay.all_btn.left,
+            top: lay.all_btn.top,
+            right: lay.all_btn.right - px(10),
+            bottom: lay.all_btn.bottom,
+        };
+        draw_text_flags(
+            dc,
+            label,
+            &mut br,
+            font_med,
+            rgb(235, 235, 235),
+            DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
+        );
+    }
+
+    // Content: grid of apps, alphabetical list, or search results.
+    let mode = view_mode(st);
+    let count = match_count(st);
+    let max_scroll = max_scroll(&lay, mode, count);
+    let scroll = st.start.scroll.clamp(0, max_scroll);
+    st.start.scroll = scroll;
+
+    if count == 0 {
+        let msg = if st.start.query.is_empty() {
+            "No apps found".to_string()
+        } else {
+            format!("No results for \"{}\"", st.start.query)
+        };
+        let mut r = lay.content;
+        draw_text_flags(
+            dc,
+            &msg,
+            &mut r,
+            font_med,
+            COLOR_DIM,
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS,
+        );
+    } else {
+        let saved = SaveDC(dc);
+        IntersectClipRect(
+            dc,
+            lay.content.left,
+            lay.content.top,
+            lay.content.right,
+            lay.content.bottom,
+        );
+        match mode {
+            ViewMode::Grid => {
+                let rows = (count as i32 + lay.grid_cols - 1) / lay.grid_cols;
+                for row in 0..rows {
+                    for col in 0..lay.grid_cols {
+                        let pos = (row * lay.grid_cols + col) as usize;
+                        if pos >= count {
+                            break;
+                        }
+                        let Some(app_idx) = match_at(st, pos) else {
+                            continue;
+                        };
+                        let left = lay.content.left + lay.pad + col * lay.cell_w + px(4);
+                        let right = left + lay.cell_w - px(8);
+                        let top = lay.content.top + lay.pad + row * lay.cell_h - scroll + px(4);
+                        let bottom = top + lay.cell_h - px(8);
+                        if bottom < lay.content.top || top > lay.content.bottom {
+                            continue;
+                        }
+                        if st.start.hover == pos as i32 {
+                            fill_round_rect(
+                                dc,
+                                &RECT { left, top, right, bottom },
+                                px(6),
+                                rgb(48, 48, 48),
+                            );
+                        }
+                        let icon_size = px(32);
+                        let icon_x = (left + right) / 2 - icon_size / 2;
+                        let icon_y = top + px(12);
+                        let (name, icon) = app_icon_for(st, app_idx);
+                        if let Some(icon) = icon {
+                            let pixels = icon.bitmap(icon_size);
+                            canvas.blend_icon(&pixels, icon_size, icon_x, icon_y);
+                        } else {
+                            glyphs::paint(
+                                &mut canvas,
+                                glyphs::PLACEHOLDER,
+                                icon_x + icon_size / 2,
+                                icon_y + icon_size / 2,
+                                icon_size - px(4),
+                                rgb(150, 150, 162),
+                            );
+                        }
+                        draw_grid_label(
+                            dc,
+                            &name,
+                            left + px(2),
+                            right - px(2),
+                            icon_y + icon_size + px(5),
+                            px(17),
+                            font_body,
+                        );
+                    }
+                }
+            }
+            ViewMode::List => {
+                let row_h = lay.row_h.max(1);
+                let first = ((scroll - lay.pad).max(0) / row_h) as usize;
+                let visible = ((lay.content.bottom - lay.content.top) / row_h) as usize + 2;
+                let last = (first + visible).min(count);
+                for pos in first..last {
+                    let Some(app_idx) = match_at(st, pos) else {
+                        continue;
+                    };
+                    let left = lay.content.left + lay.pad + px(4);
+                    let right = lay.content.right - lay.pad - px(4);
+                    let top = lay.content.top + lay.pad + pos as i32 * row_h - scroll + px(1);
+                    let bottom = top + row_h - px(2);
+                    if bottom < lay.content.top || top > lay.content.bottom {
+                        continue;
+                    }
+                    if st.start.hover == pos as i32 {
+                        fill_round_rect(
+                            dc,
+                            &RECT { left, top, right, bottom },
+                            px(5),
+                            rgb(48, 48, 48),
+                        );
+                    }
+                    let icon_size = px(24);
+                    let icon_x = left + px(10);
+                    let icon_y = (top + bottom) / 2 - icon_size / 2;
+                    let (name, icon) = app_icon_for(st, app_idx);
+                    if let Some(icon) = icon {
+                        let pixels = icon.bitmap(icon_size);
+                        canvas.blend_icon(&pixels, icon_size, icon_x, icon_y);
+                    } else {
+                        glyphs::paint(
+                            &mut canvas,
+                            glyphs::PLACEHOLDER,
+                            icon_x + icon_size / 2,
+                            icon_y + icon_size / 2,
+                            icon_size - px(4),
+                            rgb(150, 150, 162),
+                        );
+                    }
+                    let mut lr = RECT {
+                        left: icon_x + icon_size + px(12),
+                        top,
+                        right: right - px(10),
+                        bottom,
+                    };
+                    draw_text_flags(
+                        dc,
+                        &name,
+                        &mut lr,
+                        font_med,
+                        COLOR_ITEM_TEXT,
+                        DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+                    );
+                }
+            }
+        }
+        RestoreDC(dc, saved);
+    }
+
+    // Thin scrollbar on the right edge of the content when it overflows.
+    if max_scroll > 0 {
+        let track_left = lay.content.right - px(5);
+        let track_right = track_left + px(3);
+        let track_top = lay.content.top + px(2);
+        let track_bottom = lay.content.bottom - px(2);
+        let track_h = (track_bottom - track_top).max(1);
+        let view_h = (lay.content.bottom - lay.content.top).max(1);
+        let total_h = view_h + max_scroll;
+        let thumb_h = (((view_h as f64 / total_h as f64) * track_h as f64).round() as i32)
+            .max(px(24))
+            .min(track_h);
+        let travel = (track_h - thumb_h).max(1);
+        let thumb_top =
+            track_top + ((scroll as f64 / max_scroll as f64) * travel as f64).round() as i32;
+        fill_round_rect(
+            dc,
+            &RECT {
+                left: track_left,
+                top: thumb_top,
+                right: track_right,
+                bottom: thumb_top + thumb_h,
+            },
+            px(1),
+            mix(COLOR_BG, COLOR_TEXT, 0.35),
+        );
+    }
+
+    // Footer: user + power.
+    let fb = CreateSolidBrush(COLOR_FOOTER);
+    FillRect(dc, &lay.footer, fb);
+    DeleteObject(fb as HGDIOBJ);
+
+    fill_ellipse(dc, &lay.avatar, rgb(0, 120, 212));
+    let initial = st
+        .start
+        .user
+        .chars()
+        .next()
+        .and_then(|c| c.to_uppercase().next())
+        .unwrap_or('U')
+        .to_string();
+    let mut ar = lay.avatar;
+    draw_text_flags(
+        dc,
+        &initial,
+        &mut ar,
+        font_semi,
+        COLOR_TEXT,
+        DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+    );
+    let mut nr = lay.name_rect;
+    let user = st.start.user.clone();
+    draw_text_flags(
+        dc,
+        &user,
+        &mut nr,
+        font_med,
+        COLOR_TEXT,
+        DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+    );
+    if st.start.hover == HOVER_POWER {
+        let r = RECT {
+            left: lay.power.left + px(2),
+            top: lay.power.top + px(2),
+            right: lay.power.right - px(2),
+            bottom: lay.power.bottom - px(2),
+        };
+        fill_round_rect(dc, &r, px(5), mix(COLOR_FOOTER, COLOR_TEXT, 0.09));
+    }
+    glyphs::paint(
+        &mut canvas,
+        glyphs::POWER,
+        (lay.power.left + lay.power.right) / 2,
+        (lay.power.top + lay.power.bottom) / 2,
+        px(16),
+        COLOR_TEXT,
+    );
+
+    BitBlt(hdc, 0, 0, width, height, dc, 0, 0, SRCCOPY);
+    drop(canvas);
+
+    DeleteObject(font_body as HGDIOBJ);
+    DeleteObject(font_med as HGDIOBJ);
+    DeleteObject(font_semi as HGDIOBJ);
+    DeleteObject(font_head as HGDIOBJ);
+    EndPaint(hwnd, &ps);
+}

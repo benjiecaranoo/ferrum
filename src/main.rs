@@ -16,6 +16,7 @@ mod flyout;
 mod glyphs;
 mod icons;
 mod preview;
+mod start;
 mod state;
 mod util;
 
@@ -204,21 +205,23 @@ unsafe extern "system" fn controller_wnd_proc(
             match wparam {
                 TIMER_ANIMATE => {
                     let mut redraw = false;
-                    with_state(|st| {
+                    let ran = state::try_with_state(|st| {
                         st.tick += 1;
                         redraw = animate(st);
                         preview::tick(st);
                     });
-                    if redraw {
+                    if ran.is_some() && redraw {
                         render_bars();
                     }
                 }
                 TIMER_REFRESH => {
-                    with_state(|st| {
+                    let ran = state::try_with_state(|st| {
                         st.wifi = util::network_is_wifi();
                         st.refresh_tasks();
                     });
-                    render_bars();
+                    if ran.is_some() {
+                        render_bars();
+                    }
                 }
                 _ => {}
             }
@@ -360,9 +363,11 @@ fn main() {
 
         let preview_hwnd = preview::create(hinstance);
         let flyout_hwnd = flyout::create(hinstance);
+        let start_hwnd = start::create(hinstance);
         with_state(|st| {
             st.preview.hwnd = preview_hwnd;
             st.flyout.hwnd = flyout_hwnd;
+            st.start.hwnd = start_hwnd;
             st.wifi = util::network_is_wifi();
             st.refresh_tasks();
         });

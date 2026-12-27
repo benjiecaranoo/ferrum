@@ -10,7 +10,11 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use windows_sys::core::{BOOL, PCWSTR};
+use std::cell::Cell;
+use windows_sys::core::{BOOL, HRESULT, PCWSTR, GUID};
+use windows_sys::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::*;
@@ -63,6 +67,57 @@ impl AppIcon {
             return hit;
         }
         let icon = unsafe { load_exe(path) };
+        CACHE.with(|c| {
+            c.borrow_mut().insert(key, icon.clone());
+        });
+        icon
+    }
+
+    /// Icon of a shell item such as a Start Menu shortcut, asked from the
+    /// shell so .lnk and .url files resolve to their target's icon (cached).
+    pub fn for_shell_path(path: &str) -> Option<Rc<AppIcon>> {
+        if path.is_empty() {
+            return None;
+        }
+        let key = format!("shell:{}", path.to_lowercase());
+        if let Some(hit) = CACHE.with(|c| c.borrow().get(&key).cloned()) {
+            return hit;
+        }
+        let icon = unsafe {
+            // Resolve .lnk files to their target or custom icon so the icon is
+            // the app's own, without the shortcut-arrow overlay the shell adds
+            // to links.
+            let mut resolved = None;
+            if path.to_lowercase().ends_with(".lnk") {
+                if let Some(lnk) = resolve_lnk(path) {
+                    if !lnk.target.is_empty() {
+                        resolved = load_shell(&lnk.target);
+                    }
+                    if resolved.is_none() && !lnk.icon_path.is_empty() {
+                        let icon_path = expand_env(&lnk.icon_path);
+                        resolved = AppIcon::for_icon_resource(&icon_path, lnk.icon_index);
+                    }
+                }
+            }
+            resolved.or_else(|| load_shell(path))
+        };
+        CACHE.with(|c| {
+            c.borrow_mut().insert(key, icon.clone());
+        });
+        icon
+    }
+
+    /// Icon from a specific resource index inside a library or executable,
+    /// as referenced by a shortcut's icon location (cached).
+    pub fn for_icon_resource(path: &str, index: i32) -> Option<Rc<AppIcon>> {
+        if path.is_empty() {
+            return None;
+        }
+        let key = format!("res:{}#{}", path.to_lowercase(), index);
+        if let Some(hit) = CACHE.with(|c| c.borrow().get(&key).cloned()) {
+            return hit;
+        }
+        let icon = unsafe { extract_at(&wide(path), index, 48).map(Rc::new) };
         CACHE.with(|c| {
             c.borrow_mut().insert(key, icon.clone());
         });
@@ -125,6 +180,166 @@ unsafe fn load_exe(path: &str) -> Option<Rc<AppIcon>> {
         return out;
     }
     None
+}
+
+const CLSID_SHELL_LINK: GUID = GUID {
+    data1: 0x00021401,
+    data2: 0,
+    data3: 0,
+    data4: [0xC0, 0, 0, 0, 0, 0, 0, 0x46],
+};
+const IID_ISHELL_LINKW: GUID = GUID {
+    data1: 0x000214F9,
+    data2: 0,
+    data3: 0,
+    data4: [0xC0, 0, 0, 0, 0, 0, 0, 0x46],
+};
+const IID_IPERSIST_FILE: GUID = GUID {
+    data1: 0x0000010b,
+    data2: 0,
+    data3: 0,
+    data4: [0xC0, 0, 0, 0, 0, 0, 0, 0x46],
+};
+
+type QueryInterfaceFn =
+    unsafe extern "system" fn(*mut core::ffi::c_void, *const GUID, *mut *mut core::ffi::c_void) -> HRESULT;
+type ReleaseFn = unsafe extern "system" fn(*mut core::ffi::c_void) -> u32;
+type LoadFn = unsafe extern "system" fn(*mut core::ffi::c_void, *const u16, u32) -> HRESULT;
+type GetPathFn = unsafe extern "system" fn(
+    *mut core::ffi::c_void,
+    *mut u16,
+    i32,
+    *mut core::ffi::c_void,
+    u32,
+) -> HRESULT;
+type GetIconLocationFn =
+    unsafe extern "system" fn(*mut core::ffi::c_void, *mut u16, i32, *mut i32) -> HRESULT;
+
+struct LnkInfo {
+    target: String,
+    icon_path: String,
+    icon_index: i32,
+}
+
+/// Expand %VAR% references in a shell icon path.
+fn expand_env(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(a) = rest.find('%') {
+        out.push_str(&rest[..a]);
+        let after = &rest[a + 1..];
+        if let Some(b) = after.find('%') {
+            let name = &after[..b];
+            match std::env::var(name) {
+                Ok(v) if !v.is_empty() => out.push_str(&v),
+                _ => {
+                    out.push('%');
+                    out.push_str(name);
+                    out.push('%');
+                }
+            }
+            rest = &after[b + 1..];
+        } else {
+            out.push_str(after);
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+thread_local! {
+    static COM_READY: Cell<bool> = Cell::new(false);
+}
+
+unsafe fn vtable_entry<T: Copy>(obj: *mut core::ffi::c_void, index: usize) -> T {
+    let table = *(obj as *const *const *const core::ffi::c_void);
+    let slot = *table.add(index);
+    std::mem::transmute_copy::<*const core::ffi::c_void, T>(&slot)
+}
+
+/// Target path and icon location of a .lnk shortcut, read through the shell
+/// link COM object.
+unsafe fn resolve_lnk(path: &str) -> Option<LnkInfo> {
+    COM_READY.with(|ready| {
+        if !ready.get() {
+            ready.set(true);
+            let _ = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+        }
+    });
+    let mut link: *mut core::ffi::c_void = std::ptr::null_mut();
+    let hr = CoCreateInstance(
+        &CLSID_SHELL_LINK,
+        std::ptr::null_mut(),
+        CLSCTX_INPROC_SERVER,
+        &IID_ISHELL_LINKW,
+        &mut link,
+    );
+    if hr != 0 || link.is_null() {
+        return None;
+    }
+    let mut persist: *mut core::ffi::c_void = std::ptr::null_mut();
+    let query: QueryInterfaceFn = vtable_entry(link, 0);
+    let hr = query(link, &IID_IPERSIST_FILE, &mut persist);
+    if hr != 0 || persist.is_null() {
+        let release: ReleaseFn = vtable_entry(link, 2);
+        release(link);
+        return None;
+    }
+    let wpath = wide(path);
+    let load: LoadFn = vtable_entry(persist, 5);
+    let mut result = None;
+    if load(persist, wpath.as_ptr(), 0) == 0 {
+        let mut target = String::new();
+        let get_path: GetPathFn = vtable_entry(link, 3);
+        let mut buf = [0u16; 1024];
+        if get_path(link, buf.as_mut_ptr(), buf.len() as i32, std::ptr::null_mut(), 0) == 0 {
+            let len = buf.iter().position(|&c| c == 0).unwrap_or(0);
+            if len > 0 {
+                target = String::from_utf16_lossy(&buf[..len]);
+            }
+        }
+        let mut icon_path = String::new();
+        let mut icon_index = 0i32;
+        let get_icon: GetIconLocationFn = vtable_entry(link, 16);
+        let mut ibuf = [0u16; 1024];
+        if get_icon(link, ibuf.as_mut_ptr(), ibuf.len() as i32, &mut icon_index) == 0 {
+            let len = ibuf.iter().position(|&c| c == 0).unwrap_or(0);
+            if len > 0 {
+                icon_path = String::from_utf16_lossy(&ibuf[..len]);
+            }
+        }
+        if !target.is_empty() || !icon_path.is_empty() {
+            result = Some(LnkInfo {
+                target,
+                icon_path,
+                icon_index,
+            });
+        }
+    }
+    let release_p: ReleaseFn = vtable_entry(persist, 2);
+    release_p(persist);
+    let release_l: ReleaseFn = vtable_entry(link, 2);
+    release_l(link);
+    result
+}
+
+unsafe fn load_shell(path: &str) -> Option<Rc<AppIcon>> {
+    let wpath = wide(path);
+    let mut info: SHFILEINFOW = std::mem::zeroed();
+    let res = SHGetFileInfoW(
+        wpath.as_ptr(),
+        0,
+        &mut info,
+        std::mem::size_of::<SHFILEINFOW>() as u32,
+        SHGFI_ICON | SHGFI_LARGEICON,
+    );
+    if res == 0 || info.hIcon.is_null() {
+        return None;
+    }
+    let icon = decode_icon(info.hIcon).map(Rc::new);
+    DestroyIcon(info.hIcon);
+    icon
 }
 
 /// Largest icon edge (16/24/32/48/64/256 ...) in the executable's first

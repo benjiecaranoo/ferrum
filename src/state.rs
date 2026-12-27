@@ -111,12 +111,42 @@ pub struct Flyout {
     pub dnd: bool,
 }
 
+/// One shortcut discovered in the Start Menu Programs folders.
+pub struct StartApp {
+    pub name: String,
+    /// Lowercased name, used for sorting and search.
+    pub key: String,
+    pub path: String,
+    pub icon: Option<Rc<AppIcon>>,
+    pub icon_tried: bool,
+}
+
+/// State of the Start menu popup.
+pub struct StartMenu {
+    pub hwnd: HWND,
+    pub visible: bool,
+    pub bar: usize,
+    pub apps: Vec<StartApp>,
+    pub loaded: bool,
+    pub query: String,
+    /// True while the alphabetical list is shown instead of the grid.
+    pub all_apps: bool,
+    pub scroll: i32,
+    /// Hover target: >= 0 item slot in the current view, or a HOVER_* code.
+    pub hover: i32,
+    /// Tick count when the menu closed itself because focus moved away.
+    /// A Start click right after that must not immediately reopen it.
+    pub hidden_at: u64,
+    pub user: String,
+}
+
 pub struct AppState {
     pub bars: Vec<Bar>,
     pub tasks: Vec<Task>,
     pub pins: Vec<Pin>,
     pub preview: Preview,
     pub flyout: Flyout,
+    pub start: StartMenu,
     pub dir: PathBuf,
     pub tick: u64,
     /// True while an 802.11 adapter is up, so the tray shows the Wi-Fi glyph
@@ -145,6 +175,19 @@ thread_local! {
             month_offset: 0,
             dnd: false,
         },
+        start: StartMenu {
+            hwnd: std::ptr::null_mut(),
+            visible: false,
+            bar: 0,
+            apps: Vec::new(),
+            loaded: false,
+            query: String::new(),
+            all_apps: false,
+            scroll: 0,
+            hover: -1,
+            hidden_at: 0,
+            user: String::new(),
+        },
         dir: PathBuf::new(),
         tick: 0,
         wifi: false,
@@ -154,6 +197,16 @@ thread_local! {
 /// Run `f` with mutable access to the shared application state.
 pub fn with_state<R>(f: impl FnOnce(&mut AppState) -> R) -> R {
     STATE.with(|s| f(&mut s.borrow_mut()))
+}
+
+/// Like `with_state`, but returns `None` when the state is already borrowed.
+/// Window messages that Windows delivers synchronously while a handler is
+/// running (such as WM_ACTIVATE from ShowWindow) use this to avoid re-entry.
+pub fn try_with_state<R>(f: impl FnOnce(&mut AppState) -> R) -> Option<R> {
+    STATE.with(|s| match s.try_borrow_mut() {
+        Ok(mut guard) => Some(f(&mut guard)),
+        Err(_) => None,
+    })
 }
 
 impl AppState {

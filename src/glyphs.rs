@@ -27,6 +27,8 @@ pub const PLACEHOLDER: u8 = 9;
 pub const SEARCH_LENS: u8 = 10;
 pub const TASK_FRONT: u8 = 11;
 pub const ETHERNET: u8 = 12;
+pub const POWER: u8 = 13;
+pub const MAGNIFY: u8 = 14;
 
 const SUPERSAMPLE: i32 = 8;
 
@@ -92,6 +94,8 @@ unsafe fn rasterize(id: u8, size: i32, color: u32, opacity: u8) -> Vec<u8> {
         WIFI => draw_wifi(tmp.dc, white, c, c, big),
         ETHERNET => draw_ethernet(tmp.dc, white, c, c, big),
         VOLUME => draw_volume(tmp.dc, white, c, c, big),
+        POWER => draw_power(tmp.dc, white, c, c, big),
+        MAGNIFY => draw_magnify(tmp.dc, white, c, c, big),
         _ => draw_placeholder(tmp.dc, white, c, c, big),
     }
 
@@ -463,6 +467,63 @@ unsafe fn draw_volume(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
             fx(oy - dy),
         );
     }
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen as HGDIOBJ);
+}
+
+/// Power symbol: a ring open at the top with a vertical stroke through the
+/// gap, as on the Start menu's power button.
+unsafe fn draw_power(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
+    let f = s as f32;
+    let pw = ((f * 0.082).round() as i32).max(2);
+    let pen = CreatePen(PS_SOLID, pw, color);
+    let old_pen = SelectObject(hdc, pen as HGDIOBJ);
+    let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
+
+    let r = 0.34 * f;
+    let ox = r * 0.574;
+    let oy = r * 0.819;
+    // Start on the left lip of the gap and end on the right lip so the arc
+    // runs the long way around the bottom.
+    Arc(
+        hdc,
+        fx(cx as f32 - r),
+        fx(cy as f32 - r),
+        fx(cx as f32 + r),
+        fx(cy as f32 + r),
+        fx(cx as f32 - ox),
+        fx(cy as f32 - oy),
+        fx(cx as f32 + ox),
+        fx(cy as f32 - oy),
+    );
+
+    MoveToEx(hdc, cx, fx(cy as f32 - 0.50 * f), std::ptr::null_mut());
+    LineTo(hdc, cx, fx(cy as f32 - 0.02 * f));
+
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen as HGDIOBJ);
+}
+
+/// Thin magnifier for the Start menu search field.
+unsafe fn draw_magnify(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
+    let f = s as f32;
+    let pen = CreatePen(PS_SOLID, stroke(s), color);
+    let old_pen = SelectObject(hdc, pen as HGDIOBJ);
+    let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
+
+    let r = 0.29 * f;
+    let ox = cx as f32 - 0.06 * f;
+    let oy = cy as f32 - 0.06 * f;
+    Ellipse(hdc, fx(ox - r), fx(oy - r), fx(ox + r), fx(oy + r));
+
+    let k = 0.70710678f32;
+    let sx = ox + r * k;
+    let sy = oy + r * k;
+    MoveToEx(hdc, fx(sx), fx(sy), std::ptr::null_mut());
+    LineTo(hdc, fx(sx + 0.22 * f), fx(sy + 0.22 * f));
+
     SelectObject(hdc, old_brush);
     SelectObject(hdc, old_pen);
     DeleteObject(pen as HGDIOBJ);
