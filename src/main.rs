@@ -33,6 +33,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, InvalidateRect, ScreenToClient, MONITORINFO};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ,
+};
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -44,8 +48,92 @@ use state::{with_state, AppState, Bar, Hover};
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
-/// True when `--hide-shell` asked us to cover the real taskbar.
+/// True while our bar is replacing the real taskbar.
 static HIDE_SHELL: AtomicBool = AtomicBool::new(false);
+
+const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const RUN_NAME: &str = "winrust-taskbar";
+
+/// True while the Windows taskbar is hidden in favour of ours.
+pub(crate) fn shell_replaced() -> bool {
+    HIDE_SHELL.load(Ordering::Relaxed)
+}
+
+/// Switch between this bar as the main taskbar and the Windows default one.
+/// Replacing hides the shell taskbar (transparently, so its notification-area
+/// UI Automation tree survives); restoring makes it visible again.
+pub(crate) unsafe fn apply_replace(replace: bool) {
+    HIDE_SHELL.store(replace, Ordering::Relaxed);
+    if replace {
+        hide_shell_layered();
+    } else {
+        restore_shell();
+    }
+}
+
+/// True when the per-user Run key launches this bar at sign-in.
+pub(crate) fn autostart_enabled() -> bool {
+    unsafe {
+        let mut hkey = null_mut();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            wide(RUN_KEY).as_ptr(),
+            0,
+            KEY_QUERY_VALUE,
+            &mut hkey,
+        ) != 0
+        {
+            return false;
+        }
+        let name = wide(RUN_NAME);
+        let mut ty = 0u32;
+        let mut size = 0u32;
+        let res = RegQueryValueExW(
+            hkey,
+            name.as_ptr(),
+            std::ptr::null(),
+            &mut ty,
+            null_mut(),
+            &mut size,
+        );
+        RegCloseKey(hkey);
+        res == 0 && ty == REG_SZ && size > 2
+    }
+}
+
+/// Add or remove this executable from the per-user Run key.
+pub(crate) unsafe fn set_autostart(enable: bool) -> bool {
+    let mut hkey = null_mut();
+    if RegOpenKeyExW(
+        HKEY_CURRENT_USER,
+        wide(RUN_KEY).as_ptr(),
+        0,
+        KEY_SET_VALUE,
+        &mut hkey,
+    ) != 0
+    {
+        return false;
+    }
+    let name = wide(RUN_NAME);
+    let ok = if enable {
+        match std::env::current_exe() {
+            Ok(exe) => {
+                let cmd = format!("\"{}\"", exe.display());
+                let buf = wide(&cmd);
+                let bytes = (buf.len() * std::mem::size_of::<u16>()) as u32;
+                RegSetValueExW(hkey, name.as_ptr(), 0, REG_SZ, buf.as_ptr() as *const u8, bytes)
+                    == 0
+            }
+            Err(_) => false,
+        }
+    } else {
+        let res = RegDeleteValueW(hkey, name.as_ptr());
+        // Deleting a missing value is fine.
+        res == 0 || res == 2
+    };
+    RegCloseKey(hkey);
+    ok
+}
 
 /// Hide the real taskbar by making it fully transparent rather than
 /// `SW_HIDE`: a hidden `Shell_TrayWnd` unloads its XAML tray, which takes the
@@ -461,8 +549,6 @@ unsafe extern "system" fn controller_wnd_proc(
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let hide_shell = args.iter().any(|a| a == "--hide-shell");
 
     unsafe {
         // Per-monitor DPI awareness so every bar can scale itself.
@@ -636,10 +722,9 @@ fn main() {
         // shell's; Win+<key> shortcuts still reach the shell.
         winkey::install(controller);
 
-        if hide_shell {
-            HIDE_SHELL.store(true, Ordering::Relaxed);
-            hide_shell_layered();
-        }
+        // Every launch makes this bar the main taskbar; the bar's right-click
+        // menu can hand the desktop back to the Windows taskbar.
+        apply_replace(true);
 
         // Pick up the system palette and any icons the shell currently
         // promotes to its tray.

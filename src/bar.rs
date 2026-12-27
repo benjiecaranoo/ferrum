@@ -31,6 +31,8 @@ const SHOW_DESKTOP: i32 = 4;
 const HIDE_DELAY_MS: u64 = 350;
 const SLIDE_STEP: f32 = 0.25;
 const MENU_AUTOHIDE: u32 = 1;
+const MENU_REPLACE: u32 = 2;
+const MENU_STARTUP: u32 = 3;
 
 /// True while the bar's right-click menu is open, so auto-hide waits.
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
@@ -276,6 +278,25 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
     let label = wide("Auto-hide the taskbar");
     let flags = MF_STRING | if autohide { MF_CHECKED } else { 0 };
     AppendMenuW(menu, flags, MENU_AUTOHIDE as usize, label.as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+
+    let replace_label = wide("Replace Windows taskbar");
+    let replace_flags = MF_STRING
+        | if crate::shell_replaced() {
+            MF_CHECKED
+        } else {
+            0
+        };
+    AppendMenuW(menu, replace_flags, MENU_REPLACE as usize, replace_label.as_ptr());
+
+    let startup_label = wide("Start with Windows");
+    let startup_flags = MF_STRING
+        | if crate::autostart_enabled() {
+            MF_CHECKED
+        } else {
+            0
+        };
+    AppendMenuW(menu, startup_flags, MENU_STARTUP as usize, startup_label.as_ptr());
     let mut pt: POINT = std::mem::zeroed();
     GetCursorPos(&mut pt);
 
@@ -302,6 +323,23 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
                 b.hide_at = 0;
             }
         });
+        return true;
+    }
+    if cmd == MENU_REPLACE as i32 {
+        // Turning replacement off hands the desktop back to the Windows
+        // taskbar: drop auto-start, restore the shell bar and leave so the
+        // default taskbar is fully usable again.
+        if crate::shell_replaced() {
+            crate::set_autostart(false);
+            crate::apply_replace(false);
+            PostQuitMessage(0);
+            return true;
+        }
+        return false;
+    }
+    if cmd == MENU_STARTUP as i32 {
+        let enable = !crate::autostart_enabled();
+        crate::set_autostart(enable);
         return true;
     }
     false

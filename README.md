@@ -122,7 +122,7 @@ cargo run --release
 
 | Flag | Effect |
 | --- | --- |
-| `--hide-shell` | Also hides the built-in Windows taskbar, so this bar is the only one. It is made fully transparent rather than `SW_HIDE`d, which keeps its notification-area automation tree alive for the hidden-icons flyout. |
+| `--hide-shell` | Accepted for compatibility. Every launch now makes this bar the main taskbar by hiding the built-in Windows taskbar; it is made fully transparent rather than `SW_HIDE`d, which keeps its notification-area automation tree alive. Turn **Replace Windows taskbar** off in the bar's right-click menu (or exit the app) to restore the Windows taskbar. |
 
 ## Interaction
 
@@ -150,7 +150,7 @@ cargo run --release
 | Click a day or the Today button in the flyout | Select that date (jumping months for spill-over days), or return to today's month and date |
 | Click the chevron | Toggle the hidden-icons flyout of live tray icons; click an icon to invoke it |
 | Click an inline tray icon | Invoke the app's real tray icon (same as clicking it on the Windows tray) |
-| Right-click empty bar space | Toggle "Auto-hide the taskbar" (saved to `settings.txt`) |
+| Right-click empty bar space | Toggle "Auto-hide the taskbar" (saved to `settings.txt`), "Replace Windows taskbar" (off restores the Windows taskbar, removes auto-start and exits), or "Start with Windows" (run this bar at sign-in) |
 | Press the Windows key | Toggle this Start menu; Win+<key> shortcuts still go to Windows |
 | Click Show Desktop | Minimise everything |
 
