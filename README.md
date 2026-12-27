@@ -20,6 +20,11 @@ management.
 * **Frosted glass**: the bar really is translucent. It grabs the screen behind it,
   blurs it with a separable box blur and tints it, then pushes the result through
   `UpdateLayeredWindow` as a per-pixel canvas.
+* **Theme and accent aware**: follows the Windows light/dark mode and accent colour live,
+  with no restart. Switch themes or pick a new accent in Settings and the bar, Start menu,
+  Quick Settings, calendar, jump list, hidden-icons flyout and window previews repaint in
+  place. Turning on "Show accent color on Start and taskbar" tints the frosted bar and
+  panel surfaces with the accent, the way Windows 11 does.
 * **Apps are grouped**, exactly like Windows 11: several windows of the same program
   share one button, a badge shows the window count, and clicking cycles through them.
 * **Running indicators**: a wide accent pill under the focused app (whose button also
@@ -134,6 +139,7 @@ Both files live in `%APPDATA%\winrust-taskbar\`:
 | App grouping | `QueryFullProcessImageNameW` per window, grouped by executable path |
 | Icons | `LoadLibraryExW` + `RT_GROUP_ICON` to find the largest native size, `PrivateExtractIconsW` at that size, `GetIconInfo` + `GetDIBits` to premultiplied pixels, area-filtered resample, per-pixel blend (window icon fallback: `WM_GETICON` / `GetClassLongW`) |
 | Frosted glass | `BitBlt` + `CAPTUREBLT` of the screen behind the bar, box blurred, then `UpdateLayeredWindow` |
+| Theme and accent | Registry `HKCU\...\Themes\Personalize` (`SystemUsesLightTheme`, `ColorPrevalence`) and `HKCU\...\DWM\ColorizationColor` (fallback `AccentColor`), polled once a second; light, dark and accent-tinted palettes are derived in `theme.rs`, and open panels are invalidated when the theme changes |
 | Previews | `DwmRegisterThumbnail` + `DwmUpdateThumbnailProperties` |
 | Drawing | GDI into a 32-bit DIB section: `RoundRect`, `DrawTextW`, `Polygon`; glyphs are 8x supersampled, box-filtered, cached and blended per pixel; icons blend straight from decoded pixels |
 | Clock and calendar | `GetLocalTime` + a 1 s `WM_TIMER`, civil-date maths |
@@ -157,6 +163,7 @@ src/flyout.rs    calendar and quick-actions panel
 src/tray.rs      hidden-icons flyout and inline tray icons backed by the shell's live tray (UI Automation)
 src/winkey.rs    low-level keyboard hook that gives the Windows key to our Start menu
 src/util.rs      Win32 helpers: text, rounded rects, gradients, icons
+src/theme.rs     live light/dark and accent palette read from the registry
 scripts/         verification and setup helpers
 ```
 

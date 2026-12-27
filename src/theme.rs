@@ -1,0 +1,280 @@
+//! Live system theme: Windows light/dark mode (SystemUsesLightTheme), the
+//! accent colour (DWM ColorizationColor) and the "Show accent color on Start
+//! and taskbar" switch (ColorPrevalence). Read from the registry once a second
+//! so changes in Settings apply to the bar and every panel without a restart.
+
+use std::sync::{Mutex, OnceLock};
+
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY_CURRENT_USER, KEY_QUERY_VALUE, REG_DWORD,
+};
+
+use crate::util::{mix, rgb, wide};
+
+const PERSONALIZE: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+const DWM: &str = "Software\\Microsoft\\Windows\\DWM";
+
+/// Palette for the bar and all popups. Colours are 0x00BBGGRR (`rgb`).
+#[derive(Clone, Copy, PartialEq)]
+pub struct Theme {
+    pub light: bool,
+    pub accent: u32,
+    /// Accent shade used for the focused app's running pill.
+    pub accent_highlight: u32,
+    /// Text drawn on top of a filled accent surface.
+    pub accent_contrast: u32,
+    /// "Show accent color on Start and taskbar" is enabled.
+    pub accent_prevalence: bool,
+
+    // Taskbar.
+    pub bar_tint: (u8, u8, u8),
+    pub bar_alpha: f32,
+    pub bar_fallback: u32,
+    pub bar_tile: u32,
+    pub bar_hover: u32,
+    pub indicator_dim: u32,
+
+    // Text.
+    pub text: u32,
+    pub text_dim: u32,
+    pub text_secondary: u32,
+    pub text_item: u32,
+
+    // Panels: Start, Quick Settings, jump list, tray flyout, calendar flyout.
+    pub panel_bg: u32,
+    pub panel_hover: u32,
+    pub panel_item_hover: u32,
+    pub panel_field: u32,
+    pub panel_footer: u32,
+    pub panel_tile: u32,
+    pub panel_tile_disabled: u32,
+    pub flyout_top: u32,
+    pub flyout_bottom: u32,
+    pub flyout_tile: u32,
+    pub flyout_tile_active: u32,
+    pub divider: u32,
+    pub heading: u32,
+    pub today_bg: u32,
+    pub today_text: u32,
+
+    // Quick Settings sliders.
+    pub slider_pill: u32,
+    pub slider_track: u32,
+    pub slider_knob: u32,
+
+    // Hover preview chrome.
+    pub preview_bg: u32,
+    pub preview_header: u32,
+    pub preview_text: u32,
+    pub preview_icon: u32,
+}
+
+impl Theme {
+    fn build(light: bool, accent: u32, accent_prevalence: bool) -> Theme {
+        let accent_contrast = contrast_text(accent);
+        let (mut bar_tint, bar_alpha) = if light {
+            ((243u8, 243u8, 243u8), 0.90f32)
+        } else {
+            ((35u8, 34u8, 34u8), 0.92f32)
+        };
+        let mut panel_bg = if light { rgb(243, 243, 243) } else { rgb(32, 32, 32) };
+        if accent_prevalence {
+            // Windows tints the taskbar (and Start) with the accent colour
+            // when "Show accent color on Start and taskbar" is on.
+            let mixed = if light {
+                mix(accent, rgb(243, 243, 243), 0.58)
+            } else {
+                mix(accent, rgb(18, 18, 18), 0.72)
+            };
+            bar_tint = (
+                (mixed & 0xFF) as u8,
+                ((mixed >> 8) & 0xFF) as u8,
+                ((mixed >> 16) & 0xFF) as u8,
+            );
+            panel_bg = mix(panel_bg, accent, 0.10);
+        }
+        let bar_fallback = rgb(bar_tint.0, bar_tint.1, bar_tint.2);
+        let accent_highlight = if light {
+            accent
+        } else {
+            let (r, g, b) = (
+                (accent & 0xFF) as u8,
+                ((accent >> 8) & 0xFF) as u8,
+                ((accent >> 16) & 0xFF) as u8,
+            );
+            let h = highlight_from_accent(r, g, b);
+            rgb((h & 0xFF) as u8, ((h >> 8) & 0xFF) as u8, ((h >> 16) & 0xFF) as u8)
+        };
+        let flyout_top = if light { rgb(250, 250, 252) } else { rgb(30, 30, 36) };
+        let flyout_bottom = if light { rgb(240, 240, 244) } else { rgb(22, 22, 27) };
+        Theme {
+            light,
+            accent,
+            accent_highlight,
+            accent_contrast,
+            accent_prevalence,
+            bar_tint,
+            bar_alpha,
+            bar_fallback,
+            bar_tile: bar_fallback,
+            bar_hover: if light { rgb(0, 0, 0) } else { rgb(255, 255, 255) },
+            indicator_dim: if light { rgb(120, 120, 120) } else { rgb(156, 155, 156) },
+            text: if light { rgb(26, 26, 26) } else { rgb(255, 255, 255) },
+            text_dim: if light { rgb(96, 96, 96) } else { rgb(160, 160, 160) },
+            text_secondary: if light { rgb(60, 60, 60) } else { rgb(210, 210, 210) },
+            text_item: if light { rgb(26, 26, 26) } else { rgb(245, 245, 245) },
+            panel_bg,
+            panel_hover: if light { rgb(226, 226, 226) } else { rgb(54, 54, 54) },
+            panel_item_hover: if light { rgb(232, 232, 232) } else { rgb(48, 48, 48) },
+            panel_field: if light { rgb(255, 255, 255) } else { rgb(46, 46, 46) },
+            panel_footer: if light { rgb(232, 232, 232) } else { rgb(26, 26, 26) },
+            panel_tile: if light { rgb(251, 251, 251) } else { rgb(50, 50, 50) },
+            panel_tile_disabled: if light { rgb(235, 235, 235) } else { rgb(40, 40, 40) },
+            flyout_top,
+            flyout_bottom,
+            flyout_tile: if light { rgb(255, 255, 255) } else { rgb(38, 38, 46) },
+            flyout_tile_active: if light {
+                mix(accent, rgb(250, 250, 252), 0.62)
+            } else {
+                mix(accent, rgb(30, 30, 36), 0.52)
+            },
+            divider: if light { rgb(210, 210, 210) } else { rgb(64, 64, 64) },
+            heading: if light { rgb(96, 96, 96) } else { rgb(160, 160, 160) },
+            today_bg: accent,
+            today_text: accent_contrast,
+            slider_pill: if light { rgb(255, 255, 255) } else { rgb(44, 44, 44) },
+            slider_track: if light { rgb(200, 200, 200) } else { rgb(96, 96, 96) },
+            slider_knob: if light { accent } else { rgb(255, 255, 255) },
+            preview_bg: if light { rgb(249, 249, 249) } else { rgb(20, 20, 24) },
+            preview_header: if light { rgb(236, 236, 236) } else { rgb(32, 32, 38) },
+            preview_text: if light { rgb(26, 26, 26) } else { rgb(236, 236, 240) },
+            preview_icon: if light { rgb(96, 96, 96) } else { rgb(170, 170, 180) },
+        }
+    }
+}
+
+fn cell() -> &'static Mutex<Theme> {
+    static THEME: OnceLock<Mutex<Theme>> = OnceLock::new();
+    THEME.get_or_init(|| Mutex::new(Theme::build(false, rgb(0, 120, 212), false)))
+}
+
+/// The palette currently in effect.
+pub fn current() -> Theme {
+    *cell().lock().unwrap_or_else(|e| e.into_inner())
+}
+
+unsafe fn read_dword(subkey: &str, name: &str) -> Option<u32> {
+    let mut hkey: windows_sys::Win32::System::Registry::HKEY = std::ptr::null_mut();
+    if RegOpenKeyExW(HKEY_CURRENT_USER, wide(subkey).as_ptr(), 0, KEY_QUERY_VALUE, &mut hkey) != 0 {
+        return None;
+    }
+    let name_w = wide(name);
+    let mut ty = 0u32;
+    let mut val = 0u32;
+    let mut size = 4u32;
+    let res = RegQueryValueExW(
+        hkey,
+        name_w.as_ptr(),
+        std::ptr::null(),
+        &mut ty,
+        &mut val as *mut u32 as *mut u8,
+        &mut size,
+    );
+    RegCloseKey(hkey);
+    if res == 0 && ty == REG_DWORD && size == 4 {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+unsafe fn read_theme() -> Theme {
+    let light = read_dword(PERSONALIZE, "SystemUsesLightTheme").unwrap_or(0) != 0;
+    let prevalence = read_dword(PERSONALIZE, "ColorPrevalence").unwrap_or(0) != 0;
+    let accent = match read_dword(DWM, "ColorizationColor") {
+        Some(v) => rgb(((v >> 16) & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, (v & 0xFF) as u8),
+        None => match read_dword(DWM, "AccentColor") {
+            // AccentColor is stored as 0xAABBGGRR.
+            Some(v) => rgb((v & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, ((v >> 16) & 0xFF) as u8),
+            None => rgb(0, 120, 212),
+        },
+    };
+    Theme::build(light, accent, prevalence)
+}
+
+/// Re-read the system theme. Returns true when light/dark, the accent colour
+/// or the accent-on-taskbar switch changed, so open surfaces can repaint.
+pub fn refresh() -> bool {
+    let next = unsafe { read_theme() };
+    let mut guard = cell().lock().unwrap_or_else(|e| e.into_inner());
+    let changed = guard.light != next.light
+        || guard.accent != next.accent
+        || guard.accent_prevalence != next.accent_prevalence;
+    *guard = next;
+    changed
+}
+
+/// Black or white, whichever stays readable on top of `color`.
+fn contrast_text(color: u32) -> u32 {
+    let r = (color & 0xFF) as f32;
+    let g = ((color >> 8) & 0xFF) as f32;
+    let b = ((color >> 16) & 0xFF) as f32;
+    let lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
+    if lum > 0.62 {
+        rgb(20, 20, 20)
+    } else {
+        rgb(255, 255, 255)
+    }
+}
+
+fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    let h = if d == 0.0 {
+        0.0
+    } else if max == r {
+        60.0 * (((g - b) / d) % 6.0)
+    } else if max == g {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    let h = if h < 0.0 { h + 360.0 } else { h };
+    let s = if max == 0.0 { 0.0 } else { d / max };
+    (h, s, max)
+}
+
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
+    let c = v * s;
+    let hp = (h.rem_euclid(360.0)) / 60.0;
+    let x = c * (1.0 - ((hp % 2.0) - 1.0).abs());
+    let (r1, g1, b1) = match hp as i32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = v - c;
+    (r1 + m, g1 + m, b1 + m)
+}
+
+/// Light accent shade used for the focused taskbar indicator in dark mode.
+/// Windows derives its "accent light" palette from the DWM colourisation
+/// colour; warm hues are nudged toward the light highlight and desaturated.
+fn highlight_from_accent(r: u8, g: u8, b: u8) -> u32 {
+    let (h, s, v) = rgb_to_hsv(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+    let h2 = if h < 40.0 || h > 320.0 {
+        (h + 16.0) % 360.0
+    } else {
+        h
+    };
+    let (r2, g2, b2) = hsv_to_rgb(h2, s * 0.59, v.max(0.953));
+    rgb(
+        (r2 * 255.0).round().clamp(0.0, 255.0) as u8,
+        (g2 * 255.0).round().clamp(0.0, 255.0) as u8,
+        (b2 * 255.0).round().clamp(0.0, 255.0) as u8,
+    )
+}

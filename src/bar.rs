@@ -33,9 +33,6 @@ const MENU_AUTOHIDE: u32 = 1;
 /// True while the bar's right-click menu is open, so auto-hide waits.
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 
-pub const COLOR_TEXT: u32 = rgb(255, 255, 255);
-pub const COLOR_HOVER: u32 = rgb(255, 255, 255);
-
 /// Compute the geometry of one bar and cache the hit-test rectangles.
 /// `inline_n` is the number of promoted tray icons shown left of Quick Settings.
 pub fn layout(bar: &mut crate::state::Bar, width: i32, height: i32, inline_n: usize) {
@@ -308,6 +305,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         return;
     };
     let dc = canvas.dc;
+    let th = crate::theme::current();
 
     // Frosted glass: blur whatever is behind the bar and tint it. The capture
     // is cached, because grabbing the screen every frame is wasteful.
@@ -323,9 +321,9 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         st.bars[index].backdrop_age = 0;
     }
     if let Some(pixels) = st.bars[index].backdrop.clone() {
-        canvas.blit_tinted(&pixels, (35, 34, 34), 0.92);
+        canvas.blit_tinted(&pixels, th.bar_tint, th.bar_alpha);
     } else {
-        let brush = CreateSolidBrush(rgb(35, 34, 34));
+        let brush = CreateSolidBrush(th.bar_fallback);
         let old = SelectObject(dc, brush as HGDIOBJ);
         FillRect(dc, &RECT { left: 0, top: 0, right: width, bottom: height }, brush);
         SelectObject(dc, old);
@@ -385,7 +383,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             bottom: cy - box_h / 2 + box_h,
         }
     };
-    let tile_base = rgb(35, 34, 34);
+    let tile_base = th.bar_tile;
 
     // Start button: four-pane logo, 23 px at 100% DPI.
     {
@@ -395,7 +393,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 dc,
                 &tile(&bar.start_rect, box_h),
                 px(5),
-                mix(tile_base, COLOR_HOVER, alpha * 0.06),
+                mix(tile_base, th.bar_hover, alpha * 0.06),
             );
         }
         glyphs::paint(
@@ -404,7 +402,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             (bar.start_rect.left + bar.start_rect.right) / 2,
             height / 2,
             px(23),
-            rgb(255, 255, 255),
+            th.text,
         );
     }
 
@@ -420,7 +418,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         // Only the focused app carries a tile; hovering adds a lighter one.
         let lift = alpha * 0.06 + if entry.focused { 0.027 } else { 0.0 };
         if lift > 0.0 {
-            fill_round_rect(dc, &tile(&rect, box_h), px(5), mix(tile_base, COLOR_HOVER, lift));
+            fill_round_rect(dc, &tile(&rect, box_h), px(5), mix(tile_base, th.bar_hover, lift));
         }
 
         let s = px(24);
@@ -436,7 +434,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 ix + s / 2,
                 iy + s / 2,
                 s - px(2),
-                rgb(150, 150, 162),
+                th.text_dim,
             );
         }
 
@@ -445,11 +443,11 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         if !entry.tasks.is_empty() {
             let cx = (rect.left + rect.right) / 2;
             let (w, color) = if entry.focused {
-                (px(11), accent_highlight())
+                (px(11), th.accent_highlight)
             } else if entry.tasks.len() > 1 {
-                (px(15), rgb(156, 155, 156))
+                (px(15), th.indicator_dim)
             } else {
-                (px(6), rgb(155, 155, 156))
+                (px(6), th.indicator_dim)
             };
             let brush = CreateSolidBrush(color);
             let old = SelectObject(dc, brush as HGDIOBJ);
@@ -473,7 +471,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 dc,
                 &tile(&bar.search_rect, box_h),
                 px(5),
-                mix(tile_base, COLOR_HOVER, alpha * 0.06),
+                mix(tile_base, th.bar_hover, alpha * 0.06),
             );
         }
         let cx = (bar.search_rect.left + bar.search_rect.right) / 2;
@@ -483,7 +481,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             cx,
             height / 2,
             px(26),
-            rgb(255, 255, 255),
+            th.text,
             0.17,
         );
         glyphs::paint(
@@ -504,12 +502,12 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 dc,
                 &tile(&bar.taskview_rect, box_h),
                 px(5),
-                mix(tile_base, COLOR_HOVER, alpha * 0.06),
+                mix(tile_base, th.bar_hover, alpha * 0.06),
             );
         }
         let cx = (bar.taskview_rect.left + bar.taskview_rect.right) / 2;
-        glyphs::paint(&mut canvas, glyphs::TASK_BACK, cx, height / 2, px(24), rgb(255, 255, 255));
-        glyphs::paint(&mut canvas, glyphs::TASK_FRONT, cx, height / 2, px(24), rgb(255, 255, 255));
+        glyphs::paint(&mut canvas, glyphs::TASK_BACK, cx, height / 2, px(24), th.text);
+        glyphs::paint(&mut canvas, glyphs::TASK_FRONT, cx, height / 2, px(24), th.text);
     }
 
     // Promoted inline tray icons, between the chevron and Quick Settings.
@@ -523,7 +521,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 dc,
                 &tile(&rect, px(28)),
                 px(5),
-                mix(tile_base, COLOR_HOVER, alpha * 0.06),
+                mix(tile_base, th.bar_hover, alpha * 0.06),
             );
         }
         let Some(item) = st.inline_tray.get(i) else {
@@ -553,7 +551,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 .unwrap_or_else(|| "?".to_string());
             let buf = wide(&label);
             let old_font = SelectObject(dc, font as HGDIOBJ);
-            let old_color = SetTextColor(dc, COLOR_TEXT);
+            let old_color = SetTextColor(dc, th.text);
             SetBkMode(dc, TRANSPARENT as i32);
             DrawTextW(
                 dc,
@@ -575,7 +573,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 dc,
                 &tile(&bar.chevron_rect, px(30)),
                 px(5),
-                mix(tile_base, COLOR_HOVER, alpha * 0.06),
+                mix(tile_base, th.bar_hover, alpha * 0.06),
             );
         }
         glyphs::paint(
@@ -584,7 +582,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             (bar.chevron_rect.left + bar.chevron_rect.right) / 2,
             height / 2,
             px(16),
-            COLOR_TEXT,
+            th.text,
         );
     }
 
@@ -596,7 +594,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 dc,
                 &tile(&bar.quick_rect, px(56)),
                 px(5),
-                mix(tile_base, COLOR_HOVER, alpha * 0.06),
+                mix(tile_base, th.bar_hover, alpha * 0.06),
             );
         }
         let cx = (bar.quick_rect.left + bar.quick_rect.right) / 2;
@@ -608,7 +606,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 cx - gap,
                 height / 2,
                 px(17),
-                COLOR_TEXT,
+                th.text,
             );
         } else {
             glyphs::paint(
@@ -617,7 +615,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 cx - gap,
                 height / 2,
                 px(16),
-                COLOR_TEXT,
+                th.text,
             );
         }
         glyphs::paint(
@@ -626,7 +624,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             cx + gap,
             height / 2,
             px(16),
-            COLOR_TEXT,
+            th.text,
         );
     }
 
@@ -641,7 +639,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                     (bar.clock_rect.right - bar.clock_rect.left) - px(8),
                 ),
                 px(5),
-                mix(tile_base, COLOR_HOVER, alpha * 0.06),
+                mix(tile_base, th.bar_hover, alpha * 0.06),
             );
         }
         let mut now: SYSTEMTIME = std::mem::zeroed();
@@ -655,14 +653,14 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             right,
             bottom: px(25),
         };
-        draw_text(dc, &clock, &mut r1, font_bold, COLOR_TEXT, true);
+        draw_text(dc, &clock, &mut r1, font_bold, th.text, true);
         let mut r2 = RECT {
             left: bar.clock_rect.left,
             top: px(24),
             right,
             bottom: px(41),
         };
-        draw_text(dc, &date, &mut r2, font, COLOR_TEXT, true);
+        draw_text(dc, &date, &mut r2, font, th.text, true);
     }
 
     DeleteObject(font as HGDIOBJ);

@@ -186,18 +186,14 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
 
     let scale = scale_of(st);
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
+    let th = crate::theme::current();
 
     let mem_dc = CreateCompatibleDC(hdc);
     let bmp = CreateCompatibleBitmap(hdc, width, height);
     let old_bmp = SelectObject(mem_dc, bmp as HGDIOBJ);
 
     // Panel background.
-    fill_gradient(
-        mem_dc,
-        &client,
-        rgb(30, 30, 36),
-        rgb(22, 22, 27),
-    );
+    fill_gradient(mem_dc, &client, th.flyout_top, th.flyout_bottom);
 
     let font = CreateFontW(
         -(9 * 96 * scale as i32 / 72),
@@ -276,10 +272,10 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         right: width - px(42),
         bottom: px(42),
     };
-    draw_text(mem_dc, &heading, &mut hr, font_bold, rgb(240, 240, 245), true);
+    draw_text(mem_dc, &heading, &mut hr, font_bold, th.text, true);
 
     // Chevron arrows.
-    let pen = CreatePen(PS_SOLID, 1, rgb(170, 170, 182));
+    let pen = CreatePen(PS_SOLID, 1, th.text_dim);
     let old_pen = SelectObject(mem_dc, pen as HGDIOBJ);
     let cy = px(25);
     let a = px(6);
@@ -307,7 +303,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             right: grid_left + cell_w * (i as i32 + 1),
             bottom: px(74),
         };
-        draw_text(mem_dc, d, &mut wr, font_small, rgb(150, 150, 162), true);
+        draw_text(mem_dc, d, &mut wr, font_small, th.text_dim, true);
     }
 
     // Day grid.
@@ -331,7 +327,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         };
         let is_today = is_current_month && day == today;
         if is_today {
-            fill_round_rect(mem_dc, &rect, px(8), rgb(76, 194, 255));
+            fill_round_rect(mem_dc, &rect, px(8), th.today_bg);
         }
         let mut dr = rect;
         dr.left += px(6);
@@ -339,17 +335,17 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         dr.top += px(6);
         dr.bottom -= px(6);
         let color = if is_today {
-            rgb(20, 24, 30)
+            th.today_text
         } else if is_current_month {
-            rgb(225, 225, 232)
+            th.text
         } else {
-            rgb(120, 120, 132)
+            th.text_dim
         };
         draw_text(mem_dc, &format!("{}", day), &mut dr, font, color, true);
     }
 
     // Divider.
-    let div = CreateSolidBrush(rgb(58, 58, 68));
+    let div = CreateSolidBrush(th.divider);
     let mut line = RECT {
         left: px(12),
         top: px(308),
@@ -365,7 +361,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         right: width - px(14),
         bottom: px(332),
     };
-    draw_text(mem_dc, "Quick actions", &mut label, font_bold, rgb(225, 225, 232), false);
+    draw_text(mem_dc, "Quick actions", &mut label, font_bold, th.text, false);
 
     // Tiles.
     let tiles: [(&str, &str); 4] = [
@@ -384,7 +380,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             mem_dc,
             &rect,
             px(8),
-            if active { rgb(46, 92, 130) } else { rgb(38, 38, 46) },
+            if active { th.flyout_tile_active } else { th.flyout_tile },
         );
         let mut tr = RECT {
             left: rect.left + px(12),
@@ -392,14 +388,14 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             right: rect.right - px(8),
             bottom: rect.top + px(30),
         };
-        draw_text(mem_dc, tiles[index].0, &mut tr, font, rgb(235, 235, 240), false);
+        draw_text(mem_dc, tiles[index].0, &mut tr, font, th.text, false);
         let mut sr = RECT {
             left: rect.left + px(12),
             top: rect.top + px(28),
             right: rect.right - px(8),
             bottom: rect.bottom - px(6),
         };
-        draw_text(mem_dc, tiles[index].1, &mut sr, font_small, rgb(150, 150, 162), false);
+        draw_text(mem_dc, tiles[index].1, &mut sr, font_small, th.text_dim, false);
     }
 
     BitBlt(hdc, 0, 0, width, height, mem_dc, 0, 0, SRCCOPY);

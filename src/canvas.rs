@@ -59,23 +59,24 @@ impl Canvas {
         })
     }
 
-    /// Copy a BGRA buffer into the canvas with a colour tint, used to paint the
-    /// frosted-glass backdrop.
+    /// Copy a BGRA buffer into the canvas with an RGB colour tint, used to paint
+    /// the frosted-glass backdrop.
     pub unsafe fn blit_tinted(&mut self, src: &[u8], tint: (u8, u8, u8), strength: f32) {
         let pixels = (self.width * self.height) as usize;
         if src.len() < pixels * 4 {
             return;
         }
         let strength = strength.clamp(0.0, 1.0);
+        let (tr, tg, tb) = (tint.0 as f32, tint.1 as f32, tint.2 as f32);
         let dst = std::slice::from_raw_parts_mut(self.bits, pixels * 4);
         for p in 0..pixels {
             let i = p * 4;
             let b = src[i] as f32;
             let g = src[i + 1] as f32;
             let r = src[i + 2] as f32;
-            dst[i] = (b * (1.0 - strength) + tint.0 as f32 * strength) as u8;
-            dst[i + 1] = (g * (1.0 - strength) + tint.1 as f32 * strength) as u8;
-            dst[i + 2] = (r * (1.0 - strength) + tint.2 as f32 * strength) as u8;
+            dst[i] = (b * (1.0 - strength) + tb * strength) as u8;
+            dst[i + 1] = (g * (1.0 - strength) + tg * strength) as u8;
+            dst[i + 2] = (r * (1.0 - strength) + tr * strength) as u8;
         }
     }
 

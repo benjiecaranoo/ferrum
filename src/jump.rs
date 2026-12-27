@@ -38,12 +38,6 @@ const MAX_WINDOWS: usize = 5;
 
 const HOVER_NONE: i32 = -1;
 
-const COLOR_BG: u32 = rgb(32, 32, 32);
-const COLOR_HOVER: u32 = rgb(54, 54, 54);
-const COLOR_TEXT: u32 = rgb(255, 255, 255);
-const COLOR_HEADING: u32 = rgb(160, 160, 160);
-const COLOR_DIVIDER: u32 = rgb(64, 64, 64);
-
 const SECTION_RECENT: u8 = 0;
 const SECTION_WINDOWS: u8 = 1;
 const SECTION_TASKS: u8 = 2;
@@ -1051,11 +1045,12 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         return;
     };
     let dc = canvas.dc;
+    let th = crate::theme::current();
 
     let font = make_font(9, dpi, 400, "Segoe UI");
     let font_header = make_font(10, dpi, 600, "Segoe UI Semibold");
 
-    let bg = CreateSolidBrush(COLOR_BG);
+    let bg = CreateSolidBrush(th.panel_bg);
     FillRect(dc, &client, bg);
     DeleteObject(bg as HGDIOBJ);
 
@@ -1077,7 +1072,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         &st.jump.title,
         &mut tr,
         font_header,
-        COLOR_TEXT,
+        th.text,
         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
     );
 
@@ -1102,13 +1097,13 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             label,
             &mut hr,
             font,
-            COLOR_HEADING,
+            th.heading,
             DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
         );
     }
 
     for d in &lay.dividers {
-        let brush = CreateSolidBrush(COLOR_DIVIDER);
+        let brush = CreateSolidBrush(th.divider);
         FillRect(dc, d, brush);
         DeleteObject(brush as HGDIOBJ);
     }
@@ -1126,14 +1121,14 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 right: rr.right - px(8),
                 bottom: rr.bottom - px(2),
             };
-            fill_round_rect(dc, &inset, px(5), COLOR_HOVER);
+            fill_round_rect(dc, &inset, px(5), th.panel_hover);
         }
         if let Some(icon) = &row.icon {
             let size = px(16);
             let pixels = icon.bitmap(size);
             canvas.blend_icon(&pixels, size, px(16), cy - size / 2);
         } else if let Some(glyph) = glyph_for(&row.kind) {
-            glyphs::paint(&mut canvas, glyph, px(24), cy, px(16), rgb(228, 228, 228));
+            glyphs::paint(&mut canvas, glyph, px(24), cy, px(16), th.text);
         }
         let mut lr = RECT {
             left: px(42),
@@ -1146,7 +1141,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             &row.label,
             &mut lr,
             font,
-            COLOR_TEXT,
+            th.text,
             DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
         );
     }

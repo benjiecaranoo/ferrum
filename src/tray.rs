@@ -44,10 +44,6 @@ const MAX_ROWS: usize = 5;
 
 const HOVER_NONE: i32 = -1;
 
-const COLOR_BG: u32 = rgb(32, 32, 32);
-const COLOR_HOVER: u32 = rgb(54, 54, 54);
-const COLOR_TEXT: u32 = rgb(255, 255, 255);
-
 const OFFSCREEN: i32 = -4000;
 
 // Shell flyout geometry in physical pixels at 100% DPI: the panel has a
@@ -531,10 +527,11 @@ unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         return;
     };
     let dc = canvas.dc;
+    let th = crate::theme::current();
 
     let font = make_font(9, dpi, 400, "Segoe UI");
 
-    let bg = CreateSolidBrush(COLOR_BG);
+    let bg = CreateSolidBrush(th.panel_bg);
     FillRect(dc, &client, bg);
     DeleteObject(bg as HGDIOBJ);
 
@@ -551,7 +548,7 @@ unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 right: tile.right - px(2),
                 bottom: tile.bottom - px(2),
             };
-            fill_round_rect(dc, &inset, px(5), COLOR_HOVER);
+            fill_round_rect(dc, &inset, px(5), th.panel_hover);
         }
         let size = px(ICON_SIZE);
         if let Some(icon) = &item.icon {
@@ -575,7 +572,7 @@ unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 &label,
                 &mut tr,
                 font,
-                COLOR_TEXT,
+                th.text,
                 DT_SINGLELINE | DT_VCENTER | DT_CENTER,
             );
         }
@@ -601,7 +598,7 @@ unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             &label,
             &mut fr,
             font,
-            COLOR_TEXT,
+            th.text,
             DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS,
         );
     }

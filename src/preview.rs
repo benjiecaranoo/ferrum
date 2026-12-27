@@ -220,20 +220,21 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         .map(|b| b.scale)
         .unwrap_or(1.0);
     let header = (PREVIEW_HEADER as f64 * scale).round() as i32;
+    let th = crate::theme::current();
 
     let mem_dc = CreateCompatibleDC(hdc);
     let bmp = CreateCompatibleBitmap(hdc, width, height);
     let old_bmp = SelectObject(mem_dc, bmp as HGDIOBJ);
 
     // Body background (visible if the thumbnail cannot be created).
-    let bg = CreateSolidBrush(rgb(20, 20, 24));
+    let bg = CreateSolidBrush(th.preview_bg);
     let mut body = client;
     body.top = header;
     FillRect(mem_dc, &mut body, bg);
     DeleteObject(bg as HGDIOBJ);
 
     // Header.
-    let head = CreateSolidBrush(rgb(32, 32, 38));
+    let head = CreateSolidBrush(th.preview_header);
     let mut head_rect = client;
     head_rect.bottom = header;
     FillRect(mem_dc, &mut head_rect, head);
@@ -267,10 +268,10 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         right: width - 34,
         bottom: header,
     };
-    draw_text(mem_dc, &title, &mut tr, font, rgb(236, 236, 240), false);
+    draw_text(mem_dc, &title, &mut tr, font, th.preview_text, false);
 
     // Close button.
-    let pen = CreatePen(PS_SOLID, 1, rgb(170, 170, 180));
+    let pen = CreatePen(PS_SOLID, 1, th.preview_icon);
     let old_pen = SelectObject(mem_dc, pen as HGDIOBJ);
     let cx = width - 18;
     let cy = header / 2;

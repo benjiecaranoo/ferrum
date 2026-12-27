@@ -42,13 +42,6 @@ const HOVER_SEARCH: i32 = -2;
 const HOVER_ALL: i32 = -3;
 const HOVER_POWER: i32 = -4;
 
-const COLOR_BG: u32 = rgb(32, 32, 32);
-const COLOR_FOOTER: u32 = rgb(26, 26, 26);
-const COLOR_FIELD: u32 = rgb(46, 46, 46);
-const COLOR_TEXT: u32 = rgb(255, 255, 255);
-const COLOR_DIM: u32 = rgb(160, 160, 160);
-const COLOR_ITEM_TEXT: u32 = rgb(245, 245, 245);
-
 pub enum StartAction {
     None,
     Launch(String),
@@ -909,6 +902,7 @@ unsafe fn draw_grid_label(
     top: i32,
     line_h: i32,
     font: HFONT,
+    color: u32,
 ) {
     let max_w = (right - left).max(10);
     let (line1, line2) = wrap_two_lines(dc, text, font, max_w);
@@ -923,7 +917,7 @@ unsafe fn draw_grid_label(
         &line1,
         &mut r1,
         font,
-        COLOR_ITEM_TEXT,
+        color,
         DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS,
     );
     if !line2.is_empty() {
@@ -938,7 +932,7 @@ unsafe fn draw_grid_label(
             &line2,
             &mut r2,
             font,
-            COLOR_ITEM_TEXT,
+            color,
             DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS,
         );
     }
@@ -999,6 +993,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         return;
     };
     let dc = canvas.dc;
+    let th = crate::theme::current();
 
     let font_body = make_font(9, dpi, 400, "Segoe UI");
     let font_med = make_font(10, dpi, 400, "Segoe UI");
@@ -1006,15 +1001,15 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let font_head = make_font(12, dpi, 600, "Segoe UI Semibold");
 
     // Panel background.
-    let bg = CreateSolidBrush(COLOR_BG);
+    let bg = CreateSolidBrush(th.panel_bg);
     FillRect(dc, &client, bg);
     DeleteObject(bg as HGDIOBJ);
 
     // Search field.
-    fill_round_rect(dc, &lay.search, px(18), COLOR_FIELD);
+    fill_round_rect(dc, &lay.search, px(18), th.panel_field);
     let scx = lay.search.left + px(20);
     let scy = (lay.search.top + lay.search.bottom) / 2;
-    glyphs::paint(&mut canvas, glyphs::MAGNIFY, scx, scy, px(16), rgb(210, 210, 210));
+    glyphs::paint(&mut canvas, glyphs::MAGNIFY, scx, scy, px(16), th.text_dim);
     let text_left = lay.search.left + px(38);
     let mut tr = RECT {
         left: text_left,
@@ -1028,7 +1023,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             "Search for apps",
             &mut tr,
             font_med,
-            COLOR_DIM,
+            th.text_dim,
             DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
         );
     } else {
@@ -1038,7 +1033,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             &query,
             &mut tr,
             font_med,
-            COLOR_TEXT,
+            th.text,
             DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
         );
         let old_font = SelectObject(dc, font_med as HGDIOBJ);
@@ -1048,7 +1043,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         SelectObject(dc, old_font);
         let caret_x = (text_left + sz.cx + px(1)).min(lay.search.right - px(12));
         let caret_w = px(1).max(1);
-        let caret_brush = CreateSolidBrush(COLOR_TEXT);
+        let caret_brush = CreateSolidBrush(th.text);
         let caret_rect = RECT {
             left: caret_x,
             top: lay.search.top + px(9),
@@ -1073,7 +1068,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         &heading,
         &mut hr,
         font_head,
-        COLOR_TEXT,
+        th.text,
         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
     );
     if st.start.query.is_empty() {
@@ -1084,7 +1079,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 right: lay.all_btn.right - px(2),
                 bottom: lay.all_btn.bottom - px(3),
             };
-            fill_round_rect(dc, &r, px(5), rgb(48, 48, 48));
+            fill_round_rect(dc, &r, px(5), th.panel_item_hover);
         }
         let label = if st.start.all_apps {
             "\u{2039}  Back"
@@ -1102,7 +1097,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             label,
             &mut br,
             font_med,
-            rgb(235, 235, 235),
+            th.text,
             DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
         );
     }
@@ -1126,7 +1121,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             &msg,
             &mut r,
             font_med,
-            COLOR_DIM,
+            th.text_dim,
             DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS,
         );
     } else {
@@ -1162,7 +1157,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                                 dc,
                                 &RECT { left, top, right, bottom },
                                 px(6),
-                                rgb(48, 48, 48),
+                                th.panel_item_hover,
                             );
                         }
                         let icon_size = px(32);
@@ -1179,7 +1174,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                                 icon_x + icon_size / 2,
                                 icon_y + icon_size / 2,
                                 icon_size - px(4),
-                                rgb(150, 150, 162),
+                                th.text_dim,
                             );
                         }
                         draw_grid_label(
@@ -1190,6 +1185,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                             icon_y + icon_size + px(5),
                             px(17),
                             font_body,
+                            th.text_item,
                         );
                     }
                 }
@@ -1215,7 +1211,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                             dc,
                             &RECT { left, top, right, bottom },
                             px(5),
-                            rgb(48, 48, 48),
+                            th.panel_item_hover,
                         );
                     }
                     let icon_size = px(24);
@@ -1232,7 +1228,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                             icon_x + icon_size / 2,
                             icon_y + icon_size / 2,
                             icon_size - px(4),
-                            rgb(150, 150, 162),
+                            th.text_dim,
                         );
                     }
                     let mut lr = RECT {
@@ -1246,7 +1242,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                         &name,
                         &mut lr,
                         font_med,
-                        COLOR_ITEM_TEXT,
+                        th.text_item,
                         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
                     );
                 }
@@ -1279,16 +1275,16 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 bottom: thumb_top + thumb_h,
             },
             px(1),
-            mix(COLOR_BG, COLOR_TEXT, 0.35),
+            mix(th.panel_bg, th.text, 0.35),
         );
     }
 
     // Footer: user + power.
-    let fb = CreateSolidBrush(COLOR_FOOTER);
+    let fb = CreateSolidBrush(th.panel_footer);
     FillRect(dc, &lay.footer, fb);
     DeleteObject(fb as HGDIOBJ);
 
-    fill_ellipse(dc, &lay.avatar, rgb(0, 120, 212));
+    fill_ellipse(dc, &lay.avatar, th.accent);
     let initial = st
         .start
         .user
@@ -1303,7 +1299,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         &initial,
         &mut ar,
         font_semi,
-        COLOR_TEXT,
+        th.accent_contrast,
         DT_SINGLELINE | DT_VCENTER | DT_CENTER,
     );
     let mut nr = lay.name_rect;
@@ -1313,7 +1309,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         &user,
         &mut nr,
         font_med,
-        COLOR_TEXT,
+        th.text,
         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
     );
     if st.start.hover == HOVER_POWER {
@@ -1323,7 +1319,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             right: lay.power.right - px(2),
             bottom: lay.power.bottom - px(2),
         };
-        fill_round_rect(dc, &r, px(5), mix(COLOR_FOOTER, COLOR_TEXT, 0.09));
+        fill_round_rect(dc, &r, px(5), mix(th.panel_footer, th.text, 0.09));
     }
     glyphs::paint(
         &mut canvas,
@@ -1331,7 +1327,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         (lay.power.left + lay.power.right) / 2,
         (lay.power.top + lay.power.bottom) / 2,
         px(16),
-        COLOR_TEXT,
+        th.text,
     );
 
     BitBlt(hdc, 0, 0, width, height, dc, 0, 0, SRCCOPY);

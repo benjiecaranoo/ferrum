@@ -43,12 +43,6 @@ const DRAG_NONE: i32 = 0;
 const DRAG_BRIGHT: i32 = 1;
 const DRAG_VOLUME: i32 = 2;
 
-const COLOR_BG: u32 = rgb(32, 32, 32);
-const COLOR_TILE: u32 = rgb(50, 50, 50);
-const COLOR_TEXT: u32 = rgb(255, 255, 255);
-const COLOR_DIM: u32 = rgb(130, 130, 130);
-const COLOR_FOOTER_TEXT: u32 = rgb(210, 210, 210);
-
 pub enum QuickAction {
     None,
     Settings,
@@ -944,15 +938,16 @@ unsafe fn draw_slider(
     scale: f64,
 ) {
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
+    let th = crate::theme::current();
     let base = if hot {
-        mix(rgb(44, 44, 44), COLOR_TEXT, 0.06)
+        mix(th.slider_pill, th.text, 0.06)
     } else {
-        rgb(44, 44, 44)
+        th.slider_pill
     };
     fill_round_rect(dc, pill, px(18), base);
     let cy = (pill.top + pill.bottom) / 2;
-    glyphs::paint(canvas, glyph_id, pill.left + px(20), cy, px(16), COLOR_TEXT);
-    fill_round_rect(dc, track, px(2), rgb(96, 96, 96));
+    glyphs::paint(canvas, glyph_id, pill.left + px(20), cy, px(16), th.text);
+    fill_round_rect(dc, track, px(2), th.slider_track);
     let knob_x = track.left as f32 + value.clamp(0.0, 1.0) * (track.right - track.left) as f32;
     let fill_rect = RECT {
         left: track.left,
@@ -968,7 +963,7 @@ unsafe fn draw_slider(
         right: knob_x.round() as i32 + r,
         bottom: cy + r,
     };
-    fill_ellipse(dc, &knob, COLOR_TEXT);
+    fill_ellipse(dc, &knob, th.slider_knob);
 }
 
 pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
@@ -996,11 +991,12 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         return;
     };
     let dc = canvas.dc;
-    let accent = accent_color();
+    let th = crate::theme::current();
+    let accent = th.accent;
 
     let font = make_font(9, dpi, 400, "Segoe UI");
 
-    let bg = CreateSolidBrush(COLOR_BG);
+    let bg = CreateSolidBrush(th.panel_bg);
     FillRect(dc, &client, bg);
     DeleteObject(bg as HGDIOBJ);
 
@@ -1029,19 +1025,25 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         };
         let hovered = st.quick.hover == i as i32 && enabled;
         let base = if !enabled {
-            rgb(40, 40, 40)
+            th.panel_tile_disabled
         } else if active {
             accent
         } else {
-            COLOR_TILE
+            th.panel_tile
         };
         let fill = if hovered {
-            mix(base, COLOR_TEXT, 0.10)
+            mix(base, th.text, 0.10)
         } else {
             base
         };
         fill_round_rect(dc, &rect, px(6), fill);
-        let fg = if enabled { COLOR_TEXT } else { COLOR_DIM };
+        let fg = if !enabled {
+            th.text_dim
+        } else if active {
+            th.accent_contrast
+        } else {
+            th.text
+        };
         let cy = (rect.top + rect.bottom) / 2;
         let gx = rect.left + px(19);
         glyphs::paint(&mut canvas, glyph_id, gx, cy, px(18), fg);
@@ -1107,7 +1109,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         &battery,
         &mut tr,
         font,
-        COLOR_FOOTER_TEXT,
+        th.text_secondary,
         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
     );
     if st.quick.hover == HOVER_SETTINGS {
@@ -1117,7 +1119,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             right: lay.settings.right - px(2),
             bottom: lay.settings.bottom - px(2),
         };
-        fill_round_rect(dc, &r, px(5), rgb(50, 50, 50));
+        fill_round_rect(dc, &r, px(5), th.panel_item_hover);
     }
     glyphs::paint(
         &mut canvas,
@@ -1125,7 +1127,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         (lay.settings.left + lay.settings.right) / 2,
         (lay.settings.top + lay.settings.bottom) / 2,
         px(16),
-        rgb(230, 230, 230),
+        th.text_secondary,
     );
 
     BitBlt(hdc, 0, 0, width, height, dc, 0, 0, SRCCOPY);

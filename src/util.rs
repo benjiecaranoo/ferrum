@@ -5,9 +5,6 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
     IP_ADAPTER_ADDRESSES_LH,
 };
-use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY_CURRENT_USER, KEY_QUERY_VALUE, REG_DWORD,
-};
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -295,128 +292,6 @@ pub unsafe fn format_local_date(now: &SYSTEMTIME) -> String {
     } else {
         format!("{:02}/{:02}/{:04}", now.wMonth, now.wDay, now.wYear)
     }
-}
-
-fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
-    let max = r.max(g).max(b);
-    let min = r.min(g).min(b);
-    let d = max - min;
-    let h = if d == 0.0 {
-        0.0
-    } else if max == r {
-        60.0 * (((g - b) / d) % 6.0)
-    } else if max == g {
-        60.0 * ((b - r) / d + 2.0)
-    } else {
-        60.0 * ((r - g) / d + 4.0)
-    };
-    let h = if h < 0.0 { h + 360.0 } else { h };
-    let s = if max == 0.0 { 0.0 } else { d / max };
-    (h, s, max)
-}
-
-fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
-    let c = v * s;
-    let hp = (h.rem_euclid(360.0)) / 60.0;
-    let x = c * (1.0 - ((hp % 2.0) - 1.0).abs());
-    let (r1, g1, b1) = match hp as i32 {
-        0 => (c, x, 0.0),
-        1 => (x, c, 0.0),
-        2 => (0.0, c, x),
-        3 => (0.0, x, c),
-        4 => (x, 0.0, c),
-        _ => (c, 0.0, x),
-    };
-    let m = v - c;
-    (r1 + m, g1 + m, b1 + m)
-}
-
-/// Light accent shade used for the focused taskbar indicator in dark mode.
-/// Windows derives its "accent light" palette from the DWM colourisation
-/// colour; warm hues are nudged toward the light highlight and desaturated.
-fn highlight_from_accent(r: u8, g: u8, b: u8) -> u32 {
-    let (h, s, v) = rgb_to_hsv(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
-    let h2 = if h < 40.0 || h > 320.0 {
-        (h + 16.0) % 360.0
-    } else {
-        h
-    };
-    let (r2, g2, b2) = hsv_to_rgb(h2, s * 0.59, v.max(0.953));
-    rgb(
-        (r2 * 255.0).round().clamp(0.0, 255.0) as u8,
-        (g2 * 255.0).round().clamp(0.0, 255.0) as u8,
-        (b2 * 255.0).round().clamp(0.0, 255.0) as u8,
-    )
-}
-
-unsafe fn read_accent_highlight() -> Option<u32> {
-    let mut hkey: windows_sys::Win32::System::Registry::HKEY = std::ptr::null_mut();
-    let sub = wide("Software\\Microsoft\\Windows\\DWM");
-    if RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_QUERY_VALUE, &mut hkey) != 0 {
-        return None;
-    }
-    let name = wide("ColorizationColor");
-    let mut ty = 0u32;
-    let mut val = 0u32;
-    let mut size = 4u32;
-    let res = RegQueryValueExW(
-        hkey,
-        name.as_ptr(),
-        std::ptr::null(),
-        &mut ty,
-        &mut val as *mut u32 as *mut u8,
-        &mut size,
-    );
-    RegCloseKey(hkey);
-    if res != 0 || ty != REG_DWORD {
-        return None;
-    }
-    let r = ((val >> 16) & 0xFF) as u8;
-    let g = ((val >> 8) & 0xFF) as u8;
-    let b = (val & 0xFF) as u8;
-    Some(highlight_from_accent(r, g, b))
-}
-
-/// Accent highlight colour for the focused app pill, cached for the process.
-pub fn accent_highlight() -> u32 {
-    use std::sync::OnceLock;
-    static CACHE: OnceLock<u32> = OnceLock::new();
-    *CACHE.get_or_init(|| unsafe { read_accent_highlight().unwrap_or(rgb(243, 128, 100)) })
-}
-
-unsafe fn read_accent_color() -> Option<u32> {
-    let mut hkey: windows_sys::Win32::System::Registry::HKEY = std::ptr::null_mut();
-    let sub = wide("Software\\Microsoft\\Windows\\DWM");
-    if RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_QUERY_VALUE, &mut hkey) != 0 {
-        return None;
-    }
-    let name = wide("ColorizationColor");
-    let mut ty = 0u32;
-    let mut val = 0u32;
-    let mut size = 4u32;
-    let res = RegQueryValueExW(
-        hkey,
-        name.as_ptr(),
-        std::ptr::null(),
-        &mut ty,
-        &mut val as *mut u32 as *mut u8,
-        &mut size,
-    );
-    RegCloseKey(hkey);
-    if res != 0 || ty != REG_DWORD {
-        return None;
-    }
-    let r = ((val >> 16) & 0xFF) as u8;
-    let g = ((val >> 8) & 0xFF) as u8;
-    let b = (val & 0xFF) as u8;
-    Some(rgb(r, g, b))
-}
-
-/// System accent colour used for active Quick Settings tiles and sliders.
-pub fn accent_color() -> u32 {
-    use std::sync::OnceLock;
-    static CACHE: OnceLock<u32> = OnceLock::new();
-    *CACHE.get_or_init(|| unsafe { read_accent_color().unwrap_or(rgb(0, 120, 212)) })
 }
 
 /// True when an 802.11 adapter is connected, so the tray should show Wi-Fi

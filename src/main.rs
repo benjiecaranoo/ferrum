@@ -20,6 +20,7 @@ mod preview;
 mod quick;
 mod start;
 mod state;
+mod theme;
 mod tray;
 mod util;
 mod winkey;
@@ -27,7 +28,7 @@ mod winkey;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, ScreenToClient, MONITORINFO};
+use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, InvalidateRect, ScreenToClient, MONITORINFO};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
@@ -307,11 +308,26 @@ unsafe extern "system" fn controller_wnd_proc(
                     if HIDE_SHELL.load(Ordering::Relaxed) {
                         hide_shell_layered();
                     }
+                    let theme_changed = theme::refresh();
                     let ran = state::try_with_state(|st| {
                         st.wifi = util::network_is_wifi();
                         st.refresh_tasks();
                         if st.quick.visible {
                             quick::refresh_battery(st);
+                        }
+                        if theme_changed {
+                            // Open panels were painted with the old palette.
+                            for hwnd in [
+                                st.flyout.hwnd,
+                                st.start.hwnd,
+                                st.quick.hwnd,
+                                st.jump.hwnd,
+                                st.tray.hwnd,
+                            ] {
+                                if !hwnd.is_null() {
+                                    InvalidateRect(hwnd, std::ptr::null_mut(), FALSE);
+                                }
+                            }
                         }
                     });
                     let inline_due = INLINE_TICK.fetch_add(1, Ordering::Relaxed) % 2 == 0;
@@ -519,7 +535,9 @@ fn main() {
             hide_shell_layered();
         }
 
-        // Pick up any icons the shell currently promotes to its tray.
+        // Pick up the system palette and any icons the shell currently
+        // promotes to its tray.
+        theme::refresh();
         let _ = tray::refresh_inline();
         render_bars();
 
