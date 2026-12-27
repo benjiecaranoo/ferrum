@@ -6,7 +6,9 @@
 //! offscreen before it can be seen, its XAML tree is read, and it is closed
 //! again with Esc before the panel repaints. Clear all, per-app clear and the
 //! Do not disturb toggle are forwarded to the same shell tree. The bottom
-//! section is the month calendar with prev/next navigation.
+//! section is a calendar card with month navigation, a "Today" shortcut,
+//! today/hover/selection highlights, dimmed adjacent-month days and a
+//! selected-date footer.
 
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,7 +29,7 @@ pub const FLYOUT_WIDTH: i32 = 400;
 const FLYOUT_MAX_HEIGHT: i32 = 760;
 const HEADER_H: i32 = 44;
 const SUB_H: i32 = 28;
-const CAL_H: i32 = 292;
+const CAL_H: i32 = 336;
 const GROUP_H: i32 = 26;
 const CARD_H: i32 = 66;
 const OFFSCREEN: i32 = -4000;
@@ -37,7 +39,9 @@ const HOVER_DND: i32 = -2;
 const HOVER_CLEAR: i32 = -3;
 const HOVER_PREV: i32 = -4;
 const HOVER_NEXT: i32 = -5;
+const HOVER_TODAY: i32 = -6;
 const HOVER_DISMISS_BASE: i32 = 1000;
+const HOVER_DAY_BASE: i32 = 2000;
 
 const UIA_TOGGLE_PATTERN: i32 = 10015;
 const IID_UIA_TOGGLE: GUID = GUID {
@@ -151,6 +155,10 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
 
     st.flyout.bar = bar_index;
     st.flyout.month_offset = 0;
+    let today = now_date();
+    st.flyout.selected_year = today.year;
+    st.flyout.selected_month = today.month;
+    st.flyout.selected_day = today.day;
     st.flyout.scroll = 0;
     st.flyout.hover = HOVER_NONE;
     st.flyout.visible = true;
@@ -220,6 +228,72 @@ fn point_in(rect: &RECT, x: i32, y: i32) -> bool {
     x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
 }
 
+/// A civil date used by the calendar selection and footer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CalDate {
+    year: i32,
+    month: u32,
+    day: u32,
+}
+
+const WEEKDAYS: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+
+fn now_date() -> CalDate {
+    let mut now: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe {
+        GetLocalTime(&mut now);
+    }
+    CalDate {
+        year: now.wYear as i32,
+        month: now.wMonth as u32,
+        day: now.wDay as u32,
+    }
+}
+
+/// Step a year/month pair by a number of months, in either direction.
+fn shift_month(year: i32, month: u32, delta: i32) -> (i32, u32) {
+    let total = year * 12 + (month as i32 - 1) + delta;
+    let y = total.div_euclid(12);
+    let m = total.rem_euclid(12) as u32 + 1;
+    (y, m)
+}
+
+/// The date shown in one of the 42 calendar cells for the viewed month.
+/// The bool is true when the cell belongs to the viewed month.
+fn cell_date(offset: i32, cell: usize) -> (i32, u32, u32, bool) {
+    let today = now_date();
+    let (vy, vm) = shift_month(today.year, today.month, offset);
+    let first = weekday(vy, vm, 1) as i32;
+    let total = days_in_month(vy, vm) as i32;
+    let (py, pm) = shift_month(vy, vm, -1);
+    let prev_total = days_in_month(py, pm) as i32;
+    let (ny, nm) = shift_month(vy, vm, 1);
+    let raw = cell as i32 - first + 1;
+    if raw < 1 {
+        (py, pm, (prev_total + raw).max(1) as u32, false)
+    } else if raw > total {
+        (ny, nm, (raw - total) as u32, false)
+    } else {
+        (vy, vm, raw as u32, true)
+    }
+}
+
+struct DayCell {
+    year: i32,
+    month: u32,
+    day: u32,
+    in_month: bool,
+    rect: RECT,
+}
+
 struct HeaderGeo {
     group: usize,
     text: RECT,
@@ -237,13 +311,19 @@ struct Geo {
     clear: RECT,
     prev: RECT,
     next: RECT,
+    today_btn: RECT,
+    show_today: bool,
+    month_rect: RECT,
+    weekday: RECT,
+    footer: RECT,
+    cal_card: RECT,
     list_left: i32,
     list_right: i32,
     list_top: i32,
     list_bottom: i32,
-    cal_top: i32,
     headers: Vec<HeaderGeo>,
     cards: Vec<CardGeo>,
+    cells: Vec<DayCell>,
     max_scroll: i32,
 }
 
@@ -269,18 +349,85 @@ fn geometry(st: &AppState, width: i32, height: i32, scale: f64, scroll: i32) -> 
     let list_bottom = cal_top - px(8);
     let list_left = pad - px(2);
     let list_right = width - pad + px(2);
+
+    // Calendar card.
+    let cal_card = RECT {
+        left: px(8),
+        top: cal_top,
+        right: width - px(8),
+        bottom: height - px(8),
+    };
+    let hdr_top = cal_card.top + px(8);
+    let hdr_h = px(32);
     let prev = RECT {
-        left: px(4),
-        top: cal_top + px(4),
-        right: px(36),
-        bottom: cal_top + px(36),
+        left: cal_card.left + px(8),
+        top: hdr_top,
+        right: cal_card.left + px(8) + px(32),
+        bottom: hdr_top + hdr_h,
     };
     let next = RECT {
-        left: width - px(36),
-        top: cal_top + px(4),
-        right: width - px(4),
-        bottom: cal_top + px(36),
+        left: cal_card.right - px(8) - px(32),
+        top: hdr_top,
+        right: cal_card.right - px(8),
+        bottom: hdr_top + hdr_h,
     };
+    let today = now_date();
+    let show_today = st.flyout.month_offset != 0
+        || st.flyout.selected_year != today.year
+        || st.flyout.selected_month != today.month
+        || st.flyout.selected_day != today.day;
+    let today_btn = RECT {
+        left: next.left - px(4) - px(54),
+        top: hdr_top + px(4),
+        right: next.left - px(4),
+        bottom: hdr_top + hdr_h - px(4),
+    };
+    let month_rect = RECT {
+        left: prev.right + px(2),
+        top: hdr_top,
+        right: if show_today {
+            today_btn.left - px(4)
+        } else {
+            next.left - px(4)
+        },
+        bottom: hdr_top + hdr_h,
+    };
+    let weekday_top = hdr_top + hdr_h + px(2);
+    let weekday = RECT {
+        left: cal_card.left + px(10),
+        top: weekday_top,
+        right: cal_card.right - px(10),
+        bottom: weekday_top + px(18),
+    };
+    let footer = RECT {
+        left: cal_card.left + px(12),
+        top: cal_card.bottom - px(28),
+        right: cal_card.right - px(12),
+        bottom: cal_card.bottom - px(6),
+    };
+    let grid_left = weekday.left;
+    let cell_w = ((weekday.right - weekday.left) / 7).max(1);
+    let grid_top = weekday.bottom + px(2);
+    let grid_bottom = footer.top - px(2);
+    let cell_h = ((grid_bottom - grid_top) / 6).max(px(22));
+    let mut cells = Vec::with_capacity(42);
+    for cell in 0..42 {
+        let (cy, cm, cd, in_month) = cell_date(st.flyout.month_offset, cell);
+        let col = cell % 7;
+        let row = cell / 7;
+        cells.push(DayCell {
+            year: cy,
+            month: cm,
+            day: cd,
+            in_month,
+            rect: RECT {
+                left: grid_left + cell_w * col as i32,
+                top: grid_top + cell_h * row as i32,
+                right: grid_left + cell_w * (col as i32 + 1),
+                bottom: grid_top + cell_h * (row as i32 + 1),
+            },
+        });
+    }
 
     let mut y = 0i32;
     let mut headers = Vec::new();
@@ -330,13 +477,19 @@ fn geometry(st: &AppState, width: i32, height: i32, scale: f64, scroll: i32) -> 
         clear,
         prev,
         next,
+        today_btn,
+        show_today,
+        month_rect,
+        weekday,
+        footer,
+        cal_card,
         list_left,
         list_right,
         list_top,
         list_bottom,
-        cal_top,
         headers,
         cards,
+        cells,
         max_scroll,
     }
 }
@@ -368,6 +521,14 @@ fn hit_test(st: &AppState, x: i32, y: i32) -> i32 {
     }
     if point_in(&geo.next, x, y) {
         return HOVER_NEXT;
+    }
+    if geo.show_today && point_in(&geo.today_btn, x, y) {
+        return HOVER_TODAY;
+    }
+    for (i, c) in geo.cells.iter().enumerate() {
+        if point_in(&c.rect, x, y) {
+            return HOVER_DAY_BASE + i as i32;
+        }
     }
     for h in &geo.headers {
         if point_in(&h.dismiss, x, y) {
@@ -469,6 +630,26 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) {
             st.flyout.month_offset += 1;
             InvalidateRect(st.flyout.hwnd, null_mut(), FALSE);
         }
+        HOVER_TODAY => {
+            let today = now_date();
+            st.flyout.month_offset = 0;
+            st.flyout.selected_year = today.year;
+            st.flyout.selected_month = today.month;
+            st.flyout.selected_day = today.day;
+            InvalidateRect(st.flyout.hwnd, null_mut(), FALSE);
+        }
+        h if (HOVER_DAY_BASE..HOVER_DAY_BASE + 42).contains(&h) => {
+            let cell = (h - HOVER_DAY_BASE) as usize;
+            let (cy, cm, cd, _) = cell_date(st.flyout.month_offset, cell);
+            st.flyout.selected_year = cy;
+            st.flyout.selected_month = cm;
+            st.flyout.selected_day = cd;
+            // Jump to the clicked day's month when it sits in an adjacent one.
+            let today = now_date();
+            st.flyout.month_offset =
+                (cy - today.year) * 12 + (cm as i32 - today.month as i32);
+            InvalidateRect(st.flyout.hwnd, null_mut(), FALSE);
+        }
         h if h >= HOVER_DISMISS_BASE => {
             let gi = (h - HOVER_DISMISS_BASE) as usize;
             if let Some(g) = st.flyout.groups.get(gi) {
@@ -533,6 +714,15 @@ unsafe fn draw_wrapped(dc: HDC, text: &str, rect: &mut RECT, font: HFONT, color:
     );
     SelectObject(dc, old_font);
     SetTextColor(dc, old_color);
+}
+
+unsafe fn text_width(dc: HDC, text: &str, font: HFONT) -> i32 {
+    let buf = wide(text);
+    let old = SelectObject(dc, font as HGDIOBJ);
+    let mut size = std::mem::zeroed();
+    GetTextExtentPoint32W(dc, buf.as_ptr(), buf.len() as i32 - 1, &mut size);
+    SelectObject(dc, old);
+    size.cx
 }
 
 /// Crescent with a disc cut out in the background colour, for the DND pill.
@@ -655,7 +845,11 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let f_body = make_font(9, 400, "Segoe UI", scale);
     let f_semi = make_font(9, 600, "Segoe UI Semibold", scale);
     let f_head = make_font(13, 600, "Segoe UI Semibold", scale);
-    let f_month = make_font(11, 600, "Segoe UI Semibold", scale);
+    let f_day = make_font(10, 400, "Segoe UI", scale);
+    let f_day_semi = make_font(10, 600, "Segoe UI Semibold", scale);
+    let f_weekday = make_font(8, 600, "Segoe UI Semibold", scale);
+    let f_cal_month = make_font(12, 600, "Segoe UI Semibold", scale);
+    let f_year = make_font(10, 400, "Segoe UI", scale);
 
     // Header: title + Do not disturb pill.
     {
@@ -836,123 +1030,186 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         RestoreDC(mem_dc, saved);
     }
 
-    // Divider above the calendar.
+    // Calendar card: elevated rounded tile holding the month header, weekday
+    // row, 6x7 day grid and the selected-date footer.
+    fill_round_rect(mem_dc, &geo.cal_card, px(10), th.flyout_tile);
+
+    let today = now_date();
+    let (view_y, view_m) = shift_month(today.year, today.month, st.flyout.month_offset);
+
+    // Month heading: month name followed by the year, left aligned after the
+    // previous-month chevron.
     {
-        let div = CreateSolidBrush(th.divider);
-        let mut line = RECT {
-            left: px(14),
-            top: geo.cal_top,
-            right: width - px(14),
-            bottom: geo.cal_top + 1,
+        let mtext = month_name(view_m);
+        let mw = text_width(mem_dc, mtext, f_cal_month);
+        let mut mr = RECT {
+            left: geo.month_rect.left,
+            top: geo.month_rect.top,
+            right: (geo.month_rect.left + mw + px(10)).min(geo.month_rect.right),
+            bottom: geo.month_rect.bottom,
         };
-        FillRect(mem_dc, &mut line, div);
-        DeleteObject(div as HGDIOBJ);
+        draw_text(mem_dc, mtext, &mut mr, f_cal_month, th.text, false);
+        let ytext = format!("{}", view_y);
+        let mut yr = RECT {
+            left: mr.right,
+            top: geo.month_rect.top + px(2),
+            right: geo.month_rect.right,
+            bottom: geo.month_rect.bottom,
+        };
+        draw_text(mem_dc, &ytext, &mut yr, f_year, th.text_dim, false);
     }
 
-    // Calendar: month header, navigation arrows, weekday row and day grid.
-    let mut now: SYSTEMTIME = std::mem::zeroed();
-    GetLocalTime(&mut now);
-    let (mut year, mut month) = (now.wYear as i32, now.wMonth as u32);
-    let offset = st.flyout.month_offset;
-    for _ in 0..offset.abs() {
-        if offset > 0 {
-            month += 1;
-            if month > 12 {
-                month = 1;
-                year += 1;
+    // Month navigation chevrons in rounded hover tiles.
+    {
+        let pen_w = ((1.8 * scale).round() as i32).max(1);
+        for (rect, hover, left) in [
+            (&geo.prev, HOVER_PREV, true),
+            (&geo.next, HOVER_NEXT, false),
+        ] {
+            let hovered = st.flyout.hover == hover;
+            if hovered {
+                fill_round_rect(mem_dc, rect, px(8), mix(th.flyout_tile, th.text, 0.10));
             }
-        } else if month == 1 {
-            month = 12;
-            year -= 1;
-        } else {
-            month -= 1;
+            let pen = CreatePen(
+                PS_SOLID,
+                pen_w,
+                if hovered { th.text } else { th.text_dim },
+            );
+            let old_pen = SelectObject(mem_dc, pen as HGDIOBJ);
+            let cx = (rect.left + rect.right) / 2;
+            let cy = (rect.top + rect.bottom) / 2;
+            let w = px(3);
+            let h = px(6);
+            if left {
+                MoveToEx(mem_dc, cx + w, cy - h, null_mut());
+                LineTo(mem_dc, cx - w, cy);
+                LineTo(mem_dc, cx + w, cy + h);
+            } else {
+                MoveToEx(mem_dc, cx - w, cy - h, null_mut());
+                LineTo(mem_dc, cx + w, cy);
+                LineTo(mem_dc, cx - w, cy + h);
+            }
+            SelectObject(mem_dc, old_pen);
+            DeleteObject(pen as HGDIOBJ);
         }
     }
-    {
-        let heading = format!("{} {}", month_name(month), year);
-        let mut hr = RECT {
-            left: geo.prev.right,
-            top: geo.cal_top + px(6),
-            right: geo.next.left,
-            bottom: geo.cal_top + px(36),
-        };
-        draw_centered(mem_dc, &heading, &mut hr, f_month, th.text);
+
+    // "Today" shortcut while browsing another month or selection.
+    if geo.show_today {
+        let hovered = st.flyout.hover == HOVER_TODAY;
+        if hovered {
+            fill_round_rect(mem_dc, &geo.today_btn, px(11), mix(th.flyout_tile, th.text, 0.10));
+        }
+        let mut tr = geo.today_btn;
+        draw_centered(
+            mem_dc,
+            "Today",
+            &mut tr,
+            f_small,
+            if hovered { th.text } else { th.accent },
+        );
     }
 
-    // Month arrows.
+    // Two-letter weekday headings, centred above each column.
     {
-        let pen = CreatePen(PS_SOLID, (1.0 * scale).round().max(1.0) as i32, th.text_dim);
-        let old_pen = SelectObject(mem_dc, pen as HGDIOBJ);
-        let cy = (geo.prev.top + geo.prev.bottom) / 2;
-        let w = px(4);
-        let h = px(6);
-        let lcx = (geo.prev.left + geo.prev.right) / 2;
-        let rcx = (geo.next.left + geo.next.right) / 2;
-        MoveToEx(mem_dc, lcx + w, cy - h, null_mut());
-        LineTo(mem_dc, lcx - w - px(1), cy);
-        LineTo(mem_dc, lcx + w, cy + h);
-        MoveToEx(mem_dc, rcx - w, cy - h, null_mut());
-        LineTo(mem_dc, rcx + w + px(1), cy);
-        LineTo(mem_dc, rcx - w, cy + h);
-        SelectObject(mem_dc, old_pen);
-        DeleteObject(pen as HGDIOBJ);
-    }
-
-    let grid_left = px(12);
-    let grid_width = width - px(24);
-    let cell_w = grid_width / 7;
-    {
-        let days = ["S", "M", "T", "W", "T", "F", "S"];
+        let days = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+        let col_w = ((geo.weekday.right - geo.weekday.left) / 7).max(1);
         for (i, d) in days.iter().enumerate() {
             let mut wr = RECT {
-                left: grid_left + cell_w * i as i32,
-                top: geo.cal_top + px(42),
-                right: grid_left + cell_w * (i as i32 + 1),
-                bottom: geo.cal_top + px(62),
+                left: geo.weekday.left + col_w * i as i32,
+                top: geo.weekday.top,
+                right: geo.weekday.left + col_w * (i as i32 + 1),
+                bottom: geo.weekday.bottom,
             };
-            draw_centered(mem_dc, d, &mut wr, f_small, th.text_dim);
+            draw_centered(mem_dc, d, &mut wr, f_weekday, th.text_dim);
         }
     }
 
-    let first_weekday = weekday(year, month, 1) as i32;
-    let total = days_in_month(year, month);
-    let today = now.wDay as i32;
-    let is_current_month = offset == 0;
-    let grid_top = geo.cal_top + px(64);
-    let cell_h = ((height - px(8) - grid_top) / 6).max(px(24));
-    for cell in 0..42 {
-        let day = cell as i32 - first_weekday + 1;
-        if day < 1 || day > total as i32 {
-            continue;
-        }
-        let col = cell % 7;
-        let row = cell / 7;
-        let rect = RECT {
-            left: grid_left + cell_w * col,
-            top: grid_top + cell_h * row,
-            right: grid_left + cell_w * (col + 1),
-            bottom: grid_top + cell_h * (row + 1),
+    // Day grid: circular highlight for today, hover and selection.
+    for (i, c) in geo.cells.iter().enumerate() {
+        let hovered = st.flyout.hover == HOVER_DAY_BASE + i as i32;
+        let is_today =
+            c.year == today.year && c.month == today.month && c.day == today.day;
+        let is_selected = c.year == st.flyout.selected_year
+            && c.month == st.flyout.selected_month
+            && c.day == st.flyout.selected_day;
+        let cx = (c.rect.left + c.rect.right) / 2;
+        let cy = (c.rect.top + c.rect.bottom) / 2;
+        let cw = c.rect.right - c.rect.left;
+        let ch = c.rect.bottom - c.rect.top;
+        let half = (cw.min(ch) / 2 - px(4)).max(px(10));
+        let circle = RECT {
+            left: cx - half,
+            top: cy - half,
+            right: cx + half,
+            bottom: cy + half,
         };
-        let is_today = is_current_month && day == today;
         if is_today {
-            let pad = px(4);
-            let hl = RECT {
-                left: rect.left + pad,
-                top: rect.top + pad,
-                right: rect.right - pad,
-                bottom: rect.bottom - pad,
-            };
-            fill_round_rect(mem_dc, &hl, px(8), th.today_bg);
+            let brush = CreateSolidBrush(th.today_bg);
+            let old_b = SelectObject(mem_dc, brush as HGDIOBJ);
+            let old_p = SelectObject(mem_dc, GetStockObject(NULL_PEN) as HGDIOBJ);
+            Ellipse(mem_dc, circle.left, circle.top, circle.right, circle.bottom);
+            SelectObject(mem_dc, old_p);
+            SelectObject(mem_dc, old_b);
+            DeleteObject(brush as HGDIOBJ);
+        } else if hovered {
+            fill_round_rect(mem_dc, &circle, half, mix(th.flyout_tile, th.text, 0.11));
+        } else if is_selected {
+            fill_round_rect(mem_dc, &circle, half, mix(th.flyout_tile, th.accent, 0.16));
+        }
+        if is_selected && !is_today {
+            let ring_w = ((1.6 * scale).round() as i32).max(1);
+            let ring = CreatePen(PS_SOLID, ring_w, th.accent);
+            let old_p = SelectObject(mem_dc, ring as HGDIOBJ);
+            let old_b = SelectObject(mem_dc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
+            Ellipse(mem_dc, circle.left, circle.top, circle.right, circle.bottom);
+            SelectObject(mem_dc, old_b);
+            SelectObject(mem_dc, old_p);
+            DeleteObject(ring as HGDIOBJ);
         }
         let color = if is_today {
             th.today_text
-        } else if is_current_month {
+        } else if is_selected {
+            th.accent
+        } else if c.in_month {
             th.text
         } else {
-            th.text_dim
+            mix(th.text_dim, th.flyout_tile, 0.45)
         };
-        let mut dr = rect;
-        draw_centered(mem_dc, &format!("{}", day), &mut dr, f_body, color);
+        let font = if is_today || is_selected {
+            f_day_semi
+        } else {
+            f_day
+        };
+        let mut dr = c.rect;
+        draw_centered(mem_dc, &format!("{}", c.day), &mut dr, font, color);
+    }
+
+    // Footer: subtle separator and the selected date caption.
+    {
+        let div = CreateSolidBrush(th.divider);
+        let mut line = RECT {
+            left: geo.footer.left,
+            top: geo.footer.top - px(4),
+            right: geo.footer.right,
+            bottom: geo.footer.top - px(4) + 1,
+        };
+        FillRect(mem_dc, &mut line, div);
+        DeleteObject(div as HGDIOBJ);
+
+        let sy = st.flyout.selected_year;
+        let sm = st.flyout.selected_month;
+        let sd = st.flyout.selected_day;
+        if (1..=12).contains(&sm) && sd >= 1 && sd <= days_in_month(sy, sm) {
+            let caption = if sy == today.year && sm == today.month && sd == today.day {
+                format!("Today · {} {}", month_name(sm), sd)
+            } else {
+                let wd = weekday(sy, sm, sd) as usize % 7;
+                format!("{}, {} {}", WEEKDAYS[wd], month_name(sm), sd)
+            };
+            let mut fr = geo.footer;
+            draw_centered(mem_dc, &caption, &mut fr, f_small, th.text_dim);
+        }
     }
 
     BitBlt(hdc, 0, 0, width, height, mem_dc, 0, 0, SRCCOPY);
@@ -963,7 +1220,11 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     DeleteObject(f_body as HGDIOBJ);
     DeleteObject(f_semi as HGDIOBJ);
     DeleteObject(f_head as HGDIOBJ);
-    DeleteObject(f_month as HGDIOBJ);
+    DeleteObject(f_day as HGDIOBJ);
+    DeleteObject(f_day_semi as HGDIOBJ);
+    DeleteObject(f_weekday as HGDIOBJ);
+    DeleteObject(f_cal_month as HGDIOBJ);
+    DeleteObject(f_year as HGDIOBJ);
 
     EndPaint(hwnd, &ps);
 }

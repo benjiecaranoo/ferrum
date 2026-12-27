@@ -53,8 +53,11 @@ management.
   the wheel, arrow keys or PgUp/PgDn. "Clear all" clears every notification, "Clear" on an
   app heading clears that app's notifications, and the "Do not disturb" pill mirrors the
   shell's toggle state (persisted as `dnd=` in `settings.txt`). The bell shows a small
-  accent dot while notifications exist. The bottom is a month calendar with today
-  highlighted and previous/next month arrows. Esc or clicking elsewhere closes the
+  accent dot while notifications exist. The bottom is a month calendar card with a
+  circular accent highlight on today, hover and selection rings for picking a day,
+  adjacent-month days shown dimmed (clicking one jumps to that month), a "Today"
+  shortcut whenever you browse to another month or pick another date, and a footer
+  caption with the selected date's weekday. Esc or clicking elsewhere closes the
   panel.
 * **Auto-hide**: right-click an empty spot on the bar and choose "Auto-hide the taskbar"
   (saved as `autohide=1` in `settings.txt`). The bar slides below the screen edge
@@ -144,6 +147,7 @@ cargo run --release
 | Click Clear all / Clear / Do not disturb in the flyout | Clear all notifications, clear one app's notifications, or toggle the shell's Do not disturb |
 | Scroll, Up/Down or PgUp/PgDn in the flyout | Scroll the notification list; Esc or a click elsewhere closes the panel |
 | Click the month arrows in the flyout | Previous / next month in the calendar |
+| Click a day or the Today button in the flyout | Select that date (jumping months for spill-over days), or return to today's month and date |
 | Click the chevron | Toggle the hidden-icons flyout of live tray icons; click an icon to invoke it |
 | Click an inline tray icon | Invoke the app's real tray icon (same as clicking it on the Windows tray) |
 | Right-click empty bar space | Toggle "Auto-hide the taskbar" (saved to `settings.txt`) |

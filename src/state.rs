@@ -146,6 +146,10 @@ pub struct Flyout {
     pub visible: bool,
     pub bar: usize,
     pub month_offset: i32,
+    /// Highlighted calendar day (defaults to today on open).
+    pub selected_year: i32,
+    pub selected_month: u32,
+    pub selected_day: u32,
     pub dnd: bool,
     /// Hover target: card index >= 0, negative button code, or
     /// HOVER_DISMISS_BASE + group index.
@@ -411,6 +415,9 @@ thread_local! {
             visible: false,
             bar: 0,
             month_offset: 0,
+            selected_year: 0,
+            selected_month: 0,
+            selected_day: 0,
             dnd: false,
             hover: -1,
             scroll: 0,
