@@ -29,6 +29,10 @@ management.
   appears above the bar, with a title strip and a close button.
 * **Clock flyout**: click the clock for a month calendar (today highlighted, previous and
   next month navigation) plus a quick-actions panel.
+* **The Windows key is ours**: a standalone press of `Win` toggles this Start menu
+  instead of the shell's, intercepted with a low-level keyboard hook that only swallows
+  the key release of a press that never became a shortcut — `Win+<key>` combinations
+  (Win+E, Win+Tab, Win+Shift+S …) still reach Windows untouched.
 * **Real hidden-icons flyout**: click the chevron and the bar opens its own dark flyout
   with the shell's live notification-area icons — their real artwork and tooltips. Icons
   are harvested from the shell's overflow through UI Automation, and left-clicking one
@@ -96,6 +100,7 @@ cargo run --release
 | Click the bell | Open the notification centre |
 | Click the clock | Calendar + quick actions |
 | Click the chevron | Toggle the hidden-icons flyout of live tray icons; click an icon to invoke it |
+| Press the Windows key | Toggle this Start menu; Win+<key> shortcuts still go to Windows |
 | Click Show Desktop | Minimise everything |
 
 ## Configuration
@@ -121,6 +126,7 @@ Both files live in `%APPDATA%\winrust-taskbar\`:
 | Clock and calendar | `GetLocalTime` + a 1 s `WM_TIMER`, civil-date maths |
 | Hidden-icons flyout | UI Automation (`CUIAutomation`): invoke the shell's "Show Hidden Icons" button, walk the overflow's `NotifyItemIcon` buttons, `PrintWindow(PW_RENDERFULLCONTENT)` + soft-matte crop for the artwork, `IUIAutomationInvokePattern.Invoke` to forward clicks |
 | Focus | `SetForegroundWindow`, unlocked with the classic Alt-key trick |
+| Windows key | `SetWindowsHookExW(WH_KEYBOARD_LL)`: pass the press through, swallow the release unless another key was pressed while it was held |
 
 ## Project layout
 
@@ -134,6 +140,7 @@ src/icons.rs     icon decoding from executable resources, area-filtered resampli
 src/preview.rs   hover previews (DWM thumbnails)
 src/flyout.rs    calendar and quick-actions panel
 src/tray.rs      hidden-icons flyout backed by the shell's live tray (UI Automation)
+src/winkey.rs    low-level keyboard hook that gives the Windows key to our Start menu
 src/util.rs      Win32 helpers: text, rounded rects, gradients, icons
 scripts/         verification and setup helpers
 ```

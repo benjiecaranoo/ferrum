@@ -22,6 +22,7 @@ mod start;
 mod state;
 mod tray;
 mod util;
+mod winkey;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -291,6 +292,17 @@ unsafe extern "system" fn controller_wnd_proc(
             PostQuitMessage(0);
             0
         }
+        winkey::WM_WINKEY => {
+            let ran = state::try_with_state(|st| {
+                if !st.bars.is_empty() {
+                    start::toggle_from_key(st, 0);
+                }
+            });
+            if ran.is_some() {
+                render_bars();
+            }
+            0
+        }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
@@ -441,6 +453,10 @@ fn main() {
         SetTimer(controller, TIMER_ANIMATE, 33, None);
         SetTimer(controller, TIMER_REFRESH, 1000, None);
 
+        // A standalone Windows-key press opens our Start menu, not the
+        // shell's; Win+<key> shortcuts still reach the shell.
+        winkey::install(controller);
+
         if hide_shell {
             HIDE_SHELL.store(true, Ordering::Relaxed);
             hide_shell_layered();
@@ -453,5 +469,6 @@ fn main() {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        winkey::uninstall();
     }
 }

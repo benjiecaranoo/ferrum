@@ -437,6 +437,29 @@ pub fn toggle(st: &mut AppState, bar_index: usize) {
     }
 }
 
+/// Toggle the Start menu from the Windows key. A key press is never the tail
+/// of a dismissal, so the click-reopen guard does not apply; other popups are
+/// put away first, like a click on the Start button does.
+pub fn toggle_from_key(st: &mut AppState, bar_index: usize) {
+    unsafe {
+        if st.start.hwnd.is_null() {
+            return;
+        }
+        if st.start.visible {
+            hide(st);
+            return;
+        }
+        crate::preview::hide(st);
+        crate::jump::dismiss(st);
+        crate::tray::dismiss(st);
+        st.start.hidden_at = 0;
+        // A key press does not hand us the foreground the way a click on the
+        // bar does, so unlock SetForegroundWindow before showing the menu.
+        crate::util::press_keys(&[VK_MENU]);
+        show(st, bar_index);
+    }
+}
+
 pub fn hide(st: &mut AppState) {
     if st.start.visible {
         unsafe {
