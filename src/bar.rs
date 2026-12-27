@@ -558,11 +558,6 @@ pub unsafe fn open_task_view() {
     press_keys(&[VK_LWIN, VK_TAB]);
 }
 
-/// Bring up the shell's quick settings panel (Wi-Fi, volume, battery).
-pub unsafe fn open_quick_settings() {
-    press_keys(&[VK_LWIN, 0x41]);
-}
-
 /// Bring up the shell's own "hidden icons" flyout.
 pub unsafe fn open_tray_overflow() {
     let shell = FindWindowW(wide("NotifyIconOverflowWindow").as_ptr(), null_mut());
@@ -690,7 +685,7 @@ pub unsafe fn on_left_down(hwnd: HWND, st: &mut AppState, bar_index: usize, x: i
         Hover::Search => open_search(),
         Hover::TaskView => open_task_view(),
         Hover::Chevron => open_tray_overflow(),
-        Hover::Quick => open_quick_settings(),
+        Hover::Quick => crate::quick::toggle(st, bar_index),
         Hover::Clock => flyout::toggle_flyout(st, bar_index),
         Hover::Desktop => show_desktop(st),
         Hover::Entry(slot) => {

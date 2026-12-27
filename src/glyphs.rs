@@ -29,6 +29,9 @@ pub const TASK_FRONT: u8 = 11;
 pub const ETHERNET: u8 = 12;
 pub const POWER: u8 = 13;
 pub const MAGNIFY: u8 = 14;
+pub const GEAR: u8 = 15;
+pub const SUN: u8 = 16;
+pub const MOON: u8 = 17;
 
 const SUPERSAMPLE: i32 = 8;
 
@@ -96,6 +99,9 @@ unsafe fn rasterize(id: u8, size: i32, color: u32, opacity: u8) -> Vec<u8> {
         VOLUME => draw_volume(tmp.dc, white, c, c, big),
         POWER => draw_power(tmp.dc, white, c, c, big),
         MAGNIFY => draw_magnify(tmp.dc, white, c, c, big),
+        GEAR => draw_gear(tmp.dc, white, c, c, big),
+        SUN => draw_sun(tmp.dc, white, c, c, big),
+        MOON => draw_moon(tmp.dc, white, c, c, big),
         _ => draw_placeholder(tmp.dc, white, c, c, big),
     }
 
@@ -527,6 +533,96 @@ unsafe fn draw_magnify(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
     SelectObject(hdc, old_brush);
     SelectObject(hdc, old_pen);
     DeleteObject(pen as HGDIOBJ);
+}
+
+/// Settings cog: a ring with eight teeth, for the Quick Settings footer.
+unsafe fn draw_gear(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
+    let f = s as f32;
+    let pw = ((f * 0.11).round() as i32).max(2);
+    let pen = CreatePen(PS_SOLID, pw, color);
+    let old_pen = SelectObject(hdc, pen as HGDIOBJ);
+    let old_b = SelectObject(hdc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
+
+    let r = 0.23 * f;
+    Ellipse(hdc, fx(cx as f32 - r), fx(cy as f32 - r), fx(cx as f32 + r), fx(cy as f32 + r));
+    for k in 0..8 {
+        let ang = (k as f32) * std::f32::consts::FRAC_PI_4;
+        let (sn, cs) = ang.sin_cos();
+        let r1 = 0.32 * f;
+        let r2 = 0.46 * f;
+        MoveToEx(
+            hdc,
+            fx(cx as f32 + cs * r1),
+            fx(cy as f32 + sn * r1),
+            std::ptr::null_mut(),
+        );
+        LineTo(hdc, fx(cx as f32 + cs * r2), fx(cy as f32 + sn * r2));
+    }
+
+    SelectObject(hdc, old_b);
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen as HGDIOBJ);
+}
+
+/// Brightness sun: filled centre disc with eight short rays.
+unsafe fn draw_sun(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
+    let f = s as f32;
+    let cxf = cx as f32;
+    let cyf = cy as f32;
+    let brush = CreateSolidBrush(color);
+    let old_b = SelectObject(hdc, brush as HGDIOBJ);
+    let old_p = SelectObject(hdc, GetStockObject(NULL_PEN) as HGDIOBJ);
+    let r = 0.16 * f;
+    Ellipse(hdc, fx(cxf - r), fx(cyf - r), fx(cxf + r), fx(cyf + r));
+    SelectObject(hdc, old_p);
+    SelectObject(hdc, old_b);
+
+    let pw = ((f * 0.08).round() as i32).max(2);
+    let pen = CreatePen(PS_SOLID, pw, color);
+    let old_pen = SelectObject(hdc, pen as HGDIOBJ);
+    for k in 0..8 {
+        let ang = (k as f32) * std::f32::consts::FRAC_PI_4;
+        let (sn, cs) = ang.sin_cos();
+        let r1 = 0.27 * f;
+        let r2 = 0.42 * f;
+        MoveToEx(
+            hdc,
+            fx(cxf + cs * r1),
+            fx(cyf + sn * r1),
+            std::ptr::null_mut(),
+        );
+        LineTo(hdc, fx(cxf + cs * r2), fx(cyf + sn * r2));
+    }
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen as HGDIOBJ);
+}
+
+/// Crescent moon for the Focus (do not disturb) tile.
+unsafe fn draw_moon(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
+    let f = s as f32;
+    let cxf = cx as f32;
+    let cyf = cy as f32;
+    let brush = CreateSolidBrush(color);
+    let old_b = SelectObject(hdc, brush as HGDIOBJ);
+    let old_p = SelectObject(hdc, GetStockObject(NULL_PEN) as HGDIOBJ);
+    let r = 0.34 * f;
+    Ellipse(hdc, fx(cxf - r), fx(cyf - r), fx(cxf + r), fx(cyf + r));
+    SelectObject(hdc, old_p);
+    SelectObject(hdc, old_b);
+    DeleteObject(brush as HGDIOBJ);
+
+    // Cut a bite out of the upper right with a black disc; the supersampled
+    // canvas starts black, so painting black erases coverage.
+    let black = CreateSolidBrush(0);
+    let old_b2 = SelectObject(hdc, black as HGDIOBJ);
+    let old_p2 = SelectObject(hdc, GetStockObject(NULL_PEN) as HGDIOBJ);
+    let br = 0.31 * f;
+    let bx = cxf + 0.15 * f;
+    let by = cyf - 0.07 * f;
+    Ellipse(hdc, fx(bx - br), fx(by - br), fx(bx + br), fx(by + br));
+    SelectObject(hdc, old_p2);
+    SelectObject(hdc, old_b2);
+    DeleteObject(black as HGDIOBJ);
 }
 
 /// Placeholder for an app whose icon could not be extracted.

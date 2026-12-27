@@ -121,6 +121,31 @@ pub struct StartApp {
     pub icon_tried: bool,
 }
 
+/// State of the Quick Settings popup.
+pub struct Quick {
+    pub hwnd: HWND,
+    pub visible: bool,
+    pub bar: usize,
+    /// Hover target: 0..2 tile index, or a quick.rs HOVER_* code.
+    pub hover: i32,
+    /// Active slider drag: 0 none, 1 brightness, 2 volume.
+    pub drag: i32,
+    pub hidden_at: u64,
+    pub wifi_available: bool,
+    pub wifi_on: bool,
+    pub audio_ok: bool,
+    pub volume: f32,
+    pub muted: bool,
+    pub brightness_ok: bool,
+    /// Display brightness as a 0..=1 fraction.
+    pub brightness: f32,
+    pub bright_min: u32,
+    pub bright_max: u32,
+    /// Battery percentage, or -1 when there is no battery or it is unknown.
+    pub battery_percent: i32,
+    pub battery_charging: bool,
+}
+
 /// State of the Start menu popup.
 pub struct StartMenu {
     pub hwnd: HWND,
@@ -147,6 +172,7 @@ pub struct AppState {
     pub preview: Preview,
     pub flyout: Flyout,
     pub start: StartMenu,
+    pub quick: Quick,
     pub dir: PathBuf,
     pub tick: u64,
     /// True while an 802.11 adapter is up, so the tray shows the Wi-Fi glyph
@@ -187,6 +213,25 @@ thread_local! {
             hover: -1,
             hidden_at: 0,
             user: String::new(),
+        },
+        quick: Quick {
+            hwnd: std::ptr::null_mut(),
+            visible: false,
+            bar: 0,
+            hover: -1,
+            drag: 0,
+            hidden_at: 0,
+            wifi_available: false,
+            wifi_on: false,
+            audio_ok: false,
+            volume: 0.5,
+            muted: false,
+            brightness_ok: false,
+            brightness: 0.5,
+            bright_min: 0,
+            bright_max: 0,
+            battery_percent: -1,
+            battery_charging: false,
         },
         dir: PathBuf::new(),
         tick: 0,

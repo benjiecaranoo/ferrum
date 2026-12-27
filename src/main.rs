@@ -16,6 +16,7 @@ mod flyout;
 mod glyphs;
 mod icons;
 mod preview;
+mod quick;
 mod start;
 mod state;
 mod util;
@@ -218,6 +219,9 @@ unsafe extern "system" fn controller_wnd_proc(
                     let ran = state::try_with_state(|st| {
                         st.wifi = util::network_is_wifi();
                         st.refresh_tasks();
+                        if st.quick.visible {
+                            quick::refresh_battery(st);
+                        }
                     });
                     if ran.is_some() {
                         render_bars();
@@ -364,10 +368,12 @@ fn main() {
         let preview_hwnd = preview::create(hinstance);
         let flyout_hwnd = flyout::create(hinstance);
         let start_hwnd = start::create(hinstance);
+        let quick_hwnd = quick::create(hinstance);
         with_state(|st| {
             st.preview.hwnd = preview_hwnd;
             st.flyout.hwnd = flyout_hwnd;
             st.start.hwnd = start_hwnd;
+            st.quick.hwnd = quick_hwnd;
             st.wifi = util::network_is_wifi();
             st.refresh_tasks();
         });

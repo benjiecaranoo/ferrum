@@ -384,6 +384,41 @@ pub fn accent_highlight() -> u32 {
     *CACHE.get_or_init(|| unsafe { read_accent_highlight().unwrap_or(rgb(243, 128, 100)) })
 }
 
+unsafe fn read_accent_color() -> Option<u32> {
+    let mut hkey: windows_sys::Win32::System::Registry::HKEY = std::ptr::null_mut();
+    let sub = wide("Software\\Microsoft\\Windows\\DWM");
+    if RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_QUERY_VALUE, &mut hkey) != 0 {
+        return None;
+    }
+    let name = wide("ColorizationColor");
+    let mut ty = 0u32;
+    let mut val = 0u32;
+    let mut size = 4u32;
+    let res = RegQueryValueExW(
+        hkey,
+        name.as_ptr(),
+        std::ptr::null(),
+        &mut ty,
+        &mut val as *mut u32 as *mut u8,
+        &mut size,
+    );
+    RegCloseKey(hkey);
+    if res != 0 || ty != REG_DWORD {
+        return None;
+    }
+    let r = ((val >> 16) & 0xFF) as u8;
+    let g = ((val >> 8) & 0xFF) as u8;
+    let b = (val & 0xFF) as u8;
+    Some(rgb(r, g, b))
+}
+
+/// System accent colour used for active Quick Settings tiles and sliders.
+pub fn accent_color() -> u32 {
+    use std::sync::OnceLock;
+    static CACHE: OnceLock<u32> = OnceLock::new();
+    *CACHE.get_or_init(|| unsafe { read_accent_color().unwrap_or(rgb(0, 120, 212)) })
+}
+
 /// True when an 802.11 adapter is connected, so the tray should show Wi-Fi
 /// rather than the wired Ethernet glyph.
 pub unsafe fn network_is_wifi() -> bool {
