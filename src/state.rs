@@ -251,6 +251,23 @@ pub struct TaskView {
     pub backdrop: Option<Vec<u8>>,
 }
 
+/// State of the search popup.
+pub struct SearchPanel {
+    pub hwnd: HWND,
+    pub visible: bool,
+    pub bar: usize,
+    pub query: String,
+    /// Hovered row index, or -1.
+    pub hover: i32,
+    /// Keyboard-selected row index.
+    pub selected: i32,
+    pub scroll: i32,
+    /// Tick count when the panel closed itself because focus moved away.
+    pub hidden_at: u64,
+    /// Files matching the current query, refreshed whenever it changes.
+    pub files: Vec<(String, String)>,
+}
+
 /// State of the Widgets board panel.
 pub struct WidgetsPanel {
     pub hwnd: HWND,
@@ -307,6 +324,7 @@ pub struct AppState {
     pub preview: Preview,
     pub flyout: Flyout,
     pub start: StartMenu,
+    pub search: SearchPanel,
     pub widgets: WidgetsPanel,
     pub quick: Quick,
     pub jump: Jump,
@@ -366,6 +384,17 @@ thread_local! {
             hover: -1,
             hidden_at: 0,
             user: String::new(),
+        },
+        search: SearchPanel {
+            hwnd: std::ptr::null_mut(),
+            visible: false,
+            bar: 0,
+            query: String::new(),
+            hover: -1,
+            selected: 0,
+            scroll: 0,
+            hidden_at: 0,
+            files: Vec::new(),
         },
         widgets: WidgetsPanel {
             hwnd: std::ptr::null_mut(),

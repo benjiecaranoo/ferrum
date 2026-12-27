@@ -18,6 +18,7 @@ mod icons;
 mod jump;
 mod preview;
 mod quick;
+mod search;
 mod start;
 mod state;
 mod taskview;
@@ -331,6 +332,7 @@ unsafe extern "system" fn controller_wnd_proc(
                                 st.tray.hwnd,
                                 st.taskview.hwnd,
                                 st.widgets.hwnd,
+                                st.search.hwnd,
                             ] {
                                 if !hwnd.is_null() {
                                     InvalidateRect(hwnd, std::ptr::null_mut(), FALSE);
@@ -355,12 +357,28 @@ unsafe extern "system" fn controller_wnd_proc(
             PostQuitMessage(0);
             0
         }
+        winkey::WM_WINKEY_SEARCH => {
+            let ran = state::try_with_state(|st| {
+                if st.taskview.visible {
+                    taskview::hide(st);
+                }
+                widgets::hide(st);
+                if !st.bars.is_empty() {
+                    search::toggle_from_key(st, 0);
+                }
+            });
+            if ran.is_some() {
+                render_bars();
+            }
+            0
+        }
         winkey::WM_WINKEY => {
             let ran = state::try_with_state(|st| {
                 if st.taskview.visible {
                     taskview::hide(st);
                 }
                 widgets::hide(st);
+                search::hide(st);
                 if !st.bars.is_empty() {
                     start::toggle_from_key(st, 0);
                 }
@@ -527,6 +545,7 @@ fn main() {
         let tray_hwnd = tray::create(hinstance);
         let taskview_hwnd = taskview::create(hinstance);
         let widgets_hwnd = widgets::create(hinstance);
+        let search_hwnd = search::create(hinstance);
         with_state(|st| {
             st.preview.hwnd = preview_hwnd;
             st.flyout.hwnd = flyout_hwnd;
@@ -536,6 +555,7 @@ fn main() {
             st.tray.hwnd = tray_hwnd;
             st.taskview.hwnd = taskview_hwnd;
             st.widgets.hwnd = widgets_hwnd;
+            st.search.hwnd = search_hwnd;
             st.wifi = util::network_is_wifi();
             st.refresh_tasks();
         });

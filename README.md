@@ -42,6 +42,11 @@ management.
   today marked, power (battery level or AC), the Windows drive's free space, CPU load, memory
   use and uptime, and the active network adapter with its IPv4 address. Everything is read
   from Win32, so it works offline, and the board follows light/dark and accent changes live.
+* **Own Search panel**: click the Search button or press `Win+S` for a rounded search popup
+  above the bar. Type to search apps from the Start menu, Windows settings pages, files in
+  Desktop, Documents, Downloads and Pictures, or fall through to a web search row. Arrow
+  keys or hover pick a result, Enter or a click opens it, Esc or clicking elsewhere closes
+  the panel, and the panel resizes to fit the number of results.
 * **Clock flyout**: click the clock for a month calendar (today highlighted, previous and
   next month navigation) plus a quick-actions panel.
 * **Auto-hide**: right-click an empty spot on the bar and choose "Auto-hide the taskbar"
@@ -52,7 +57,8 @@ management.
 * **The Windows key is ours**: a standalone press of `Win` toggles this Start menu
   instead of the shell's, intercepted with a low-level keyboard hook that only swallows
   the key release of a press that never became a shortcut — `Win+<key>` combinations
-  (Win+E, Win+Tab, Win+Shift+S …) still reach Windows untouched.
+  (Win+E, Win+Tab, Win+Shift+S …) still reach Windows untouched; plain `Win+S` is claimed
+  for this Search panel.
 * **Inline tray icons**: icons promoted in Settings > Personalization > Taskbar >
   "Other system tray icons" are read live from the shell's own tray and drawn on the bar
   between the hidden-icons chevron and Quick Settings, with their real artwork. Clicking
@@ -118,7 +124,9 @@ cargo run --release
 | Right-click an app button | List the app's windows / close them / pin the app |
 | Click a pinned app | Launch it |
 | Click the clock | Calendar + quick actions |
-| Click the search box | Open Windows search |
+| Click the search box or press `Win+S` | Toggle this Search panel (apps, settings, files, web) |
+| Type in the Search panel | Live results grouped into Apps, Settings, Files and Web |
+| Up/Down, Enter, Esc in the Search panel | Move the selection, open it, or close the panel |
 | Click the task-view button | Toggle this Task View overlay (live thumbnails, arrow keys/Tab, Enter to switch, Esc to dismiss) |
 | Task View card close button | Close that window; the overlay stays open and refreshes |
 | Task View card / empty backdrop | Switch to the window, or dismiss back to the previous app |
@@ -160,7 +168,8 @@ Both files live in `%APPDATA%\winrust-taskbar\`:
 | Hidden-icons flyout | UI Automation (`CUIAutomation`): invoke the shell's "Show Hidden Icons" button, walk the overflow's `NotifyItemIcon` buttons, `PrintWindow(PW_RENDERFULLCONTENT)` + soft-matte crop for the artwork, `IUIAutomationInvokePattern.Invoke` to forward clicks |
 | Inline tray icons | UI Automation on `Shell_TrayWnd`: read its promoted `NotifyItemIcon` buttons (refreshed every 2 s), crop their artwork from a `PrintWindow(PW_RENDERFULLCONTENT)` of the shell tray, and `IUIAutomationInvokePattern.Invoke` the matching button on click; `WM_MOUSEACTIVATE` returns `MA_NOACTIVATE` for those clicks so an open flyout keeps focus until its owner toggles it |
 | Focus | `SetForegroundWindow`, unlocked with the classic Alt-key trick |
-| Windows key | `SetWindowsHookExW(WH_KEYBOARD_LL)`: pass the press through, swallow the release unless another key was pressed while it was held |
+| Windows key | `SetWindowsHookExW(WH_KEYBOARD_LL)`: pass the press through, swallow the release unless another key was pressed while it was held; a plain `Win+S` (no Shift/Ctrl/Alt) has its S and Windows-key release swallowed and is routed to the Search panel |
+| Search panel | Reuses the Start menu's shortcut index for apps; a keyword table maps queries to `ms-settings:` pages; a bounded walk of Desktop, Documents, Downloads and Pictures (3 levels, 4 000 entries, 8 results) matches file names; unmatched queries still offer a Bing search opened through `ShellExecuteW`; the panel is resized with `SetWindowPos` and `SetWindowRgn` as results change |
 | Auto-hide | 33 ms `GetCursorPos` poll: after a 350 ms grace period away from the bar the window slides below the monitor edge with `SetWindowPos`; the pointer touching the monitor's bottom row slides it back; popups anchor to the cached resting rect |
 | Task View focus | `SetForegroundWindow` retried for ~500 ms after showing, then the 33 ms tick hides the overlay if focus moved elsewhere; the last foreground window is remembered so Esc returns to it |
 | Widgets board | `GetLocalTime` plus civil-date maths for the calendar; `GetSystemTimes` deltas for CPU load, `GlobalMemoryStatusEx` for memory, `GetTickCount64` for uptime, `GetSystemPowerStatus` for power, `GetDiskFreeSpaceExW` for the Windows drive, `GetAdaptersAddresses` for the active adapter name and IPv4 address; sampled once a second while the board is open |
@@ -177,6 +186,7 @@ src/icons.rs     icon decoding from executable resources, area-filtered resampli
 src/preview.rs   hover previews (DWM thumbnails)
 src/taskview.rs  full-screen Task View overlay with live DWM thumbnail cards
 src/widgets.rs   Widgets board: clock, calendar, power, storage, system and network cards
+src/search.rs    search panel: apps, settings pages, files and web search, opened from the bar or Win+S
 src/flyout.rs    calendar and quick-actions panel
 src/tray.rs      hidden-icons flyout and inline tray icons backed by the shell's live tray (UI Automation)
 src/winkey.rs    low-level keyboard hook that gives the Windows key to our Start menu

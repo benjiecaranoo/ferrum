@@ -414,6 +414,7 @@ unsafe fn show(
     crate::preview::hide(st);
     crate::tray::dismiss(st);
     crate::widgets::hide(st);
+    crate::search::hide(st);
 
     let mut rows: Vec<JumpRow> = Vec::new();
     for (label, path, icon) in recent {

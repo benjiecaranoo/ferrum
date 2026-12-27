@@ -66,6 +66,7 @@ pub fn toggle_flyout(st: &mut AppState, bar_index: usize) {
         }
         hide(st);
         crate::widgets::hide(st);
+        crate::search::hide(st);
         st.flyout.bar = bar_index;
         st.flyout.visible = true;
         st.flyout.month_offset = 0;

@@ -392,6 +392,7 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
         return;
     }
     crate::widgets::hide(st);
+    crate::search::hide(st);
     refresh_state(st);
     st.quick.bar = bar_index;
     st.quick.hover = HOVER_NONE;

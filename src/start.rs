@@ -446,6 +446,7 @@ pub fn toggle_from_key(st: &mut AppState, bar_index: usize) {
         crate::jump::dismiss(st);
         crate::tray::dismiss(st);
         crate::widgets::hide(st);
+        crate::search::hide(st);
         st.start.hidden_at = 0;
         // A key press does not hand us the foreground the way a click on the
         // bar does, so unlock SetForegroundWindow before showing the menu.
@@ -476,6 +477,7 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
         return;
     }
     ensure_loaded(st);
+    crate::search::hide(st);
     st.start.bar = bar_index;
     st.start.query.clear();
     st.start.all_apps = false;
@@ -521,6 +523,11 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
     SetForegroundWindow(st.start.hwnd);
     SetFocus(st.start.hwnd);
     InvalidateRect(st.start.hwnd, null_mut(), FALSE);
+}
+
+/// Ensure the app list is populated; used by the Start menu and by Search.
+pub unsafe fn ensure_apps_loaded(st: &mut AppState) {
+    ensure_loaded(st);
 }
 
 /// Enumerate every shortcut in the per-user and all-users Start Menu folders.
@@ -618,7 +625,7 @@ unsafe fn user_name() -> String {
     }
 }
 
-fn app_icon_for(st: &mut AppState, idx: usize) -> (String, Option<Rc<AppIcon>>) {
+pub fn app_icon_for(st: &mut AppState, idx: usize) -> (String, Option<Rc<AppIcon>>) {
     let app = match st.start.apps.get_mut(idx) {
         Some(app) => app,
         None => return (String::new(), None),

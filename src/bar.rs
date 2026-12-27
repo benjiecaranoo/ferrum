@@ -762,10 +762,6 @@ pub unsafe fn show_desktop(st: &AppState) {
     }
 }
 
-pub unsafe fn open_search() {
-    press_keys(&[VK_LWIN, 0x53]);
-}
-
 /// Handle a mouse-down on the bar.
 pub unsafe fn on_left_down(hwnd: HWND, st: &mut AppState, bar_index: usize, x: i32, y: i32) {
     let target = hit_test(&st.bars[bar_index], x, y);
@@ -775,7 +771,7 @@ pub unsafe fn on_left_down(hwnd: HWND, st: &mut AppState, bar_index: usize, x: i
     }
     match target {
         Hover::Start => crate::start::toggle(st, bar_index),
-        Hover::Search => open_search(),
+        Hover::Search => crate::search::toggle(st, bar_index),
         Hover::TaskView => crate::taskview::toggle(st, bar_index),
         Hover::Widgets => crate::widgets::toggle(st, bar_index),
         Hover::Chevron => {

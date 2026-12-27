@@ -172,6 +172,7 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
         return;
     }
     crate::preview::hide(st);
+    crate::search::hide(st);
     crate::flyout::hide(st);
     crate::quick::hide(st);
     crate::start::hide(st);
