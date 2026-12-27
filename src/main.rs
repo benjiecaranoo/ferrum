@@ -725,18 +725,21 @@ fn main() {
             let dpi = if dpi == 0 { 96 } else { dpi };
             let scale = dpi as f64 / 96.0;
             let height = (BAR_HEIGHT as f64 * scale).round() as i32;
-            let rc_shown = RECT {
-                left: work.left,
-                top: work.bottom - height,
-                right: work.right,
-                bottom: work.bottom,
-            };
             let mut mi: MONITORINFO = std::mem::zeroed();
             mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
             let rc_monitor = if GetMonitorInfoW(monitor, &mut mi) != 0 {
                 mi.rcMonitor
             } else {
                 work
+            };
+            // Sit on the monitor's bottom edge, not on the work area: the
+            // Windows taskbar is only hidden, so Windows still reserves its
+            // strip and the work area stops short of the screen bottom.
+            let rc_shown = RECT {
+                left: rc_monitor.left,
+                top: rc_monitor.bottom - height,
+                right: rc_monitor.right,
+                bottom: rc_monitor.bottom,
             };
             SetWindowPos(
                 hwnd,

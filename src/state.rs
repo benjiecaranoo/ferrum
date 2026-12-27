@@ -823,7 +823,7 @@ impl AppState {
         let cx = (rect.left + rect.right) / 2;
         let cy = (rect.top + rect.bottom) / 2;
         for bar in &self.bars {
-            let r = bar.rc_work;
+            let r = bar.rc_monitor;
             if cx >= r.left && cx < r.right && cy >= r.top && cy < r.bottom {
                 return bar.index;
             }

@@ -1555,6 +1555,7 @@ pub unsafe fn refresh() {
         close_nc(nc, prev);
     }
     with_state(|st| {
+        st.flyout.refresh = false;
         st.flyout.loading = false;
         st.flyout.harvested = true;
         if ok {
