@@ -840,11 +840,14 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         geo
     };
 
-    let mem_dc = CreateCompatibleDC(hdc);
-    let bmp = CreateCompatibleBitmap(hdc, width, height);
-    let old_bmp = SelectObject(mem_dc, bmp as HGDIOBJ);
+    let Some(mut canvas) = crate::canvas::Canvas::new(width, height) else {
+        EndPaint(hwnd, &ps);
+        return;
+    };
+    let mem_dc = canvas.dc;
 
-    fill_gradient(mem_dc, &client, th.flyout_top, th.flyout_bottom);
+    // Windows 11 Fluent 2 Acrylic backdrop + 1 px translucent outer rim border.
+    canvas.paint_acrylic_panel(hwnd, &client, px(8), 0.74, 0.82);
 
     let f_small = make_font(8, 400, "Segoe UI", scale);
     let f_body = make_font(9, 400, "Segoe UI", scale);
@@ -870,12 +873,16 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         let hovered = st.flyout.hover == HOVER_DND;
         let pill_bg = if active {
             th.accent
-        } else if hovered {
-            mix(th.flyout_tile, th.text, 0.08)
         } else {
             th.flyout_tile
         };
-        fill_round_rect(mem_dc, &geo.dnd, px(14), pill_bg);
+        if active {
+            canvas.blend_round_rect(&geo.dnd, px(14), th.accent, 1.0);
+        } else {
+            let a = if th.light { 0.65 } else { 0.08 } + if hovered { 0.05 } else { 0.0 };
+            canvas.blend_round_rect(&geo.dnd, px(14), th.bar_hover, a);
+            canvas.stroke_round_rect_aa(&geo.dnd, px(14), th.bar_top_border, 0.11);
+        }
         let cy = (geo.dnd.top + geo.dnd.bottom) / 2;
         let moon_color = if active { th.accent_contrast } else { th.text_dim };
         draw_moon(mem_dc, geo.dnd.left + px(16), cy, px(13), moon_color, pill_bg);
@@ -948,7 +955,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             };
             draw_centered(mem_dc, "Checking notifications…", &mut r, f_body, th.text_dim);
         } else {
-            draw_bell(mem_dc, width / 2, cy - px(20), px(34), th.text_dim);
+            crate::glyphs::paint(&mut canvas, crate::glyphs::BELL, width / 2, cy - px(20), px(30), th.text_dim);
             let mut r1 = RECT {
                 left: geo.list_left,
                 top: cy + px(2),
@@ -992,16 +999,9 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 continue;
             };
             let hovered = st.flyout.hover == ci as i32;
-            fill_round_rect(
-                mem_dc,
-                &c.rect,
-                px(8),
-                if hovered {
-                    mix(th.flyout_tile, th.text, 0.07)
-                } else {
-                    th.flyout_tile
-                },
-            );
+            let card_a = if th.light { 0.68 } else { 0.065 } + if hovered { 0.04 } else { 0.0 };
+            canvas.blend_round_rect(&c.rect, px(8), th.bar_hover, card_a);
+            canvas.stroke_round_rect_aa(&c.rect, px(8), th.bar_top_border, 0.09);
             let inner_right = c.rect.right - px(12);
             let mut title_rect = RECT {
                 left: c.rect.left + px(12),
@@ -1035,9 +1035,11 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         RestoreDC(mem_dc, saved);
     }
 
-    // Calendar card: elevated rounded tile holding the month header, weekday
-    // row, 6x7 day grid and the selected-date footer.
-    fill_round_rect(mem_dc, &geo.cal_card, px(10), th.flyout_tile);
+    // Calendar card: translucent elevated frosted tile with 1 px Fluent 2 rim
+    // border holding the month header, weekday row, 6x7 day grid and footer.
+    let cal_a = if th.light { 0.72 } else { 0.065 };
+    canvas.blend_round_rect(&geo.cal_card, px(10), th.bar_hover, cal_a);
+    canvas.stroke_round_rect_aa(&geo.cal_card, px(10), th.bar_top_border, 0.10);
 
     let today = now_date();
     let (view_y, view_m) = shift_month(today.year, today.month, st.flyout.month_offset);
@@ -1150,27 +1152,14 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             bottom: cy + half,
         };
         if is_today {
-            let brush = CreateSolidBrush(th.today_bg);
-            let old_b = SelectObject(mem_dc, brush as HGDIOBJ);
-            let old_p = SelectObject(mem_dc, GetStockObject(NULL_PEN) as HGDIOBJ);
-            Ellipse(mem_dc, circle.left, circle.top, circle.right, circle.bottom);
-            SelectObject(mem_dc, old_p);
-            SelectObject(mem_dc, old_b);
-            DeleteObject(brush as HGDIOBJ);
+            canvas.blend_round_rect(&circle, half, th.today_bg, 1.0);
         } else if hovered {
-            fill_round_rect(mem_dc, &circle, half, mix(th.flyout_tile, th.text, 0.11));
+            canvas.blend_round_rect(&circle, half, th.bar_hover, 0.12);
         } else if is_selected {
-            fill_round_rect(mem_dc, &circle, half, mix(th.flyout_tile, th.accent, 0.16));
+            canvas.blend_round_rect(&circle, half, th.accent, 0.16);
         }
         if is_selected && !is_today {
-            let ring_w = ((1.6 * scale).round() as i32).max(1);
-            let ring = CreatePen(PS_SOLID, ring_w, th.accent);
-            let old_p = SelectObject(mem_dc, ring as HGDIOBJ);
-            let old_b = SelectObject(mem_dc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
-            Ellipse(mem_dc, circle.left, circle.top, circle.right, circle.bottom);
-            SelectObject(mem_dc, old_b);
-            SelectObject(mem_dc, old_p);
-            DeleteObject(ring as HGDIOBJ);
+            canvas.stroke_round_rect_aa(&circle, half, th.accent, 0.90);
         }
         let color = if is_today {
             th.today_text
@@ -1190,17 +1179,15 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         draw_centered(mem_dc, &format!("{}", c.day), &mut dr, font, color);
     }
 
-    // Footer: subtle separator and the selected date caption.
+    // Footer: subtle translucent hairline separator and selected date caption.
     {
-        let div = CreateSolidBrush(th.divider);
-        let mut line = RECT {
-            left: geo.footer.left,
-            top: geo.footer.top - px(4),
-            right: geo.footer.right,
-            bottom: geo.footer.top - px(4) + 1,
-        };
-        FillRect(mem_dc, &mut line, div);
-        DeleteObject(div as HGDIOBJ);
+        canvas.blend_hline(
+            geo.footer.left,
+            geo.footer.right,
+            geo.footer.top - px(4),
+            th.bar_top_border,
+            if th.light { 0.08 } else { 0.09 },
+        );
 
         let sy = st.flyout.selected_year;
         let sm = st.flyout.selected_month;
@@ -1218,9 +1205,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     }
 
     BitBlt(hdc, 0, 0, width, height, mem_dc, 0, 0, SRCCOPY);
-    SelectObject(mem_dc, old_bmp);
-    DeleteObject(bmp as HGDIOBJ);
-    DeleteDC(mem_dc);
+    drop(canvas);
     DeleteObject(f_small as HGDIOBJ);
     DeleteObject(f_body as HGDIOBJ);
     DeleteObject(f_semi as HGDIOBJ);
