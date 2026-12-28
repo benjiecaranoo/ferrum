@@ -1,41 +1,138 @@
 #![windows_subsystem = "windows"]
 #![allow(non_snake_case)]
 
-//! winrust-cleaner: tiny pure-Rust temp & cache analyzer/cleaner.
-//! Scans %TEMP%, Windows\Temp, and Chromium/Edge caches safely.
+//! winrust-cleaner: sleek, pure-Rust disk cleaner with custom double-buffered
+//! Windows 11 theme-aware UI, category checkboxes, dry-run preview, and progress bar.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY_CURRENT_USER, KEY_READ,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const ID_LIST: usize = 301;
-const ID_SCAN: usize = 302;
-const ID_CLEAN: usize = 303;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const HDR_H: i32 = 96;
+const ROW_H: i32 = 42;
+const FOOTER_H: i32 = 54;
 
-const LB_ADDSTRING: u32 = 0x0180;
-const LB_RESETCONTENT: u32 = 0x0184;
-const LBS_NOTIFY: u32 = 0x0001;
-const LBS_NOINTEGRALHEIGHT: u32 = 0x0100;
+const HIT_NONE: i32 = -1;
+const HIT_SCAN: i32 = -2;
+const HIT_TOGGLE_ALL: i32 = -3;
+const HIT_PREVIEW: i32 = -4;
+const HIT_CLEAN: i32 = -5;
 
-static mut STATUS_HWND: HWND = null_mut();
-static mut LIST_HWND: HWND = null_mut();
-static mut FONT_UI: HFONT = null_mut();
-static mut FONT_MONO: HFONT = null_mut();
-static mut BG_BRUSH: HBRUSH = null_mut();
+#[derive(Clone, Copy)]
+struct Palette {
+    bg: u32,
+    card: u32,
+    row_hov: u32,
+    row_sel: u32,
+    border: u32,
+    text: u32,
+    dim: u32,
+    accent: u32,
+    danger: u32,
+    bar_bg: u32,
+    ok: u32,
+}
+
+fn rgb(r: u8, g: u8, b: u8) -> u32 {
+    (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
+}
+
+unsafe fn is_dark_theme() -> bool {
+    let mut hkey = null_mut();
+    let sub = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+    if RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+        return true;
+    }
+    let val_name = wide("AppsUseLightTheme");
+    let mut data: u32 = 0;
+    let mut size: u32 = 4;
+    let mut ty: u32 = 0;
+    let ok = RegQueryValueExW(
+        hkey,
+        val_name.as_ptr(),
+        null_mut(),
+        &mut ty,
+        &mut data as *mut u32 as *mut u8,
+        &mut size,
+    );
+    RegCloseKey(hkey);
+    if ok == 0 { data == 0 } else { true }
+}
+
+fn palette_for(dark: bool) -> Palette {
+    if dark {
+        Palette {
+            bg: rgb(24, 24, 24),
+            card: rgb(36, 36, 36),
+            row_hov: rgb(46, 46, 46),
+            row_sel: rgb(52, 62, 76),
+            border: rgb(56, 56, 56),
+            text: rgb(244, 244, 244),
+            dim: rgb(156, 156, 156),
+            accent: rgb(60, 154, 255),
+            danger: rgb(232, 74, 74),
+            bar_bg: rgb(52, 52, 52),
+            ok: rgb(78, 216, 144),
+        }
+    } else {
+        Palette {
+            bg: rgb(243, 243, 243),
+            card: rgb(252, 252, 252),
+            row_hov: rgb(235, 238, 243),
+            row_sel: rgb(220, 234, 250),
+            border: rgb(218, 222, 228),
+            text: rgb(28, 28, 28),
+            dim: rgb(100, 104, 112),
+            accent: rgb(0, 103, 192),
+            danger: rgb(196, 43, 28),
+            bar_bg: rgb(226, 228, 232),
+            ok: rgb(16, 148, 86),
+        }
+    }
+}
 
 struct Target {
     label: String,
+    desc: String,
     path: PathBuf,
     bytes: u64,
     files: usize,
+    checked: bool,
+}
+
+struct CleanState {
+    pal: Palette,
+    targets: Vec<Target>,
+    status: String,
+    progress: f32,
+    hover: i32,
+    selected: Option<usize>,
+    preview_mode: bool,
 }
 
 thread_local! {
-    static TARGETS: std::cell::RefCell<Vec<Target>> = std::cell::RefCell::new(Vec::new());
+    static STATE: RefCell<CleanState> = RefCell::new(CleanState {
+        pal: palette_for(true),
+        targets: Vec::new(),
+        status: "Ready to scan".to_string(),
+        progress: 0.0,
+        hover: HIT_NONE,
+        selected: None,
+        preview_mode: false,
+    });
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -102,112 +199,361 @@ fn remove_contents(dir: &Path) -> u64 {
     freed
 }
 
-fn candidate_dirs() -> Vec<(&'static str, PathBuf)> {
+fn candidate_dirs() -> Vec<(&'static str, &'static str, PathBuf)> {
     let mut out = Vec::new();
     if let Ok(tmp) = std::env::var("TEMP") {
-        out.push(("User Temp (%TEMP%)", PathBuf::from(tmp)));
+        out.push(("User Temp", "%TEMP% temporary app files", PathBuf::from(tmp)));
     }
-    out.push(("Windows Temp", PathBuf::from("C:\\Windows\\Temp")));
+    out.push(("Windows Temp", "System temporary files", PathBuf::from("C:\\Windows\\Temp")));
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
         let l = PathBuf::from(local);
-        out.push((
-            "Chrome Cache",
-            l.join("Google\\Chrome\\User Data\\Default\\Cache"),
-        ));
-        out.push((
-            "Edge Cache",
-            l.join("Microsoft\\Edge\\User Data\\Default\\Cache"),
-        ));
+        out.push(("Chrome Cache", "Google Chrome web cache", l.join("Google\\Chrome\\User Data\\Default\\Cache")));
+        out.push(("Edge Cache", "Microsoft Edge web cache", l.join("Microsoft\\Edge\\User Data\\Default\\Cache")));
+        out.push(("Shader Cache", "DirectX D3DSCache shaders", l.join("D3DSCache")));
+        out.push(("Crash Dumps", "Local application crash dumps", l.join("CrashDumps")));
     }
+    out.push(("Windows Update Cache", "Downloaded update packages", PathBuf::from("C:\\Windows\\SoftwareDistribution\\Download")));
     out
 }
 
-unsafe fn scan() {
+unsafe fn apply_theme(hwnd: HWND) {
+    let dark = is_dark_theme();
+    STATE.with(|s| s.borrow_mut().pal = palette_for(dark));
+    let flag: i32 = if dark { 1 } else { 0 };
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        20,
+        &flag as *const i32 as *const core::ffi::c_void,
+        std::mem::size_of::<i32>() as u32,
+    );
+}
+
+unsafe fn scan(hwnd: HWND) {
     let mut list = Vec::new();
-    let mut total_bytes = 0u64;
-    let mut total_files = 0usize;
-    for (label, path) in candidate_dirs() {
-        if !path.exists() {
-            continue;
-        }
-        let (bytes, files) = dir_size(&path, 0);
-        total_bytes += bytes;
-        total_files += files;
+    for (label, desc, path) in candidate_dirs() {
+        let (bytes, files) = if path.exists() { dir_size(&path, 0) } else { (0, 0) };
         list.push(Target {
             label: label.to_string(),
+            desc: desc.to_string(),
             path,
             bytes,
             files,
+            checked: bytes > 0,
         });
     }
-    SendMessageW(LIST_HWND, WM_SETREDRAW, 0, 0);
-    SendMessageW(LIST_HWND, LB_RESETCONTENT, 0, 0);
-    for t in &list {
-        let line = format!("{:<24}  {:>10}   ({} files)", t.label, fmt_size(t.bytes), t.files);
-        SendMessageW(LIST_HWND, LB_ADDSTRING, 0, wide(&line).as_ptr() as LPARAM);
-    }
-    SendMessageW(LIST_HWND, WM_SETREDRAW, 1, 0);
-    InvalidateRect(LIST_HWND, null_mut(), TRUE);
-    SetWindowTextW(
-        STATUS_HWND,
-        wide(&format!("Reclaimable: {} ({} files)", fmt_size(total_bytes), total_files)).as_ptr(),
-    );
-    TARGETS.with(|g| *g.borrow_mut() = list);
+    let total_b: u64 = list.iter().filter(|t| t.checked).map(|t| t.bytes).sum();
+    let total_f: usize = list.iter().filter(|t| t.checked).map(|t| t.files).sum();
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.targets = list;
+        s.progress = 0.0;
+        s.preview_mode = false;
+        s.status = format!("Ready · {} reclaimable across {} files", fmt_size(total_b), total_f);
+    });
+    InvalidateRect(hwnd, null_mut(), FALSE);
 }
 
-unsafe fn clean() {
-    let paths: Vec<PathBuf> = TARGETS.with(|g| g.borrow().iter().map(|t| t.path.clone()).collect());
-    let mut freed = 0u64;
-    for p in paths {
-        freed += remove_contents(&p);
+unsafe fn clean_selected(hwnd: HWND) {
+    let selected: Vec<(usize, PathBuf)> = STATE.with(|s| {
+        s.borrow()
+            .targets
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.checked && t.bytes > 0)
+            .map(|(i, t)| (i, t.path.clone()))
+            .collect()
+    });
+    if selected.is_empty() {
+        STATE.with(|s| s.borrow_mut().status = "Nothing selected to clean.".to_string());
+        InvalidateRect(hwnd, null_mut(), FALSE);
+        return;
     }
-    scan();
-    SetWindowTextW(
-        STATUS_HWND,
-        wide(&format!("Cleaned {} safely!", fmt_size(freed))).as_ptr(),
-    );
+    let mut freed = 0u64;
+    let total = selected.len() as f32;
+    for (step, (_, path)) in selected.iter().enumerate() {
+        freed += remove_contents(path);
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.progress = (step + 1) as f32 / total;
+            s.status = format!("Cleaning… freed {}", fmt_size(freed));
+        });
+        paint(hwnd);
+    }
+    scan(hwnd);
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.progress = 1.0;
+        s.status = format!("Cleaned {} safely!", fmt_size(freed));
+    });
+    InvalidateRect(hwnd, null_mut(), FALSE);
+}
+
+fn pt_in(r: &RECT, x: i32, y: i32) -> bool {
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+fn footer_rects(w: i32, h: i32) -> (RECT, RECT, RECT, RECT) {
+    let top = h - FOOTER_H + 10;
+    let bot = h - 12;
+    (
+        RECT { left: 16, top, right: 106, bottom: bot },
+        RECT { left: 116, top, right: 222, bottom: bot },
+        RECT { left: 232, top, right: 326, bottom: bot },
+        RECT { left: w - 156, top, right: w - 16, bottom: bot },
+    )
+}
+
+fn row_rect(w: i32, idx: usize) -> RECT {
+    let top = HDR_H + 10 + idx as i32 * ROW_H;
+    RECT { left: 20, top, right: w - 20, bottom: top + ROW_H - 4 }
+}
+
+fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
+    let (r_scan, r_all, r_prev, r_clean) = footer_rects(w, h);
+    if pt_in(&r_scan, x, y) { return HIT_SCAN; }
+    if pt_in(&r_all, x, y) { return HIT_TOGGLE_ALL; }
+    if pt_in(&r_prev, x, y) { return HIT_PREVIEW; }
+    if pt_in(&r_clean, x, y) { return HIT_CLEAN; }
+    let count = STATE.with(|s| s.borrow().targets.len());
+    for i in 0..count {
+        if pt_in(&row_rect(w, i), x, y) {
+            return i as i32;
+        }
+    }
+    HIT_NONE
+}
+
+unsafe fn round_rect_fill(dc: HDC, r: &RECT, rad: i32, fill: u32, border: Option<u32>) {
+    let br = CreateSolidBrush(fill);
+    let pen = match border {
+        Some(bc) => CreatePen(PS_SOLID, 1, bc),
+        None => GetStockObject(NULL_PEN) as HPEN,
+    };
+    let ob = SelectObject(dc, br as HGDIOBJ);
+    let op = SelectObject(dc, pen as HGDIOBJ);
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, rad * 2, rad * 2);
+    SelectObject(dc, op);
+    SelectObject(dc, ob);
+    DeleteObject(br as HGDIOBJ);
+    if border.is_some() {
+        DeleteObject(pen as HGDIOBJ);
+    }
+}
+
+unsafe fn draw_text(dc: HDC, text: &str, r: &RECT, font: HFONT, color: u32, flags: u32) {
+    let mut rc = *r;
+    let buf = wide(text);
+    let of = SelectObject(dc, font as HGDIOBJ);
+    let oc = SetTextColor(dc, color);
+    SetBkMode(dc, TRANSPARENT as i32);
+    DrawTextW(dc, buf.as_ptr(), buf.len() as i32 - 1, &mut rc, flags | DT_NOPREFIX);
+    SelectObject(dc, of);
+    SetTextColor(dc, oc);
+}
+
+unsafe fn make_font(px: i32, weight: i32, face: &str) -> HFONT {
+    CreateFontW(
+        -px, 0, 0, 0, weight, 0, 0, 0,
+        DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32,
+        CLEARTYPE_QUALITY as u32, DEFAULT_PITCH as u32, wide(face).as_ptr(),
+    )
+}
+
+unsafe fn paint(hwnd: HWND) {
+    let mut ps: PAINTSTRUCT = std::mem::zeroed();
+    let hdc = BeginPaint(hwnd, &mut ps);
+    if hdc.is_null() {
+        return;
+    }
+    let mut rc: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut rc);
+    let w = rc.right - rc.left;
+    let h = rc.bottom - rc.top;
+    if w <= 0 || h <= 0 {
+        EndPaint(hwnd, &ps);
+        return;
+    }
+
+    let mem = CreateCompatibleDC(hdc);
+    let bmp = CreateCompatibleBitmap(hdc, w, h);
+    let old_bmp = SelectObject(mem, bmp as HGDIOBJ);
+
+    let f_big = make_font(24, 600, "Segoe UI");
+    let f_semi = make_font(13, 600, "Segoe UI");
+    let f_ui = make_font(13, 400, "Segoe UI");
+    let f_small = make_font(11, 400, "Segoe UI");
+    let f_mono = make_font(12, 400, "Consolas");
+
+    STATE.with(|s| {
+        let s = s.borrow();
+        let pal = s.pal;
+
+        let bg = CreateSolidBrush(pal.bg);
+        FillRect(mem, &rc, bg);
+        DeleteObject(bg as HGDIOBJ);
+
+        // Summary header card
+        let hdr = RECT { left: 16, top: 12, right: w - 16, bottom: HDR_H - 4 };
+        round_rect_fill(mem, &hdr, 10, pal.card, Some(pal.border));
+
+        let sel_bytes: u64 = s.targets.iter().filter(|t| t.checked).map(|t| t.bytes).sum();
+        let sel_files: usize = s.targets.iter().filter(|t| t.checked).map(|t| t.files).sum();
+        draw_text(mem, "Reclaimable space", &RECT { left: 30, top: 22, right: w - 200, bottom: 40 }, f_small, pal.dim, DT_SINGLELINE | DT_LEFT);
+        draw_text(mem, &fmt_size(sel_bytes), &RECT { left: 30, top: 36, right: 260, bottom: 68 }, f_big, pal.accent, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        draw_text(mem, &s.status, &RECT { left: 190, top: 44, right: w - 30, bottom: 66 }, f_ui, if s.progress >= 1.0 { pal.ok } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS);
+
+        let track = RECT { left: 30, top: hdr.bottom - 18, right: w - 30, bottom: hdr.bottom - 12 };
+        round_rect_fill(mem, &track, 3, pal.bar_bg, None);
+        let fill_frac = if s.progress > 0.0 {
+            s.progress
+        } else {
+            let max_b: u64 = s.targets.iter().map(|t| t.bytes).sum();
+            if max_b > 0 { sel_bytes as f32 / max_b as f32 } else { 0.0 }
+        };
+        let fw = ((track.right - track.left) as f32 * fill_frac.clamp(0.0, 1.0)).round() as i32;
+        if fw > 0 {
+            round_rect_fill(mem, &RECT { right: (track.left + fw).min(track.right), ..track }, 3, if s.progress >= 1.0 { pal.ok } else { pal.accent }, None);
+        }
+
+        // Category rows panel
+        let panel = RECT { left: 16, top: HDR_H + 4, right: w - 16, bottom: h - FOOTER_H - 2 };
+        round_rect_fill(mem, &panel, 8, pal.card, Some(pal.border));
+
+        for (i, t) in s.targets.iter().enumerate() {
+            let r = row_rect(w, i);
+            let is_hov = s.hover == i as i32;
+            let is_sel = s.selected == Some(i);
+            if is_sel {
+                round_rect_fill(mem, &r, 6, pal.row_sel, None);
+            } else if is_hov {
+                round_rect_fill(mem, &r, 6, pal.row_hov, None);
+            }
+
+            // Checkbox
+            let cb = RECT { left: r.left + 10, top: r.top + 10, right: r.left + 28, bottom: r.top + 28 };
+            round_rect_fill(mem, &cb, 4, if t.checked { pal.accent } else { pal.bg }, Some(if t.checked { pal.accent } else { pal.border }));
+            if t.checked {
+                draw_text(mem, "✓", &cb, f_semi, rgb(255, 255, 255), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            }
+
+            draw_text(mem, &t.label, &RECT { left: cb.right + 12, top: r.top + 3, right: w - 160, bottom: r.top + 21 }, f_semi, pal.text, DT_SINGLELINE | DT_LEFT);
+            let sub_line = if s.preview_mode {
+                format!("{}", t.path.to_string_lossy())
+            } else {
+                format!("{}  ·  {} files", t.desc, t.files)
+            };
+            draw_text(mem, &sub_line, &RECT { left: cb.right + 12, top: r.top + 20, right: w - 160, bottom: r.bottom - 2 }, f_small, pal.dim, DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS);
+            draw_text(mem, &fmt_size(t.bytes), &RECT { left: w - 150, top: r.top, right: r.right - 12, bottom: r.bottom }, f_mono, if t.bytes > 0 { pal.text } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+        }
+
+        // Footer buttons
+        let (r_scan, r_all, r_prev, r_clean) = footer_rects(w, h);
+        round_rect_fill(mem, &r_scan, 6, if s.hover == HIT_SCAN { pal.row_sel } else { pal.card }, Some(pal.border));
+        draw_text(mem, "Scan", &r_scan, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+
+        let all_checked = !s.targets.is_empty() && s.targets.iter().all(|t| t.checked);
+        round_rect_fill(mem, &r_all, 6, if s.hover == HIT_TOGGLE_ALL { pal.row_sel } else { pal.card }, Some(pal.border));
+        draw_text(mem, if all_checked { "Select none" } else { "Select all" }, &r_all, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+
+        round_rect_fill(mem, &r_prev, 6, if s.preview_mode { pal.row_sel } else if s.hover == HIT_PREVIEW { pal.row_hov } else { pal.card }, Some(if s.preview_mode { pal.accent } else { pal.border }));
+        draw_text(mem, if s.preview_mode { "Hide paths" } else { "Preview" }, &r_prev, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+
+        let can_clean = sel_files > 0 || sel_bytes > 0;
+        let c_bg = if can_clean && s.hover == HIT_CLEAN { pal.danger } else if can_clean { pal.accent } else { pal.card };
+        let c_fg = if can_clean { rgb(255, 255, 255) } else { pal.dim };
+        round_rect_fill(mem, &r_clean, 6, c_bg, Some(if can_clean { c_bg } else { pal.border }));
+        draw_text(mem, "Clean Selected", &r_clean, f_semi, c_fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+    });
+
+    BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+    for f in [f_big, f_semi, f_ui, f_small, f_mono] {
+        DeleteObject(f as HGDIOBJ);
+    }
+    SelectObject(mem, old_bmp);
+    DeleteObject(bmp as HGDIOBJ);
+    DeleteDC(mem);
+    EndPaint(hwnd, &ps);
 }
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_CREATE => {
-            let dark: i32 = 1;
-            let _ = windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
-                hwnd,
-                20,
-                &dark as *const i32 as *const core::ffi::c_void,
-                std::mem::size_of::<i32>() as u32,
-            );
-            let hinst = GetModuleHandleW(null_mut());
-            BG_BRUSH = CreateSolidBrush(0x00202020);
-            FONT_UI = CreateFontW(-14, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, CLEARTYPE_QUALITY as u32, DEFAULT_PITCH as u32, wide("Segoe UI").as_ptr());
-            FONT_MONO = CreateFontW(-13, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, CLEARTYPE_QUALITY as u32, FIXED_PITCH as u32, wide("Consolas").as_ptr());
-
-            STATUS_HWND = CreateWindowExW(0, wide("STATIC").as_ptr(), wide("Ready to scan").as_ptr(), WS_CHILD | WS_VISIBLE, 12, 12, 500, 22, hwnd, null_mut(), hinst, null_mut());
-            SendMessageW(STATUS_HWND, WM_SETFONT, FONT_UI as WPARAM, 1);
-
-            LIST_HWND = CreateWindowExW(WS_EX_CLIENTEDGE, wide("LISTBOX").as_ptr(), wide("").as_ptr(), WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, 12, 42, 520, 210, hwnd, ID_LIST as HMENU, hinst, null_mut());
-            SendMessageW(LIST_HWND, WM_SETFONT, FONT_MONO as WPARAM, 1);
-
-            let b1 = CreateWindowExW(0, wide("BUTTON").as_ptr(), wide("Scan").as_ptr(), WS_CHILD | WS_VISIBLE, 12, 262, 96, 30, hwnd, ID_SCAN as HMENU, hinst, null_mut());
-            SendMessageW(b1, WM_SETFONT, FONT_UI as WPARAM, 1);
-
-            let b2 = CreateWindowExW(0, wide("BUTTON").as_ptr(), wide("Clean All").as_ptr(), WS_CHILD | WS_VISIBLE, 118, 262, 110, 30, hwnd, ID_CLEAN as HMENU, hinst, null_mut());
-            SendMessageW(b2, WM_SETFONT, FONT_UI as WPARAM, 1);
-
-            scan();
+            apply_theme(hwnd);
+            scan(hwnd);
             0
         }
-        WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX => {
-            let hdc = wparam as HDC;
-            SetTextColor(hdc, 0x00F2F2F2);
-            SetBkColor(hdc, 0x00202020);
-            BG_BRUSH as LRESULT
+        WM_SETTINGCHANGE => {
+            apply_theme(hwnd);
+            InvalidateRect(hwnd, null_mut(), FALSE);
+            0
         }
-        WM_COMMAND => {
-            match (wparam & 0xFFFF) as usize {
-                ID_SCAN => scan(),
-                ID_CLEAN => clean(),
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            paint(hwnd);
+            0
+        }
+        WM_MOUSEMOVE => {
+            let x = (lparam & 0xFFFF) as i16 as i32;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+            let h = hit_test(rc.right, rc.bottom, x, y);
+            let changed = STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                if s.hover != h { s.hover = h; true } else { false }
+            });
+            if changed {
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            }
+            let mut tme: TRACKMOUSEEVENT = std::mem::zeroed();
+            tme.cbSize = std::mem::size_of::<TRACKMOUSEEVENT>() as u32;
+            tme.dwFlags = TME_LEAVE;
+            tme.hwndTrack = hwnd;
+            TrackMouseEvent(&mut tme);
+            0
+        }
+        WM_MOUSELEAVE => {
+            STATE.with(|s| s.borrow_mut().hover = HIT_NONE);
+            InvalidateRect(hwnd, null_mut(), FALSE);
+            0
+        }
+        WM_LBUTTONDOWN => {
+            let x = (lparam & 0xFFFF) as i16 as i32;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+            let h = hit_test(rc.right, rc.bottom, x, y);
+            match h {
+                HIT_SCAN => scan(hwnd),
+                HIT_TOGGLE_ALL => {
+                    STATE.with(|s| {
+                        let mut s = s.borrow_mut();
+                        let next = !s.targets.iter().all(|t| t.checked);
+                        for t in &mut s.targets {
+                            t.checked = next;
+                        }
+                    });
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                }
+                HIT_PREVIEW => {
+                    STATE.with(|s| {
+                        let mut s = s.borrow_mut();
+                        s.preview_mode = !s.preview_mode;
+                    });
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                }
+                HIT_CLEAN => clean_selected(hwnd),
+                idx if idx >= 0 => {
+                    STATE.with(|s| {
+                        let mut s = s.borrow_mut();
+                        let i = idx as usize;
+                        s.selected = Some(i);
+                        if let Some(t) = s.targets.get_mut(i) {
+                            t.checked = !t.checked;
+                        }
+                    });
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                }
                 _ => {}
             }
             0
@@ -233,7 +579,7 @@ fn main() {
             hInstance: hinst,
             hIcon: null_mut(),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-            hbrBackground: CreateSolidBrush(0x00181818),
+            hbrBackground: null_mut(),
             lpszMenuName: null_mut(),
             lpszClassName: cls.as_ptr(),
             hIconSm: null_mut(),
@@ -244,8 +590,14 @@ fn main() {
             cls.as_ptr(),
             wide("WinRust Disk Cleaner").as_ptr(),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
-            CW_USEDEFAULT, CW_USEDEFAULT, 560, 345,
-            null_mut(), null_mut(), hinst, null_mut(),
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            660,
+            490,
+            null_mut(),
+            null_mut(),
+            hinst,
+            null_mut(),
         );
         if hwnd.is_null() {
             return;
