@@ -1137,6 +1137,37 @@ unsafe fn draw_grid_label(
     }
 }
 
+/// Draw a crisp 1.25 px chevron icon centred on (cx, cy) so it aligns
+/// pixel-perfectly with single-line text at every DPI (unlike U+2304).
+unsafe fn draw_inline_chevron(dc: HDC, cx: i32, cy: i32, s: i32, color: u32, mode: u8) {
+    let pen = CreatePen(PS_SOLID, (s / 4).max(1), color);
+    let old = SelectObject(dc, pen as HGDIOBJ);
+    let hw = s;
+    let hh = (s * 5) / 8;
+    match mode {
+        // Down chevron.
+        0 => {
+            MoveToEx(dc, cx - hw, cy - hh / 2, null_mut());
+            LineTo(dc, cx, cy + hh - hh / 2);
+            LineTo(dc, cx + hw + 1, cy - hh / 2 - 1);
+        }
+        // Right chevron.
+        1 => {
+            MoveToEx(dc, cx - hh / 2, cy - hw, null_mut());
+            LineTo(dc, cx + hh - hh / 2, cy);
+            LineTo(dc, cx - hh / 2 - 1, cy + hw + 1);
+        }
+        // Left chevron.
+        _ => {
+            MoveToEx(dc, cx + hh / 2, cy - hw, null_mut());
+            LineTo(dc, cx - hh + hh / 2, cy);
+            LineTo(dc, cx + hh / 2 + 1, cy + hw + 1);
+        }
+    }
+    SelectObject(dc, old);
+    DeleteObject(pen as HGDIOBJ);
+}
+
 unsafe fn fill_ellipse(dc: HDC, rect: &RECT, color: u32) {
     let brush = CreateSolidBrush(color);
     let old_b = SelectObject(dc, brush as HGDIOBJ);
@@ -1283,28 +1314,31 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     );
     if st.start.query.is_empty() {
         let r = lay.all_btn;
-        if st.start.hover == HOVER_ALL {
+        let hov = st.start.hover == HOVER_ALL;
+        if hov {
             canvas.blend_round_rect(&r, px(5), th.bar_hover, 0.12);
         }
-        let label = if st.start.all_apps {
-            "\u{2039}  Back"
+        let col = if hov { th.text } else { th.text_dim };
+        let cy = (r.top + r.bottom) / 2;
+        if st.start.all_apps {
+            let mut br = RECT {
+                left: r.left + px(22),
+                top: r.top,
+                right: r.right - px(10),
+                bottom: r.bottom,
+            };
+            draw_text_flags(dc, "Back", &mut br, font_body, col, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+            draw_inline_chevron(dc, r.right - px(46), cy, px(4), col, 2);
         } else {
-            "Show all  \u{2304}"
-        };
-        let mut br = RECT {
-            left: r.left + px(4),
-            top: r.top,
-            right: r.right - px(8),
-            bottom: r.bottom,
-        };
-        draw_text_flags(
-            dc,
-            label,
-            &mut br,
-            font_body,
-            if st.start.hover == HOVER_ALL { th.text } else { th.text_dim },
-            DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
-        );
+            let mut br = RECT {
+                left: r.left + px(4),
+                top: r.top,
+                right: r.right - px(24),
+                bottom: r.bottom,
+            };
+            draw_text_flags(dc, "Show all", &mut br, font_body, col, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+            draw_inline_chevron(dc, r.right - px(13), cy, px(4), col, 0);
+        }
     }
 
     // Content: grid of apps, alphabetical list, or search results.
@@ -1463,18 +1497,22 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             DT_SINGLELINE | DT_VCENTER | DT_LEFT,
         );
         let mut r_all = rec_all_btn(&lay, scale);
-        if st.start.hover == HOVER_ALL {
+        let hov = st.start.hover == HOVER_ALL;
+        if hov {
             canvas.blend_round_rect(&r_all, px(5), th.bar_hover, 0.12);
         }
-        r_all.right -= px(8);
+        let col = if hov { th.text } else { th.text_dim };
+        let cy = (r_all.top + r_all.bottom) / 2;
+        r_all.right -= px(24);
         draw_text_flags(
             dc,
-            "Show all  \u{203a}",
+            "Show all",
             &mut r_all,
             font_body,
-            if st.start.hover == HOVER_ALL { th.text } else { th.text_dim },
+            col,
             DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
         );
+        draw_inline_chevron(dc, lay.rec_heading.right - px(13), cy, px(4), col, 1);
         let rec_w = (lay.rec_content.right - lay.rec_content.left) / 3;
         let rec_h = (lay.rec_content.bottom - lay.rec_content.top) / 2;
         for slot in 0..6usize {
@@ -1558,16 +1596,24 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         let mut c_view = RECT {
             left: lay.cat_heading.right - px(140),
             top: lay.cat_heading.top,
-            right: lay.cat_heading.right,
+            right: lay.cat_heading.right - px(24),
             bottom: lay.cat_heading.bottom,
         };
         draw_text_flags(
             dc,
-            "View: Category  \u{2304}",
+            "View: Category",
             &mut c_view,
             font_body,
             th.text_dim,
             DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
+        );
+        draw_inline_chevron(
+            dc,
+            lay.cat_heading.right - px(13),
+            (lay.cat_heading.top + lay.cat_heading.bottom) / 2,
+            px(4),
+            th.text_dim,
+            0,
         );
         let card_labels = ["Productivity", "Developer Tools", "Other", "Utilities & Tools"];
         let card_gap = px(12);
