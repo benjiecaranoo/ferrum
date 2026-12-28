@@ -178,7 +178,8 @@ unsafe extern "system" fn wnd_proc(
             }
             0
         }
-        WM_RBUTTONDOWN => {
+        WM_RBUTTONDOWN => 0,
+        WM_RBUTTONUP => {
             let (x, y) = point(lparam);
             let mut pt = POINT { x, y };
             ClientToScreen(hwnd, &mut pt);
@@ -1436,10 +1437,11 @@ unsafe fn interact_tray_icon(
                 let w = win_rc.right - win_rc.left;
                 let h = win_rc.bottom - win_rc.top;
                 if rel_x > 0 && rel_x < w && rel_y > 0 && rel_y < h {
-                    // Make the shell overflow window 100% invisible so nothing flashes.
+                    // Use alpha = 1 (effectively invisible) instead of 0 so
+                    // DWM/XAML always routes real mouse hit-testing to the icon.
                     let orig_ex = GetWindowLongW(ov, GWL_EXSTYLE);
                     SetWindowLongW(ov, GWL_EXSTYLE, orig_ex | WS_EX_LAYERED as i32);
-                    SetLayeredWindowAttributes(ov, 0, 0, LWA_ALPHA);
+                    SetLayeredWindowAttributes(ov, 0, 1, LWA_ALPHA);
                     SetWindowPos(
                         ov,
                         HWND_TOPMOST,
@@ -1449,26 +1451,29 @@ unsafe fn interact_tray_icon(
                         0,
                         SWP_NOSIZE | SWP_SHOWWINDOW,
                     );
+                    SetForegroundWindow(ov);
                     SetCursorPos(screen_x, screen_y);
-                    Sleep(20);
+                    Sleep(50);
                     match kind {
                         ClickKind::Left => {
                             mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+                            Sleep(15);
                             mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
                         }
                         ClickKind::DoubleLeft => {
                             mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
                             mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
-                            Sleep(25);
+                            Sleep(35);
                             mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
                             mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
                         }
                         ClickKind::Right => {
                             mouse_event(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, 0);
+                            Sleep(15);
                             mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0);
                         }
                     }
-                    Sleep(60);
+                    Sleep(if matches!(kind, ClickKind::Right) { 180 } else { 80 });
                     ShowWindow(ov, SW_HIDE);
                     SetLayeredWindowAttributes(ov, 0, 255, LWA_ALPHA);
                     SetWindowLongW(ov, GWL_EXSTYLE, orig_ex);
