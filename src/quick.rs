@@ -50,6 +50,7 @@ const HOVER_SUB_MORE: i32 = -11;
 const HOVER_SUB_WIFI_TOGGLE: i32 = -12;
 const HOVER_PW_CONNECT: i32 = -13;
 const HOVER_PW_CANCEL: i32 = -14;
+const HOVER_SUB_BT_TOGGLE: i32 = -15;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum QuickView {
@@ -118,9 +119,14 @@ static AIRPLANE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 static BT_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 static HAS_BATTERY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static WIFI_CONNECTING: std::sync::OnceLock<std::sync::Mutex<String>> = std::sync::OnceLock::new();
+static BT_CONNECTING: std::sync::OnceLock<std::sync::Mutex<String>> = std::sync::OnceLock::new();
 
 fn wifi_connecting() -> &'static std::sync::Mutex<String> {
     WIFI_CONNECTING.get_or_init(|| std::sync::Mutex::new(String::new()))
+}
+
+fn bt_connecting() -> &'static std::sync::Mutex<String> {
+    BT_CONNECTING.get_or_init(|| std::sync::Mutex::new(String::new()))
 }
 
 pub fn has_battery() -> bool {
@@ -1063,7 +1069,7 @@ fn sub_hit(view: QuickView, width: i32, height: i32, scale: f64, x: i32, y: i32)
         }
         return HOVER_NONE;
     }
-    if view == QuickView::Wifi {
+    if view == QuickView::Wifi || view == QuickView::Bluetooth {
         let tog_rc = RECT {
             left: width - px(62),
             top: px(14),
@@ -1071,7 +1077,11 @@ fn sub_hit(view: QuickView, width: i32, height: i32, scale: f64, x: i32, y: i32)
             bottom: px(38),
         };
         if point_in(&tog_rc, x, y) {
-            return HOVER_SUB_WIFI_TOGGLE;
+            return if view == QuickView::Wifi {
+                HOVER_SUB_WIFI_TOGGLE
+            } else {
+                HOVER_SUB_BT_TOGGLE
+            };
         }
     }
     let footer_top = height - px(44);
@@ -1174,6 +1184,12 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> QuickAction {
                     InvalidateRect(hwnd, null_mut(), FALSE);
                 }
             }
+            HOVER_SUB_BT_TOGGLE => {
+                let next = !BT_ON.load(std::sync::atomic::Ordering::Relaxed);
+                BT_ON.store(next, std::sync::atomic::Ordering::Relaxed);
+                set_bluetooth_async(hwnd, next);
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            }
             HOVER_SUB_MORE => {
                 return QuickAction::OpenUri(match view {
                     QuickView::Wifi => {
@@ -1209,7 +1225,14 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> QuickAction {
                     }
                 }
                 QuickView::Bluetooth => {
-                    return QuickAction::OpenUri("ms-settings:bluetooth");
+                    let name = SUB.with(|s| s.borrow().bt_list.get(idx as usize).map(|b| b.name.clone()));
+                    if let Some(dev_name) = name {
+                        if let Ok(mut g) = bt_connecting().lock() {
+                            *g = dev_name.clone();
+                        }
+                        connect_bt_async(hwnd, dev_name);
+                        InvalidateRect(hwnd, null_mut(), FALSE);
+                    }
                 }
                 QuickView::Sound => {
                     let id = SUB.with(|s| s.borrow().audio_list.get(idx as usize).map(|a| a.id.clone()));
@@ -2167,14 +2190,18 @@ unsafe fn paint_sub_view(
         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
     );
 
-    if view == QuickView::Wifi {
+    if view == QuickView::Wifi || view == QuickView::Bluetooth {
         let tog_rc = RECT {
             left: width - px(62),
             top: px(14),
             right: width - px(18),
             bottom: px(38),
         };
-        let on = st.quick.wifi_on;
+        let on = if view == QuickView::Wifi {
+            st.quick.wifi_on
+        } else {
+            BT_ON.load(std::sync::atomic::Ordering::Relaxed)
+        };
         let bg = if on {
             accent
         } else if th.light {
@@ -2350,11 +2377,23 @@ unsafe fn paint_sub_view(
                     })
                     .collect()
             }
-            QuickView::Bluetooth => sub
-                .bt_list
-                .iter()
-                .map(|b| (b.name.clone(), "Paired".to_string(), false, glyphs::BLUETOOTH))
-                .collect(),
+            QuickView::Bluetooth => {
+                let connecting = bt_connecting()
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                sub.bt_list
+                    .iter()
+                    .map(|b| {
+                        let subtxt = if !connecting.is_empty() && b.name == connecting {
+                            "Connecting…".to_string()
+                        } else {
+                            "Paired · Click to connect".to_string()
+                        };
+                        (b.name.clone(), subtxt, false, glyphs::BLUETOOTH)
+                    })
+                    .collect()
+            }
             QuickView::Sound => sub
                 .audio_list
                 .iter()
@@ -2383,7 +2422,13 @@ unsafe fn paint_sub_view(
                     "No Wi-Fi networks found"
                 }
             }
-            QuickView::Bluetooth => "No paired Bluetooth devices",
+            QuickView::Bluetooth => {
+                if !BT_ON.load(std::sync::atomic::Ordering::Relaxed) {
+                    "Bluetooth is turned off"
+                } else {
+                    "No paired Bluetooth devices"
+                }
+            }
             QuickView::Sound => "No audio output devices",
             QuickView::Main | QuickView::WifiPassword => "",
         };
@@ -2678,6 +2723,33 @@ fn disconnect_wifi_async(hwnd: HWND) {
             let h = hw as HWND;
             if !h.is_null() {
                 PostMessageW(h, WM_WIFI_REFRESH, 0, 0);
+            }
+        }
+    });
+}
+
+fn connect_bt_async(hwnd: HWND, name: String) {
+    let hw = hwnd as usize;
+    std::thread::spawn(move || {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let escaped = name.replace('\'', "''");
+        let script = format!(
+            "Add-Type -AssemblyName System.Runtime.WindowsRuntime; $d = Get-PnpDevice -Class Bluetooth | Where-Object {{ $_.FriendlyName -eq '{}' }} | Select-Object -First 1; if($d -and $d.Status -ne 'OK'){{ Enable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false -ErrorAction SilentlyContinue }}",
+            escaped
+        );
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        if let Ok(mut g) = bt_connecting().lock() {
+            g.clear();
+        }
+        unsafe {
+            let h = hw as HWND;
+            if !h.is_null() {
+                InvalidateRect(h, null_mut(), FALSE);
             }
         }
     });
