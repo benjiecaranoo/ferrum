@@ -25,12 +25,12 @@ use windows_sys::Win32::System::Registry::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DELETE,
-    VK_DOWN, VK_ESCAPE, VK_F2, VK_RETURN, VK_SHIFT, VK_UP,
+    VK_DOWN, VK_ESCAPE, VK_F2, VK_MENU, VK_RETURN, VK_SHIFT, VK_UP,
 };
 use windows_sys::Win32::UI::Shell::{
-    SHFileOperationW, SHGetFileInfoW, ShellExecuteW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT,
-    FO_DELETE, SHFILEINFOW, SHFILEOPSTRUCTW, SHGFI_ICON, SHGFI_SMALLICON, SHGFI_TYPENAME,
-    SHGFI_USEFILEATTRIBUTES,
+    SHFileOperationW, SHGetFileInfoW, SHObjectProperties, ShellExecuteW, FOF_ALLOWUNDO,
+    FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE, SHFILEINFOW, SHFILEOPSTRUCTW, SHGFI_ICON,
+    SHGFI_SMALLICON, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SHOP_FILEPATH,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -78,6 +78,8 @@ const CMD_COPY_PATH: usize = 7;
 const CMD_RENAME: usize = 8;
 const CMD_DELETE: usize = 9;
 const CMD_NEW_FOLDER: usize = 10;
+const CMD_NEW_TXT: usize = 11;
+const CMD_PROPERTIES: usize = 12;
 
 #[derive(Clone, Copy)]
 struct Palette {
@@ -1100,8 +1102,11 @@ unsafe fn show_context_menu(hwnd: HWND) {
         AppendMenuW(menu, MF_STRING, CMD_RENAME, wide("Rename  (F2)").as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
         AppendMenuW(menu, MF_STRING, CMD_DELETE, wide("Move to Recycle Bin  (Del)").as_ptr());
+        AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+        AppendMenuW(menu, MF_STRING, CMD_PROPERTIES, wide("Properties  (Alt+Enter)").as_ptr());
     } else {
         AppendMenuW(menu, MF_STRING, CMD_NEW_FOLDER, wide("New folder").as_ptr());
+        AppendMenuW(menu, MF_STRING, CMD_NEW_TXT, wide("New Text Document").as_ptr());
         if has_clip { AppendMenuW(menu, MF_STRING, CMD_PASTE_ITEM, wide("Paste  (Ctrl+V)").as_ptr()); }
     }
 
@@ -1114,6 +1119,10 @@ unsafe fn show_context_menu(hwnd: HWND) {
 
     match (cmd, picked) {
         (CMD_NEW_FOLDER, _) => create_new_folder(hwnd),
+        (CMD_NEW_TXT, _) => create_new_txt(hwnd),
+        (CMD_PROPERTIES, Some(e)) => {
+            let _ = SHObjectProperties(hwnd, SHOP_FILEPATH as u32, wide(&e.path.to_string_lossy()).as_ptr(), null_mut());
+        }
         (CMD_PASTE_ITEM, _) => paste_clip(hwnd),
         (CMD_OPEN, Some(e)) => { open_entry(&e); InvalidateRect(hwnd, null_mut(), FALSE); }
         (CMD_NEW_TAB, Some(e)) => { open_new_tab(Location::Dir(e.path)); InvalidateRect(hwnd, null_mut(), FALSE); }
@@ -1135,6 +1144,21 @@ unsafe fn show_context_menu(hwnd: HWND) {
             InvalidateRect(hwnd, null_mut(), FALSE);
         }
         _ => {}
+    }
+}
+
+unsafe fn create_new_txt(hwnd: HWND) {
+    let cur = STATE.with(|s| match s.borrow().tabs.get(s.borrow().active_tab).map(|t| &t.loc) {
+        Some(Location::Dir(d)) => Some(d.clone()),
+        _ => None,
+    });
+    if let Some(dir) = cur {
+        let mut name = "New Text Document.txt".to_string();
+        let mut i = 2;
+        while dir.join(&name).exists() { name = format!("New Text Document ({}).txt", i); i += 1; }
+        let _ = std::fs::write(dir.join(&name), "");
+        navigate_active(Location::Dir(dir), false);
+        InvalidateRect(hwnd, null_mut(), FALSE);
     }
 }
 
@@ -1378,8 +1402,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     VK_UP => { STATE.with(|s| { let mut s = s.borrow_mut(); let ai = s.active_tab; if let Some(t) = s.tabs.get_mut(ai) { if t.selected > 0 { t.selected -= 1; } if t.selected < t.scroll { t.scroll = t.selected; } } }); InvalidateRect(hwnd, null_mut(), FALSE); }
                     VK_DOWN => { STATE.with(|s| { let mut s = s.borrow_mut(); let ai = s.active_tab; if let Some(t) = s.tabs.get_mut(ai) { if t.selected < t.filtered.len() as i32 - 1 { t.selected += 1; } } }); InvalidateRect(hwnd, null_mut(), FALSE); }
                     VK_RETURN => {
+                        let alt = (GetKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
                         let picked = STATE.with(|s| { let s = s.borrow(); let t = s.tabs.get(s.active_tab)?; let ei = *t.filtered.get(t.selected.max(0) as usize)?; t.entries.get(ei).cloned() });
-                        if let Some(e) = picked { open_entry(&e); InvalidateRect(hwnd, null_mut(), FALSE); }
+                        if let Some(e) = picked {
+                            if alt {
+                                let _ = SHObjectProperties(hwnd, SHOP_FILEPATH as u32, wide(&e.path.to_string_lossy()).as_ptr(), null_mut());
+                            } else {
+                                open_entry(&e);
+                                InvalidateRect(hwnd, null_mut(), FALSE);
+                            }
+                        }
                     }
                     VK_BACK => {
                         let parent = STATE.with(|s| match s.borrow().tabs.get(s.borrow().active_tab).map(|t| &t.loc) {
