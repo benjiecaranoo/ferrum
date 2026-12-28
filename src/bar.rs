@@ -1629,11 +1629,29 @@ pub fn reorder_entries(st: &mut AppState, bar_index: usize, from: usize, to: usi
     if from == to {
         return;
     }
-    let bar = &mut st.bars[bar_index];
-    if from >= bar.entries.len() || to >= bar.entries.len() {
-        return;
+    let (pa, pb) = {
+        let bar = &mut st.bars[bar_index];
+        if from >= bar.entries.len() || to >= bar.entries.len() {
+            return;
+        }
+        let pa = bar.entries[from].pin;
+        let pb = bar.entries[to].pin;
+        bar.entries.swap(from, to);
+        (pa, pb)
+    };
+    if let (Some(ia), Some(ib)) = (pa, pb) {
+        if ia < st.pins.len() && ib < st.pins.len() && ia != ib {
+            st.pins.swap(ia, ib);
+            // Keep pin indices aligned with the swapped `st.pins` slots.
+            for e in &mut st.bars[bar_index].entries {
+                if e.pin == Some(ia) {
+                    e.pin = Some(ib);
+                } else if e.pin == Some(ib) {
+                    e.pin = Some(ia);
+                }
+            }
+        }
     }
-    bar.entries.swap(from, to);
 }
 
 pub unsafe fn activate_entry(st: &mut AppState, bar_index: usize, slot: usize) {
@@ -1851,6 +1869,9 @@ pub unsafe fn on_left_up(st: &mut AppState, bar_index: usize, x: i32, y: i32) {
                 if slot == drag.from {
                     activate_entry(st, bar_index, slot);
                 }
+            }
+            if drag.to != drag.from {
+                st.save_pins();
             }
         }
     }
