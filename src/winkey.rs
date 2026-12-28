@@ -3,13 +3,14 @@
 //! A standalone press of the Windows key toggles our own Start menu instead
 //! of the shell's, and plain Win+S opens our Search panel.
 //!
-//! To prevent Windows from ever getting `VK_LWIN`/`VK_RWIN` stuck held down
-//! (which turns every subsequent keystroke into a Win+<key> shortcut like
-//! Win+E opening File Explorer), we **never swallow the Windows key-up**:
-//! instead, we inject a harmless unassigned key (`0xE8`) down+up right before
-//! letting the real Windows key-up pass through. That cancels Windows' own
-//! Start menu activation while guaranteeing the OS sees the Windows key
-//! release cleanly.
+//! To cancel Windows' built-in Start menu without ever leaving `VK_LWIN` or
+//! `VK_RWIN` stuck held down:
+//! 1. Clear `WIN_VK` to 0 so the hook lets the synthetic key-up pass through.
+//! 2. Inject a harmless unassigned key (`0xE8`) down+up followed immediately
+//!    by the real `vk` key-up. Windows sees another key before `vk` released
+//!    (so built-in Start does NOT open), and sees `vk` released cleanly (so
+//!    subsequent keys like `E` never turn into `Win+E`).
+//! 3. Swallow the raw `vk` key-up (`return 1`) so it cannot race `0xE8`.
 
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -26,11 +27,8 @@ pub const WM_WINKEY_SEARCH: u32 = WM_APP + 0x61;
 
 /// Virtual-key code of the S key, the one Win shortcut we claim.
 const VK_S_CODE: u32 = 0x53;
-/// Unassigned virtual key used to suppress the shell's Start activation
-/// without swallowing the Windows key-up event.
+/// Unassigned virtual key used to suppress the shell's Start activation.
 const VK_DUMMY_MASK: u8 = 0xE8;
-/// `KBDLLHOOKSTRUCT::flags` bit indicating a synthetic/injected keystroke.
-const LLKHF_INJECTED_FLAG: u32 = 0x10;
 
 static HOOK: AtomicUsize = AtomicUsize::new(0);
 static TARGET: AtomicUsize = AtomicUsize::new(0);
@@ -49,25 +47,25 @@ fn modifier_held() -> bool {
     }
 }
 
-/// Tap a harmless unassigned key so Windows treats the current Windows-key
-/// chord as handled and does NOT open its built-in Start menu on key-up.
-unsafe fn mask_win_key() {
+/// Cancel built-in Start and release the Windows key cleanly.
+unsafe fn release_win_masked(vk: u32) {
     keybd_event(VK_DUMMY_MASK, 0, 0, 0);
     keybd_event(VK_DUMMY_MASK, 0, KEYEVENTF_KEYUP, 0);
+    keybd_event(vk as u8, 0, KEYEVENTF_KEYUP, 0);
 }
 
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
-        // Never intercept our own dummy mask key or synthetic key events.
-        if (kb.flags & LLKHF_INJECTED_FLAG) != 0 {
+        let vk = kb.vkCode;
+        // Always ignore our own dummy mask key so it never triggers COMBO.
+        if vk == VK_DUMMY_MASK as u32 {
             return CallNextHookEx(null_mut(), code, wparam, lparam);
         }
 
         let msg = wparam as u32;
         let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
         let up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
-        let vk = kb.vkCode;
         let is_win = vk == VK_LWIN as u32 || vk == VK_RWIN as u32;
 
         if is_win && down {
@@ -79,23 +77,22 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
             }
         } else if is_win && up {
             if WIN_VK.load(Ordering::Relaxed) == vk {
+                // Clear WIN_VK first so the synthetic key-up passes through.
                 WIN_VK.store(0, Ordering::Relaxed);
                 let combo = COMBO.swap(false, Ordering::Relaxed);
                 let win_s = WIN_S.swap(false, Ordering::Relaxed);
                 let target = TARGET.load(Ordering::Relaxed);
                 if win_s {
-                    mask_win_key();
+                    release_win_masked(vk);
                     if target != 0 {
                         PostMessageW(target as HWND, WM_WINKEY_SEARCH, 0, 0);
                     }
-                    // Let the real Win key-up pass through so it never sticks.
-                    return CallNextHookEx(null_mut(), code, wparam, lparam);
+                    return 1;
                 }
                 if !combo && target != 0 {
-                    mask_win_key();
+                    release_win_masked(vk);
                     PostMessageW(target as HWND, WM_WINKEY, 0, 0);
-                    // Let the real Win key-up pass through so it never sticks.
-                    return CallNextHookEx(null_mut(), code, wparam, lparam);
+                    return 1;
                 }
             }
         } else if down {
