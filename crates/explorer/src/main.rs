@@ -22,6 +22,10 @@ const ID_DOCS: usize = 206;
 const ID_DOWN: usize = 207;
 const ID_ROOT: usize = 208;
 const ID_NEWDIR: usize = 209;
+const CMD_OPEN: usize = 1;
+const CMD_COPY: usize = 2;
+const CMD_TERMINAL: usize = 3;
+const CMD_DELETE: usize = 4;
 
 const LB_ADDSTRING: u32 = 0x0180;
 const LB_RESETCONTENT: u32 = 0x0184;
@@ -136,6 +140,84 @@ fn user_sub(sub: &str) -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("C:\\"))
 }
 
+unsafe fn copy_to_clipboard(text: &str) {
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    let w = wide(text);
+    if OpenClipboard(null_mut()) == 0 {
+        return;
+    }
+    EmptyClipboard();
+    let hmem = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2);
+    if !hmem.is_null() {
+        let dst = GlobalLock(hmem) as *mut u16;
+        if !dst.is_null() {
+            std::ptr::copy_nonoverlapping(w.as_ptr(), dst, w.len());
+            GlobalUnlock(hmem);
+            SetClipboardData(13, hmem as _);
+        }
+    }
+    CloseClipboard();
+}
+
+unsafe fn show_context_menu(hwnd: HWND) {
+    let sel = SendMessageW(LIST_HWND, LB_GETCURSEL, 0, 0) as i32;
+    if sel < 0 {
+        return;
+    }
+    let Some((is_dir, path)) = DATA.with(|d| d.borrow().items.get(sel as usize).cloned()) else {
+        return;
+    };
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+    AppendMenuW(menu, MF_STRING, CMD_OPEN, wide("Open").as_ptr());
+    AppendMenuW(menu, MF_STRING, CMD_COPY, wide("Copy path").as_ptr());
+    AppendMenuW(menu, MF_STRING, CMD_TERMINAL, wide("Open terminal here").as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+    AppendMenuW(menu, MF_STRING, CMD_DELETE, wide("Delete").as_ptr());
+    let mut pt = POINT { x: 0, y: 0 };
+    GetCursorPos(&mut pt);
+    SetForegroundWindow(hwnd);
+    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, null_mut()) as usize;
+    PostMessageW(hwnd, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+    match cmd {
+        CMD_OPEN => {
+            if is_dir {
+                navigate(path);
+            } else {
+                ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(&path.to_string_lossy()).as_ptr(), null_mut(), null_mut(), SW_SHOWNORMAL);
+            }
+        }
+        CMD_COPY => copy_to_clipboard(&path.to_string_lossy()),
+        CMD_TERMINAL => {
+            let dir = if is_dir {
+                path.clone()
+            } else {
+                path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("C:\\"))
+            };
+            ShellExecuteW(null_mut(), wide("open").as_ptr(), wide("cmd.exe").as_ptr(), null_mut(), wide(&dir.to_string_lossy()).as_ptr(), SW_SHOWNORMAL);
+        }
+        CMD_DELETE => {
+            let ok = if is_dir {
+                std::fs::remove_dir_all(&path).is_ok()
+            } else {
+                std::fs::remove_file(&path).is_ok()
+            };
+            if ok {
+                if let Some(cur) = DATA.with(|d| d.borrow().current.clone()) {
+                    navigate(cur);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_CREATE => {
@@ -241,6 +323,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 _ => {}
             }
             0
+        }
+        WM_CONTEXTMENU => {
+            if wparam as HWND == LIST_HWND {
+                show_context_menu(hwnd);
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_DESTROY => {
             PostQuitMessage(0);
