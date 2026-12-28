@@ -26,11 +26,15 @@ pub const WM_WINKEY: u32 = WM_APP + 0x60;
 pub const WM_WINKEY_SEARCH: u32 = WM_APP + 0x61;
 /// Posted when Win+E (with no other modifier) is pressed: opens WinRust Explorer.
 pub const WM_WINKEY_EXPLORER: u32 = WM_APP + 0x62;
+/// Posted when Win+D (with no other modifier) is pressed: shows Desktop.
+pub const WM_WINKEY_DESKTOP: u32 = WM_APP + 0x63;
 
 /// Virtual-key code of the S key, a Win shortcut we claim.
 const VK_S_CODE: u32 = 0x53;
-/// Virtual-key code of the E key, claimed for WinRust Explorer.
+/// Virtual-key code of the E key, claimed for Ferrum Files.
 const VK_E_CODE: u32 = 0x45;
+/// Virtual-key code of the D key, claimed for Show Desktop.
+const VK_D_CODE: u32 = 0x44;
 /// Unassigned virtual key used to suppress the shell's Start activation.
 const VK_DUMMY_MASK: u8 = 0xE8;
 
@@ -45,6 +49,8 @@ static COMBO: AtomicBool = AtomicBool::new(false);
 static WIN_S: AtomicBool = AtomicBool::new(false);
 /// Set while a plain Win+E gesture is in progress.
 static WIN_E: AtomicBool = AtomicBool::new(false);
+/// Set while a plain Win+D gesture is in progress.
+static WIN_D: AtomicBool = AtomicBool::new(false);
 
 fn modifier_held() -> bool {
     unsafe {
@@ -86,6 +92,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 COMBO.store(false, Ordering::Relaxed);
                 WIN_S.store(false, Ordering::Relaxed);
                 WIN_E.store(false, Ordering::Relaxed);
+                WIN_D.store(false, Ordering::Relaxed);
             }
         } else if is_win && up {
             if WIN_VK.load(Ordering::Relaxed) == vk {
@@ -94,6 +101,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 let combo = COMBO.swap(false, Ordering::Relaxed);
                 let win_s = WIN_S.swap(false, Ordering::Relaxed);
                 let win_e = WIN_E.swap(false, Ordering::Relaxed);
+                let win_d = WIN_D.swap(false, Ordering::Relaxed);
                 let target = TARGET.load(Ordering::Relaxed);
                 if win_s {
                     release_win_masked(vk, kb.scanCode);
@@ -109,6 +117,13 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                     }
                     return 1;
                 }
+                if win_d {
+                    release_win_masked(vk, kb.scanCode);
+                    if target != 0 {
+                        PostMessageW(target as HWND, WM_WINKEY_DESKTOP, 0, 0);
+                    }
+                    return 1;
+                }
                 if !combo && target != 0 {
                     release_win_masked(vk, kb.scanCode);
                     PostMessageW(target as HWND, WM_WINKEY, 0, 0);
@@ -119,6 +134,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
             if WIN_VK.load(Ordering::Relaxed) != 0 {
                 if (vk == VK_S_CODE && WIN_S.load(Ordering::Relaxed))
                     || (vk == VK_E_CODE && WIN_E.load(Ordering::Relaxed))
+                    || (vk == VK_D_CODE && WIN_D.load(Ordering::Relaxed))
                 {
                     return 1;
                 }
@@ -132,11 +148,17 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                     COMBO.store(true, Ordering::Relaxed);
                     return 1;
                 }
+                if vk == VK_D_CODE && !COMBO.load(Ordering::Relaxed) && !modifier_held() {
+                    WIN_D.store(true, Ordering::Relaxed);
+                    COMBO.store(true, Ordering::Relaxed);
+                    return 1;
+                }
                 COMBO.store(true, Ordering::Relaxed);
             }
         } else if up {
             if ((vk == VK_S_CODE && WIN_S.load(Ordering::Relaxed))
-                || (vk == VK_E_CODE && WIN_E.load(Ordering::Relaxed)))
+                || (vk == VK_E_CODE && WIN_E.load(Ordering::Relaxed))
+                || (vk == VK_D_CODE && WIN_D.load(Ordering::Relaxed)))
                 && WIN_VK.load(Ordering::Relaxed) != 0
             {
                 return 1;

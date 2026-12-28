@@ -681,6 +681,10 @@ unsafe extern "system" fn controller_wnd_proc(
             PostQuitMessage(0);
             0
         }
+        winkey::WM_WINKEY_DESKTOP => {
+            state::try_with_state(|st| bar::show_desktop(st));
+            0
+        }
         winkey::WM_WINKEY_EXPLORER => {
             launch_winrust_explorer();
             0

@@ -1,9 +1,11 @@
 //! Ultra-lightweight native desktop surface for Ferrum when `explorer.exe` is
 //! not running. Renders the user's real wallpaper (via built-in `gdiplus.dll`)
 //! and interactive Desktop icons (`%USERPROFILE%\Desktop` + Public Desktop)
-//! with real `.url` game/app icons, context menu, Recycle Bin delete, and F5 refresh.
+//! with drag-to-rearrange (saved layout), lasso multi-select, inline F2 rename,
+//! Sort/View menus, live auto-refresh, real `.url` game icons, and Recycle Bin delete.
 
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
@@ -13,7 +15,9 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY_CURRENT_USER, KEY_READ,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DELETE, VK_F5, VK_RETURN};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, SetCapture, VK_DELETE, VK_ESCAPE, VK_F2, VK_F5, VK_RETURN,
+};
 use windows_sys::Win32::UI::Shell::{
     ExtractIconExW, SHFileOperationW, SHGetFileInfoW, ShellExecuteW, FOF_ALLOWUNDO,
     FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE, SHFILEINFOW, SHFILEOPSTRUCTW, SHGFI_ICON,
@@ -23,21 +27,45 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::util::wide;
 
-const CELL_W: i32 = 96;
-const CELL_H: i32 = 104;
+const WM_DESK_CHANGED: u32 = WM_APP + 0x71;
 const GRID_PAD_X: i32 = 14;
 const GRID_PAD_Y: i32 = 14;
 
 const CMD_OPEN: usize = 1;
 const CMD_OPEN_LOC: usize = 2;
 const CMD_COPY_PATH: usize = 3;
-const CMD_DELETE: usize = 4;
-const CMD_FILES: usize = 5;
-const CMD_TERMINAL: usize = 6;
-const CMD_NEW_FOLDER: usize = 7;
-const CMD_REFRESH: usize = 8;
-const CMD_WALLPAPER: usize = 9;
-const CMD_DISPLAY: usize = 10;
+const CMD_RENAME: usize = 4;
+const CMD_DELETE: usize = 5;
+const CMD_FILES: usize = 6;
+const CMD_TERMINAL: usize = 7;
+const CMD_NEW_FOLDER: usize = 8;
+const CMD_REFRESH: usize = 9;
+const CMD_SORT_NAME: usize = 10;
+const CMD_SORT_TYPE: usize = 11;
+const CMD_SORT_DATE: usize = 12;
+const CMD_SORT_SIZE: usize = 13;
+const CMD_ICON_SMALL: usize = 14;
+const CMD_ICON_MED: usize = 15;
+const CMD_ICON_LARGE: usize = 16;
+const CMD_TOGGLE_ICONS: usize = 17;
+const CMD_RESET_LAYOUT: usize = 18;
+const CMD_WALLPAPER: usize = 19;
+const CMD_DISPLAY: usize = 20;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SortMode { Name, Type, Date, Size }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IconSize { Small, Medium, Large }
+
+impl IconSize {
+    fn px(self) -> i32 {
+        match self { IconSize::Small => 24, IconSize::Medium => 32, IconSize::Large => 48 }
+    }
+    fn cell(self) -> (i32, i32) {
+        match self { IconSize::Small => (86, 86), IconSize::Medium => (96, 104), IconSize::Large => (112, 122) }
+    }
+}
 
 #[repr(C)]
 struct GdiplusStartupInput {
@@ -49,29 +77,23 @@ struct GdiplusStartupInput {
 
 #[link(name = "gdiplus")]
 extern "system" {
-    fn GdiplusStartup(
-        token: *mut usize,
-        input: *const GdiplusStartupInput,
-        output: *mut core::ffi::c_void,
-    ) -> i32;
+    fn GdiplusStartup(token: *mut usize, input: *const GdiplusStartupInput, output: *mut core::ffi::c_void) -> i32;
     fn GdiplusShutdown(token: usize);
-    fn GdipCreateBitmapFromFile(
-        filename: *const u16,
-        bitmap: *mut *mut core::ffi::c_void,
-    ) -> i32;
-    fn GdipCreateHBITMAPFromBitmap(
-        bitmap: *mut core::ffi::c_void,
-        hbm_return: *mut HBITMAP,
-        background: u32,
-    ) -> i32;
+    fn GdipCreateBitmapFromFile(filename: *const u16, bitmap: *mut *mut core::ffi::c_void) -> i32;
+    fn GdipCreateHBITMAPFromBitmap(bitmap: *mut core::ffi::c_void, hbm_return: *mut HBITMAP, background: u32) -> i32;
     fn GdipDisposeImage(image: *mut core::ffi::c_void) -> i32;
 }
 
 struct DesktopItem {
     name: String,
+    raw_name: String,
     path: PathBuf,
     is_dir: bool,
+    size: u64,
+    mtime: u64,
+    ext: String,
     icon: HICON,
+    grid_pos: Option<(i32, i32)>, // (col, row)
 }
 
 struct DeskState {
@@ -80,8 +102,25 @@ struct DeskState {
     wp_w: i32,
     wp_h: i32,
     items: Vec<DesktopItem>,
-    selected: Option<usize>,
+    layout: HashMap<String, (i32, i32)>,
+    selected: HashSet<usize>,
+    primary_sel: Option<usize>,
     hover: Option<usize>,
+    sort: SortMode,
+    icon_size: IconSize,
+    show_icons: bool,
+    // Drag-to-rearrange
+    dragging_idx: Option<usize>,
+    drag_start: (i32, i32),
+    drag_cur: (i32, i32),
+    drag_moved: bool,
+    // Lasso box selection
+    lasso_active: bool,
+    lasso_start: (i32, i32),
+    lasso_cur: (i32, i32),
+    // Inline rename
+    renaming: Option<usize>,
+    rename_buf: String,
 }
 
 thread_local! {
@@ -91,9 +130,82 @@ thread_local! {
         wp_w: 0,
         wp_h: 0,
         items: Vec::new(),
-        selected: None,
+        layout: HashMap::new(),
+        selected: HashSet::new(),
+        primary_sel: None,
         hover: None,
+        sort: SortMode::Name,
+        icon_size: IconSize::Medium,
+        show_icons: true,
+        dragging_idx: None,
+        drag_start: (0, 0),
+        drag_cur: (0, 0),
+        drag_moved: false,
+        lasso_active: false,
+        lasso_start: (0, 0),
+        lasso_cur: (0, 0),
+        renaming: None,
+        rename_buf: String::new(),
     });
+}
+
+fn layout_path() -> PathBuf {
+    let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
+    PathBuf::from(base).join("ferrum").join("desktop-layout.txt")
+}
+
+fn load_layout() -> HashMap<String, (i32, i32)> {
+    let mut map = HashMap::new();
+    let Ok(text) = std::fs::read_to_string(layout_path()) else { return map; };
+    for line in text.lines() {
+        if let Some((name, coords)) = line.rsplit_once('=') {
+            if let Some((c, r)) = coords.split_once(',') {
+                if let (Ok(col), Ok(row)) = (c.trim().parse::<i32>(), r.trim().parse::<i32>()) {
+                    map.insert(name.to_string(), (col.max(0), row.max(0)));
+                }
+            }
+        }
+    }
+    map
+}
+
+fn save_layout(map: &HashMap<String, (i32, i32)>) {
+    let p = layout_path();
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let mut buf = String::new();
+    for (k, (c, r)) in map {
+        buf.push_str(&format!("{}={},{}\n", k, c, r));
+    }
+    let _ = std::fs::write(p, buf);
+}
+
+fn desktop_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        dirs.push(PathBuf::from(profile).join("Desktop"));
+    }
+    dirs.push(PathBuf::from("C:\\Users\\Public\\Desktop"));
+    dirs
+}
+
+fn dir_signature() -> u64 {
+    let mut h: u64 = 1469598103934665603;
+    for dir in desktop_dirs() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for ent in rd.flatten() {
+            for b in ent.file_name().to_string_lossy().as_bytes() {
+                h ^= *b as u64;
+                h = h.wrapping_mul(1099511628211);
+            }
+            if let Ok(md) = ent.metadata() {
+                h ^= md.len();
+                h = h.wrapping_mul(1099511628211);
+            }
+        }
+    }
+    h
 }
 
 unsafe fn explorer_desktop_alive() -> bool {
@@ -114,39 +226,23 @@ unsafe fn read_wallpaper_path() -> Option<PathBuf> {
     }
     let mut buf = [0u16; 1024];
     let mut bytes = (buf.len() * 2) as u32;
-    let ok = RegQueryValueExW(
-        hkey,
-        wide("WallPaper").as_ptr(),
-        null_mut(),
-        null_mut(),
-        buf.as_mut_ptr() as *mut u8,
-        &mut bytes,
-    );
+    let ok = RegQueryValueExW(hkey, wide("WallPaper").as_ptr(), null_mut(), null_mut(), buf.as_mut_ptr() as *mut u8, &mut bytes);
     RegCloseKey(hkey);
     if ok == 0 && bytes >= 2 {
         let len = (bytes as usize / 2).min(buf.len());
         let s = String::from_utf16_lossy(&buf[..len]).trim_end_matches('\0').trim().to_string();
         if !s.is_empty() {
             let p = PathBuf::from(s);
-            if p.exists() {
-                return Some(p);
-            }
+            if p.exists() { return Some(p); }
         }
     }
     None
 }
 
 unsafe fn load_wallpaper_bmp(path: &Path) -> (HBITMAP, i32, i32) {
-    let input = GdiplusStartupInput {
-        version: 1,
-        debug_event_callback: null_mut(),
-        suppress_background_thread: 0,
-        suppress_external_codecs: 0,
-    };
+    let input = GdiplusStartupInput { version: 1, debug_event_callback: null_mut(), suppress_background_thread: 0, suppress_external_codecs: 0 };
     let mut token: usize = 0;
-    if GdiplusStartup(&mut token, &input, null_mut()) != 0 {
-        return (null_mut(), 0, 0);
-    }
+    if GdiplusStartup(&mut token, &input, null_mut()) != 0 { return (null_mut(), 0, 0); }
     let mut gp_bmp: *mut core::ffi::c_void = null_mut();
     let mut hbm: HBITMAP = null_mut();
     if GdipCreateBitmapFromFile(wide(&path.to_string_lossy()).as_ptr(), &mut gp_bmp) == 0 && !gp_bmp.is_null() {
@@ -154,9 +250,7 @@ unsafe fn load_wallpaper_bmp(path: &Path) -> (HBITMAP, i32, i32) {
         let _ = GdipDisposeImage(gp_bmp);
     }
     GdiplusShutdown(token);
-    if hbm.is_null() {
-        return (null_mut(), 0, 0);
-    }
+    if hbm.is_null() { return (null_mut(), 0, 0); }
     let mut bm: BITMAP = std::mem::zeroed();
     if GetObjectW(hbm as HGDIOBJ, std::mem::size_of::<BITMAP>() as i32, &mut bm as *mut BITMAP as *mut core::ffi::c_void) > 0 {
         (hbm, bm.bmWidth, bm.bmHeight)
@@ -166,7 +260,6 @@ unsafe fn load_wallpaper_bmp(path: &Path) -> (HBITMAP, i32, i32) {
     }
 }
 
-/// Parse `IconFile=` / `IconIndex=` from `.url` internet/Steam game shortcuts.
 unsafe fn load_url_icon(path: &Path) -> HICON {
     let Ok(text) = std::fs::read_to_string(path) else { return null_mut(); };
     let mut icon_file: Option<String> = None;
@@ -181,12 +274,9 @@ unsafe fn load_url_icon(path: &Path) -> HICON {
         }
     }
     let Some(file) = icon_file else { return null_mut(); };
-    if !Path::new(&file).exists() {
-        return null_mut();
-    }
+    if !Path::new(&file).exists() { return null_mut(); }
     let mut large: HICON = null_mut();
-    let count = ExtractIconExW(wide(&file).as_ptr(), icon_index, &mut large, null_mut(), 1);
-    if count > 0 && !large.is_null() {
+    if ExtractIconExW(wide(&file).as_ptr(), icon_index, &mut large, null_mut(), 1) > 0 && !large.is_null() {
         return large;
     }
     let mut sfi: SHFILEINFOW = std::mem::zeroed();
@@ -197,76 +287,85 @@ unsafe fn load_url_icon(path: &Path) -> HICON {
     }
 }
 
-unsafe fn load_desktop_items() -> Vec<DesktopItem> {
-    let mut dirs = Vec::new();
-    if let Ok(profile) = std::env::var("USERPROFILE") {
-        dirs.push(PathBuf::from(profile).join("Desktop"));
-    }
-    dirs.push(PathBuf::from("C:\\Users\\Public\\Desktop"));
-
+unsafe fn load_desktop_items(sort: SortMode, layout: &HashMap<String, (i32, i32)>) -> Vec<DesktopItem> {
     let mut items = Vec::new();
-    for dir in dirs {
+    for dir in desktop_dirs() {
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         for ent in rd.flatten() {
             let path = ent.path();
             let raw_name = ent.file_name().to_string_lossy().to_string();
             let lower = raw_name.to_lowercase();
-            if lower == "desktop.ini" || lower.starts_with('.') {
-                continue;
-            }
+            if lower == "desktop.ini" || lower.starts_with('.') { continue; }
             let Ok(md) = ent.metadata() else { continue };
             let is_dir = md.is_dir();
             let is_url = lower.ends_with(".url");
-            let display = if lower.ends_with(".lnk") || is_url {
-                raw_name[..raw_name.len() - 4].to_string()
-            } else {
-                raw_name
-            };
+            let display = if lower.ends_with(".lnk") || is_url { raw_name[..raw_name.len() - 4].to_string() } else { raw_name.clone() };
+            let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+            let ext = if is_dir { String::new() } else { path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default() };
             let mut icon = if is_url { load_url_icon(&path) } else { null_mut() };
             if icon.is_null() {
                 let mut sfi: SHFILEINFOW = std::mem::zeroed();
-                if SHGetFileInfoW(
-                    wide(&path.to_string_lossy()).as_ptr(),
-                    0,
-                    &mut sfi,
-                    std::mem::size_of::<SHFILEINFOW>() as u32,
-                    SHGFI_ICON | SHGFI_LARGEICON,
-                ) != 0
-                {
+                if SHGetFileInfoW(wide(&path.to_string_lossy()).as_ptr(), 0, &mut sfi, std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON) != 0 {
                     icon = sfi.hIcon;
                 }
             }
-            items.push(DesktopItem { name: display, path, is_dir, icon });
+            let grid_pos = layout.get(&raw_name).copied();
+            items.push(DesktopItem { name: display, raw_name, path, is_dir, size: md.len(), mtime, ext, icon, grid_pos });
         }
     }
-    items.sort_by(|a, b| match (a.is_dir, b.is_dir) {
-        (true, false) => std::cmp::Ordering::Less,
-        (false, true) => std::cmp::Ordering::Greater,
-        _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+    items.sort_by(|a, b| {
+        match (a.is_dir, b.is_dir) {
+            (true, false) => return std::cmp::Ordering::Less,
+            (false, true) => return std::cmp::Ordering::Greater,
+            _ => {}
+        }
+        match sort {
+            SortMode::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            SortMode::Type => a.ext.cmp(&b.ext).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+            SortMode::Date => b.mtime.cmp(&a.mtime),
+            SortMode::Size => b.size.cmp(&a.size),
+        }
     });
     items
 }
 
-fn item_rect(h: i32, idx: usize) -> RECT {
-    let rows = ((h - GRID_PAD_Y * 2 - 56) / CELL_H).max(1) as usize;
+fn cell_pos(h: i32, icon_size: IconSize, items: &[DesktopItem], idx: usize) -> (i32, i32) {
+    let (cw, ch) = icon_size.cell();
+    let rows = ((h - GRID_PAD_Y * 2 - 56) / ch).max(1) as usize;
+    if let Some((c, r)) = items[idx].grid_pos {
+        return (GRID_PAD_X + c * cw, GRID_PAD_Y + r * ch);
+    }
     let col = (idx / rows) as i32;
     let row = (idx % rows) as i32;
-    let left = GRID_PAD_X + col * CELL_W;
-    let top = GRID_PAD_Y + row * CELL_H;
-    RECT { left, top, right: left + CELL_W - 6, bottom: top + CELL_H - 4 }
+    (GRID_PAD_X + col * cw, GRID_PAD_Y + row * ch)
+}
+
+fn item_rect(h: i32, icon_size: IconSize, items: &[DesktopItem], idx: usize) -> RECT {
+    let (cw, ch) = icon_size.cell();
+    let (left, top) = cell_pos(h, icon_size, items, idx);
+    RECT { left, top, right: left + cw - 6, bottom: top + ch - 4 }
 }
 
 fn hit_item(h: i32, x: i32, y: i32) -> Option<usize> {
     DESK.with(|d| {
         let d = d.borrow();
+        if !d.show_icons { return None; }
         for i in 0..d.items.len() {
-            let r = item_rect(h, i);
+            let r = item_rect(h, d.icon_size, &d.items, i);
             if x >= r.left && x < r.right && y >= r.top && y < r.bottom {
                 return Some(i);
             }
         }
         None
     })
+}
+
+fn rect_norm(a: (i32, i32), b: (i32, i32)) -> RECT {
+    RECT { left: a.0.min(b.0), top: a.1.min(b.1), right: a.0.max(b.0), bottom: a.1.max(b.1) }
+}
+
+fn rects_intersect(a: &RECT, b: &RECT) -> bool {
+    a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
 }
 
 unsafe fn copy_text(text: &str) {
@@ -287,9 +386,13 @@ unsafe fn copy_text(text: &str) {
     CloseClipboard();
 }
 
-unsafe fn recycle_item(hwnd: HWND, path: &Path) -> bool {
-    let mut from: Vec<u16> = path.to_string_lossy().encode_utf16().collect();
-    from.push(0);
+unsafe fn recycle_paths(hwnd: HWND, paths: &[PathBuf]) -> bool {
+    if paths.is_empty() { return false; }
+    let mut from: Vec<u16> = Vec::new();
+    for p in paths {
+        from.extend(p.to_string_lossy().encode_utf16());
+        from.push(0);
+    }
     from.push(0);
     let mut op: SHFILEOPSTRUCTW = std::mem::zeroed();
     op.hwnd = hwnd;
@@ -299,22 +402,29 @@ unsafe fn recycle_item(hwnd: HWND, path: &Path) -> bool {
     SHFileOperationW(&mut op) == 0 && op.fAnyOperationsAborted == 0
 }
 
-unsafe fn reload_all(hwnd: HWND) {
-    let (wp, w, h) = read_wallpaper_path()
-        .map(|p| load_wallpaper_bmp(&p))
-        .unwrap_or((null_mut(), 0, 0));
-    let items = load_desktop_items();
+unsafe fn reload_all(hwnd: HWND, reload_wp: bool) {
+    let wp_opt = if reload_wp {
+        Some(read_wallpaper_path().map(|p| load_wallpaper_bmp(&p)).unwrap_or((null_mut(), 0, 0)))
+    } else {
+        None
+    };
+    let (sort, layout) = DESK.with(|d| { let d = d.borrow(); (d.sort, d.layout.clone()) });
+    let items = load_desktop_items(sort, &layout);
     DESK.with(|d| {
         let mut d = d.borrow_mut();
-        if !d.wallpaper.is_null() { DeleteObject(d.wallpaper as HGDIOBJ); }
+        if let Some((wp, w, h)) = wp_opt {
+            if !d.wallpaper.is_null() { DeleteObject(d.wallpaper as HGDIOBJ); }
+            d.wallpaper = wp;
+            d.wp_w = w;
+            d.wp_h = h;
+        }
         for old in d.items.drain(..) {
             if !old.icon.is_null() { let _ = DestroyIcon(old.icon); }
         }
-        d.wallpaper = wp;
-        d.wp_w = w;
-        d.wp_h = h;
         d.items = items;
-        d.selected = None;
+        d.selected.clear();
+        d.primary_sel = None;
+        d.renaming = None;
     });
     InvalidateRect(hwnd, null_mut(), FALSE);
 }
@@ -332,12 +442,7 @@ unsafe fn paint(hwnd: HWND) {
     let mem = CreateCompatibleDC(hdc);
     let bmp = CreateCompatibleBitmap(hdc, w, h);
     let old_bmp = SelectObject(mem, bmp as HGDIOBJ);
-
-    let font = CreateFontW(
-        -12, 0, 0, 0, 400, 0, 0, 0,
-        DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_QUALITY as u32, DEFAULT_PITCH as u32, wide("Segoe UI").as_ptr(),
-    );
+    let font = CreateFontW(-12, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, CLEARTYPE_QUALITY as u32, DEFAULT_PITCH as u32, wide("Segoe UI").as_ptr());
 
     DESK.with(|d| {
         let d = d.borrow();
@@ -359,41 +464,70 @@ unsafe fn paint(hwnd: HWND) {
             DeleteObject(bg as HGDIOBJ);
         }
 
-        let of = SelectObject(mem, font as HGDIOBJ);
-        SetBkMode(mem, TRANSPARENT as i32);
+        if d.show_icons {
+            let of = SelectObject(mem, font as HGDIOBJ);
+            SetBkMode(mem, TRANSPARENT as i32);
+            let ipx = d.icon_size.px();
 
-        for (i, item) in d.items.iter().enumerate() {
-            let r = item_rect(h, i);
-            let is_sel = d.selected == Some(i);
-            let is_hov = d.hover == Some(i);
-            if is_sel || is_hov {
-                let col = if is_sel { 0x00523A24 } else { 0x003A2E22 };
-                let bc = if is_sel { 0x00FFA050 } else { 0x00786858 };
-                let br = CreateSolidBrush(col);
-                let pen = CreatePen(PS_SOLID, 1, bc);
-                let ob = SelectObject(mem, br as HGDIOBJ);
-                let op = SelectObject(mem, pen as HGDIOBJ);
-                Rectangle(mem, r.left, r.top, r.right, r.bottom);
-                SelectObject(mem, op);
-                SelectObject(mem, ob);
-                DeleteObject(br as HGDIOBJ);
-                DeleteObject(pen as HGDIOBJ);
+            for (i, item) in d.items.iter().enumerate() {
+                let mut r = item_rect(h, d.icon_size, &d.items, i);
+                if d.dragging_idx == Some(i) && d.drag_moved {
+                    let dx = d.drag_cur.0 - d.drag_start.0;
+                    let dy = d.drag_cur.1 - d.drag_start.1;
+                    r.left += dx; r.right += dx; r.top += dy; r.bottom += dy;
+                }
+                let is_sel = d.selected.contains(&i);
+                let is_hov = d.hover == Some(i);
+                if is_sel || is_hov {
+                    let br = CreateSolidBrush(if is_sel { 0x00523A24 } else { 0x003A2E22 });
+                    let pen = CreatePen(PS_SOLID, 1, if is_sel { 0x00FFA050 } else { 0x00786858 });
+                    let ob = SelectObject(mem, br as HGDIOBJ);
+                    let op = SelectObject(mem, pen as HGDIOBJ);
+                    Rectangle(mem, r.left, r.top, r.right, r.bottom);
+                    SelectObject(mem, op); SelectObject(mem, ob);
+                    DeleteObject(br as HGDIOBJ); DeleteObject(pen as HGDIOBJ);
+                }
+                if !item.icon.is_null() {
+                    let ix = r.left + (r.right - r.left - ipx) / 2;
+                    let iy = r.top + 8;
+                    DrawIconEx(mem, ix, iy, item.icon, ipx, ipx, 0, null_mut(), DI_NORMAL);
+                }
+                let text_top = r.top + ipx + 12;
+                if d.renaming == Some(i) {
+                    let edit_r = RECT { left: r.left + 2, top: text_top, right: r.right - 2, bottom: (text_top + 24).min(r.bottom) };
+                    let br = CreateSolidBrush(0x001E1E1E);
+                    let pen = CreatePen(PS_SOLID, 1, 0x00FFA050);
+                    let ob = SelectObject(mem, br as HGDIOBJ);
+                    let op = SelectObject(mem, pen as HGDIOBJ);
+                    Rectangle(mem, edit_r.left, edit_r.top, edit_r.right, edit_r.bottom);
+                    SelectObject(mem, op); SelectObject(mem, ob);
+                    DeleteObject(br as HGDIOBJ); DeleteObject(pen as HGDIOBJ);
+                    let buf = wide(&format!("{}|", d.rename_buf));
+                    let mut tr = RECT { left: edit_r.left + 3, right: edit_r.right - 3, ..edit_r };
+                    SetTextColor(mem, 0x00FFFFFF);
+                    DrawTextW(mem, buf.as_ptr(), buf.len() as i32 - 1, &mut tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                } else {
+                    let lbl = wide(&item.name);
+                    let mut sh_r = RECT { left: r.left + 3, top: text_top + 1, right: r.right - 1, bottom: r.bottom - 1 };
+                    SetTextColor(mem, 0x00000000);
+                    DrawTextW(mem, lbl.as_ptr(), lbl.len() as i32 - 1, &mut sh_r, DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
+                    let mut tx_r = RECT { left: r.left + 2, top: text_top, right: r.right - 2, bottom: r.bottom - 2 };
+                    SetTextColor(mem, 0x00FFFFFF);
+                    DrawTextW(mem, lbl.as_ptr(), lbl.len() as i32 - 1, &mut tx_r, DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
+                }
             }
-            if !item.icon.is_null() {
-                let ix = r.left + (r.right - r.left - 32) / 2;
-                let iy = r.top + 8;
-                DrawIconEx(mem, ix, iy, item.icon, 32, 32, 0, null_mut(), DI_NORMAL);
-            }
-            let lbl = wide(&item.name);
-            let mut sh_r = RECT { left: r.left + 3, top: r.top + 45, right: r.right - 1, bottom: r.bottom - 1 };
-            SetTextColor(mem, 0x00000000);
-            DrawTextW(mem, lbl.as_ptr(), lbl.len() as i32 - 1, &mut sh_r, DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
-            let mut tx_r = RECT { left: r.left + 2, top: r.top + 44, right: r.right - 2, bottom: r.bottom - 2 };
-            SetTextColor(mem, 0x00FFFFFF);
-            DrawTextW(mem, lbl.as_ptr(), lbl.len() as i32 - 1, &mut tx_r, DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
+            SelectObject(mem, of);
         }
 
-        SelectObject(mem, of);
+        if d.lasso_active {
+            let lr = rect_norm(d.lasso_start, d.lasso_cur);
+            let pen = CreatePen(PS_SOLID, 1, 0x00FFA050);
+            let op = SelectObject(mem, pen as HGDIOBJ);
+            let ob = SelectObject(mem, GetStockObject(NULL_BRUSH));
+            Rectangle(mem, lr.left, lr.top, lr.right, lr.bottom);
+            SelectObject(mem, ob); SelectObject(mem, op);
+            DeleteObject(pen as HGDIOBJ);
+        }
     });
 
     BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
@@ -407,11 +541,32 @@ unsafe fn paint(hwnd: HWND) {
 unsafe fn show_menu(hwnd: HWND, idx: Option<usize>) {
     let menu = CreatePopupMenu();
     if menu.is_null() { return; }
+    let (show_icons, icon_size) = DESK.with(|d| { let d = d.borrow(); (d.show_icons, d.icon_size) });
+
     if idx.is_some() {
         AppendMenuW(menu, MF_STRING, CMD_OPEN, wide("Open").as_ptr());
         AppendMenuW(menu, MF_STRING, CMD_OPEN_LOC, wide("Open folder in Ferrum Files").as_ptr());
         AppendMenuW(menu, MF_STRING, CMD_COPY_PATH, wide("Copy path").as_ptr());
-        AppendMenuW(menu, MF_STRING, CMD_DELETE, wide("Move to Recycle Bin").as_ptr());
+        AppendMenuW(menu, MF_STRING, CMD_RENAME, wide("Rename  (F2)").as_ptr());
+        AppendMenuW(menu, MF_STRING, CMD_DELETE, wide("Move to Recycle Bin  (Del)").as_ptr());
+        AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+    } else {
+        let view_m = CreatePopupMenu();
+        AppendMenuW(view_m, MF_STRING | if icon_size == IconSize::Large { MF_CHECKED } else { 0 }, CMD_ICON_LARGE, wide("Large icons").as_ptr());
+        AppendMenuW(view_m, MF_STRING | if icon_size == IconSize::Medium { MF_CHECKED } else { 0 }, CMD_ICON_MED, wide("Medium icons").as_ptr());
+        AppendMenuW(view_m, MF_STRING | if icon_size == IconSize::Small { MF_CHECKED } else { 0 }, CMD_ICON_SMALL, wide("Small icons").as_ptr());
+        AppendMenuW(view_m, MF_SEPARATOR, 0, null_mut());
+        AppendMenuW(view_m, MF_STRING | if show_icons { MF_CHECKED } else { 0 }, CMD_TOGGLE_ICONS, wide("Show desktop icons").as_ptr());
+        AppendMenuW(menu, MF_POPUP, view_m as usize, wide("View").as_ptr());
+
+        let sort_m = CreatePopupMenu();
+        AppendMenuW(sort_m, MF_STRING, CMD_SORT_NAME, wide("Name").as_ptr());
+        AppendMenuW(sort_m, MF_STRING, CMD_SORT_TYPE, wide("Type").as_ptr());
+        AppendMenuW(sort_m, MF_STRING, CMD_SORT_DATE, wide("Date modified").as_ptr());
+        AppendMenuW(sort_m, MF_STRING, CMD_SORT_SIZE, wide("Size").as_ptr());
+        AppendMenuW(sort_m, MF_SEPARATOR, 0, null_mut());
+        AppendMenuW(sort_m, MF_STRING, CMD_RESET_LAYOUT, wide("Reset icon positions").as_ptr());
+        AppendMenuW(menu, MF_POPUP, sort_m as usize, wide("Sort by").as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
     }
     AppendMenuW(menu, MF_STRING, CMD_FILES, wide("Open Ferrum Files").as_ptr());
@@ -429,18 +584,36 @@ unsafe fn show_menu(hwnd: HWND, idx: Option<usize>) {
     PostMessageW(hwnd, WM_NULL, 0, 0);
     DestroyMenu(menu);
 
-    let item_path = idx.and_then(|i| DESK.with(|d| d.borrow().items.get(i).map(|it| (it.path.clone(), it.is_dir))));
+    let item_info = idx.and_then(|i| DESK.with(|d| d.borrow().items.get(i).map(|it| (it.path.clone(), it.is_dir, it.raw_name.clone()))));
     match cmd {
-        CMD_OPEN => if let Some((p, _)) = item_path { crate::util::launch(&p.to_string_lossy()); },
-        CMD_OPEN_LOC => if let Some((p, is_dir)) = item_path {
+        CMD_OPEN => if let Some((p, _, _)) = item_info { crate::util::launch(&p.to_string_lossy()); },
+        CMD_OPEN_LOC => if let Some((p, is_dir, _)) = item_info {
             let dir = if is_dir { p } else { p.parent().map(|pp| pp.to_path_buf()).unwrap_or_else(|| PathBuf::from("C:\\")) };
             if let Some(exe) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("winrust-explorer.exe"))).filter(|e| e.exists()) {
                 let _ = std::process::Command::new(exe).arg(dir).spawn();
             }
         },
-        CMD_COPY_PATH => if let Some((p, _)) = item_path { copy_text(&p.to_string_lossy()); },
-        CMD_DELETE => if let Some((p, _)) = item_path {
-            if recycle_item(hwnd, &p) { reload_all(hwnd); }
+        CMD_COPY_PATH => if let Some((p, _, _)) = item_info { copy_text(&p.to_string_lossy()); },
+        CMD_RENAME => if let (Some(i), Some((_, _, raw))) = (idx, item_info) {
+            DESK.with(|d| { let mut d = d.borrow_mut(); d.renaming = Some(i); d.rename_buf = raw; });
+            InvalidateRect(hwnd, null_mut(), FALSE);
+        },
+        CMD_DELETE => {
+            let paths: Vec<PathBuf> = DESK.with(|d| d.borrow().selected.iter().filter_map(|&i| d.borrow().items.get(i).map(|it| it.path.clone())).collect());
+            if recycle_paths(hwnd, &paths) { reload_all(hwnd, false); }
+        },
+        CMD_ICON_SMALL => { DESK.with(|d| d.borrow_mut().icon_size = IconSize::Small); InvalidateRect(hwnd, null_mut(), FALSE); },
+        CMD_ICON_MED => { DESK.with(|d| d.borrow_mut().icon_size = IconSize::Medium); InvalidateRect(hwnd, null_mut(), FALSE); },
+        CMD_ICON_LARGE => { DESK.with(|d| d.borrow_mut().icon_size = IconSize::Large); InvalidateRect(hwnd, null_mut(), FALSE); },
+        CMD_TOGGLE_ICONS => { DESK.with(|d| { let mut d = d.borrow_mut(); d.show_icons = !d.show_icons; }); InvalidateRect(hwnd, null_mut(), FALSE); },
+        CMD_SORT_NAME | CMD_SORT_TYPE | CMD_SORT_DATE | CMD_SORT_SIZE => {
+            let mode = match cmd { CMD_SORT_TYPE => SortMode::Type, CMD_SORT_DATE => SortMode::Date, CMD_SORT_SIZE => SortMode::Size, _ => SortMode::Name };
+            DESK.with(|d| { let mut d = d.borrow_mut(); d.sort = mode; d.layout.clear(); save_layout(&d.layout); });
+            reload_all(hwnd, false);
+        },
+        CMD_RESET_LAYOUT => {
+            DESK.with(|d| { let mut d = d.borrow_mut(); d.layout.clear(); save_layout(&d.layout); });
+            reload_all(hwnd, false);
         },
         CMD_FILES => crate::launch_winrust_explorer(),
         CMD_TERMINAL => if let Ok(profile) = std::env::var("USERPROFILE") {
@@ -453,9 +626,9 @@ unsafe fn show_menu(hwnd: HWND, idx: Option<usize>) {
             let mut n = 2;
             while dir.join(&name).exists() { name = format!("New folder ({})", n); n += 1; }
             let _ = std::fs::create_dir(dir.join(&name));
-            reload_all(hwnd);
+            reload_all(hwnd, false);
         },
-        CMD_REFRESH => reload_all(hwnd),
+        CMD_REFRESH => reload_all(hwnd, true),
         CMD_DISPLAY => crate::util::open_uri("ms-settings:display"),
         CMD_WALLPAPER => crate::util::open_uri("ms-settings:personalization-background"),
         _ => {}
@@ -465,26 +638,47 @@ unsafe fn show_menu(hwnd: HWND, idx: Option<usize>) {
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_CREATE => {
-            reload_all(hwnd);
+            DESK.with(|d| d.borrow_mut().layout = load_layout());
+            reload_all(hwnd, true);
             SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             0
         }
-        WM_WINDOWPOSCHANGING => {
-            let wp = &mut *(lparam as *mut WINDOWPOS);
-            wp.hwndInsertAfter = HWND_BOTTOM;
-            0
-        }
+        WM_DESK_CHANGED => { reload_all(hwnd, false); 0 }
+        WM_WINDOWPOSCHANGING => { let wp = &mut *(lparam as *mut WINDOWPOS); wp.hwndInsertAfter = HWND_BOTTOM; 0 }
         WM_ERASEBKGND => 1,
         WM_PAINT => { paint(hwnd); 0 }
-        WM_SETTINGCHANGE => { reload_all(hwnd); 0 }
+        WM_SETTINGCHANGE => { reload_all(hwnd, true); 0 }
         WM_MOUSEMOVE => {
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
-            let h = hit_item(rc.bottom, x, y);
-            let changed = DESK.with(|d| { let mut d = d.borrow_mut(); if d.hover != h { d.hover = h; true } else { false } });
-            if changed { InvalidateRect(hwnd, null_mut(), FALSE); }
+            let redraw = DESK.with(|d| {
+                let mut d = d.borrow_mut();
+                if d.dragging_idx.is_some() {
+                    d.drag_cur = (x, y);
+                    if (x - d.drag_start.0).abs() > 5 || (y - d.drag_start.1).abs() > 5 { d.drag_moved = true; }
+                    return true;
+                }
+                if d.lasso_active {
+                    d.lasso_cur = (x, y);
+                    let lr = rect_norm(d.lasso_start, d.lasso_cur);
+                    d.selected.clear();
+                    for i in 0..d.items.len() {
+                        let ir = item_rect(rc.bottom, d.icon_size, &d.items, i);
+                        if rects_intersect(&lr, &ir) { d.selected.insert(i); }
+                    }
+                    return true;
+                }
+                let h = if d.show_icons {
+                    (0..d.items.len()).find(|&i| {
+                        let r = item_rect(rc.bottom, d.icon_size, &d.items, i);
+                        x >= r.left && x < r.right && y >= r.top && y < r.bottom
+                    })
+                } else { None };
+                if d.hover != h { d.hover = h; true } else { false }
+            });
+            if redraw { InvalidateRect(hwnd, null_mut(), FALSE); }
             0
         }
         WM_LBUTTONDOWN => {
@@ -493,7 +687,48 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
             let h = hit_item(rc.bottom, x, y);
-            DESK.with(|d| d.borrow_mut().selected = h);
+            SetCapture(hwnd);
+            DESK.with(|d| {
+                let mut d = d.borrow_mut();
+                d.renaming = None;
+                d.selected.clear();
+                if let Some(i) = h {
+                    d.selected.insert(i);
+                    d.primary_sel = Some(i);
+                    d.dragging_idx = Some(i);
+                    d.drag_start = (x, y);
+                    d.drag_cur = (x, y);
+                    d.drag_moved = false;
+                } else {
+                    d.primary_sel = None;
+                    d.lasso_active = true;
+                    d.lasso_start = (x, y);
+                    d.lasso_cur = (x, y);
+                }
+            });
+            InvalidateRect(hwnd, null_mut(), FALSE);
+            0
+        }
+        WM_LBUTTONUP => {
+            ReleaseCapture();
+            DESK.with(|d| {
+                let mut d = d.borrow_mut();
+                if let Some(i) = d.dragging_idx.take() {
+                    if d.drag_moved {
+                        let (cw, ch) = d.icon_size.cell();
+                        let col = ((d.drag_cur.0 - GRID_PAD_X) / cw).max(0);
+                        let row = ((d.drag_cur.1 - GRID_PAD_Y) / ch).max(0);
+                        if let Some(it) = d.items.get_mut(i) {
+                            it.grid_pos = Some((col, row));
+                            let raw = it.raw_name.clone();
+                            d.layout.insert(raw, (col, row));
+                            save_layout(&d.layout);
+                        }
+                    }
+                    d.drag_moved = false;
+                }
+                d.lasso_active = false;
+            });
             InvalidateRect(hwnd, null_mut(), FALSE);
             0
         }
@@ -515,23 +750,77 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
             let h = hit_item(rc.bottom, x, y);
-            DESK.with(|d| d.borrow_mut().selected = h);
+            DESK.with(|d| {
+                let mut d = d.borrow_mut();
+                if let Some(i) = h {
+                    if !d.selected.contains(&i) { d.selected.clear(); d.selected.insert(i); }
+                    d.primary_sel = Some(i);
+                } else {
+                    d.selected.clear();
+                    d.primary_sel = None;
+                }
+            });
             InvalidateRect(hwnd, null_mut(), FALSE);
             show_menu(hwnd, h);
             0
         }
+        WM_CHAR => {
+            let ch = wparam as u32;
+            let is_ren = DESK.with(|d| d.borrow().renaming.is_some());
+            if !is_ren { return 0; }
+            if ch == 13 {
+                let info = DESK.with(|d| {
+                    let d = d.borrow();
+                    let i = d.renaming?;
+                    let it = d.items.get(i)?;
+                    Some((it.path.clone(), d.rename_buf.trim().to_string()))
+                });
+                if let Some((old_p, new_n)) = info {
+                    if !new_n.is_empty() {
+                        if let Some(parent) = old_p.parent() {
+                            let _ = std::fs::rename(&old_p, parent.join(&new_n));
+                        }
+                    }
+                }
+                DESK.with(|d| d.borrow_mut().renaming = None);
+                reload_all(hwnd, false);
+            } else if ch == 8 {
+                DESK.with(|d| { d.borrow_mut().rename_buf.pop(); });
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            } else if ch >= 32 && ch < 127 {
+                if let Some(c) = char::from_u32(ch) {
+                    DESK.with(|d| d.borrow_mut().rename_buf.push(c));
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                }
+            }
+            0
+        }
         WM_KEYDOWN => {
             let vk = wparam as u16;
-            if vk == VK_F5 {
-                reload_all(hwnd);
-            } else if vk == VK_RETURN {
-                if let Some(p) = DESK.with(|d| { let d = d.borrow(); d.selected.and_then(|i| d.items.get(i).map(|it| it.path.clone())) }) {
+            if vk == VK_ESCAPE {
+                DESK.with(|d| d.borrow_mut().renaming = None);
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            } else if vk == VK_F5 {
+                reload_all(hwnd, true);
+            } else if vk == VK_F2 {
+                DESK.with(|d| {
+                    let mut d = d.borrow_mut();
+                    if let Some(i) = d.primary_sel {
+                        if let Some(it) = d.items.get(i) {
+                            let raw = it.raw_name.clone();
+                            d.renaming = Some(i);
+                            d.rename_buf = raw;
+                        }
+                    }
+                });
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            } else if vk == VK_RETURN && DESK.with(|d| d.borrow().renaming.is_none()) {
+                if let Some(p) = DESK.with(|d| { let d = d.borrow(); d.primary_sel.and_then(|i| d.items.get(i).map(|it| it.path.clone())) }) {
                     crate::util::launch(&p.to_string_lossy());
                 }
-            } else if vk == VK_DELETE {
-                if let Some(p) = DESK.with(|d| { let d = d.borrow(); d.selected.and_then(|i| d.items.get(i).map(|it| it.path.clone())) }) {
-                    if recycle_item(hwnd, &p) { reload_all(hwnd); }
-                }
+            } else if vk == VK_DELETE && DESK.with(|d| d.borrow().renaming.is_none()) {
+                let paths: Vec<PathBuf> = DESK.with(|d| d.borrow().selected.iter().filter_map(|&i| d.borrow().items.get(i).map(|it| it.path.clone())).collect());
+                if recycle_paths(hwnd, &paths) { reload_all(hwnd, false); }
             }
             0
         }
@@ -551,13 +840,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
 /// Start the native Ferrum desktop surface if `explorer.exe` isn't already
 /// drawing the desktop. Returns `true` when Ferrum is acting as the primary shell.
 pub unsafe fn start() -> bool {
-    if explorer_desktop_alive() {
-        return false;
-    }
-    let already = DESK.with(|d| !d.borrow().hwnd.is_null());
-    if already {
-        return true;
-    }
+    if explorer_desktop_alive() { return false; }
+    if DESK.with(|d| !d.borrow().hwnd.is_null()) { return true; }
     let hinst = GetModuleHandleW(null_mut());
     let cls = wide("FerrumDesktop");
     let wc = WNDCLASSEXW {
@@ -571,22 +855,32 @@ pub unsafe fn start() -> bool {
     };
     RegisterClassExW(&wc);
 
-    let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
-    let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
-    let w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-    let h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
     let hwnd = CreateWindowExW(
         WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         cls.as_ptr(),
         wide("Ferrum Desktop").as_ptr(),
         WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
-        x, y, w, h,
+        GetSystemMetrics(SM_XVIRTUALSCREEN),
+        GetSystemMetrics(SM_YVIRTUALSCREEN),
+        GetSystemMetrics(SM_CXVIRTUALSCREEN),
+        GetSystemMetrics(SM_CYVIRTUALSCREEN),
         null_mut(), null_mut(), hinst, null_mut(),
     );
-    if !hwnd.is_null() {
-        DESK.with(|d| d.borrow_mut().hwnd = hwnd);
-        true
-    } else {
-        false
-    }
+    if hwnd.is_null() { return false; }
+    DESK.with(|d| d.borrow_mut().hwnd = hwnd);
+
+    // Lightweight background watcher for live Desktop auto-refresh (2 s poll)
+    let hwnd_raw = hwnd as usize;
+    std::thread::spawn(move || {
+        let mut last = dir_signature();
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let now = dir_signature();
+            if now != last {
+                last = now;
+                let _ = PostMessageW(hwnd_raw as HWND, WM_DESK_CHANGED, 0, 0);
+            }
+        }
+    });
+    true
 }
