@@ -40,6 +40,10 @@ const HOVER_VOLUME: i32 = -3;
 const HOVER_SETTINGS: i32 = -4;
 const HOVER_MUTE: i32 = -5;
 const HOVER_SOUND_OUT: i32 = -6;
+const HOVER_WIFI_MORE: i32 = -7;
+const HOVER_BT_MORE: i32 = -8;
+
+static AIRPLANE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 const DRAG_NONE: i32 = 0;
 const DRAG_BRIGHT: i32 = 1;
@@ -146,6 +150,20 @@ unsafe extern "system" fn wnd_proc(
                 }
                 _ => {}
             }
+            0
+        }
+        WM_RBUTTONDOWN => {
+            let (x, y) = point(lparam);
+            let uri = try_with_state(|st| on_right_down(st, x, y)).flatten();
+            if let Some(u) = uri {
+                try_with_state(|st| hide(st));
+                open_uri(u);
+            }
+            0
+        }
+        WM_MOUSEWHEEL => {
+            let delta = (((wparam >> 16) & 0xFFFF) as u16 as i16) as i32;
+            try_with_state(|st| step_volume(st, delta));
             0
         }
         WM_LBUTTONUP => {
@@ -371,9 +389,25 @@ unsafe fn layout_for(hwnd: HWND, st: &AppState) -> Option<(i32, i32, Layout)> {
     ))
 }
 
+fn split_right_rect(tile: &RECT) -> RECT {
+    let w = (tile.right - tile.left) / 2;
+    RECT {
+        left: tile.left + w,
+        top: tile.top,
+        right: tile.right,
+        bottom: tile.bottom,
+    }
+}
+
 fn hit(lay: &Layout, st: &AppState, x: i32, y: i32) -> i32 {
     for i in 0..TILE_COUNT {
         if point_in(&lay.tiles[i], x, y) {
+            if i == 0 && point_in(&split_right_rect(&lay.tiles[0]), x, y) {
+                return HOVER_WIFI_MORE;
+            }
+            if i == 1 && point_in(&split_right_rect(&lay.tiles[1]), x, y) {
+                return HOVER_BT_MORE;
+            }
             return i as i32;
         }
     }
@@ -426,7 +460,49 @@ unsafe fn apply_slider(st: &mut AppState, brightness: bool, v: f32) {
     InvalidateRect(st.quick.hwnd, null_mut(), FALSE);
 }
 
-/// Adjust master volume in 4% steps from a taskbar mouse-wheel scroll.
+/// Toggle master mute immediately and repaint Quick Settings + all bars.
+pub unsafe fn toggle_mute(st: &mut AppState) {
+    let (_, muted, ok) = read_audio();
+    if !ok {
+        return;
+    }
+    let next = !muted;
+    set_audio_mute(next);
+    st.quick.audio_ok = true;
+    st.quick.muted = next;
+    repaint_bars(st);
+    if st.quick.visible && !st.quick.hwnd.is_null() {
+        InvalidateRect(st.quick.hwnd, null_mut(), FALSE);
+    }
+}
+
+unsafe fn on_right_down(st: &AppState, x: i32, y: i32) -> Option<&'static str> {
+    let (_, _, lay) = layout_for(st.quick.hwnd, st)?;
+    for i in 0..TILE_COUNT {
+        if point_in(&lay.tiles[i], x, y) {
+            return Some(match i {
+                0 => {
+                    if st.quick.wifi_available {
+                        "ms-settings:network-wifi"
+                    } else {
+                        "ms-settings:network-ethernet"
+                    }
+                }
+                1 => "ms-settings:bluetooth",
+                2 => "ms-settings:network-airplanemode",
+                3 => "ms-settings:powersleep",
+                4 => "ms-settings:nightlight",
+                _ => "ms-settings:quiethours",
+            });
+        }
+    }
+    if st.quick.audio_ok && point_in(&lay.volume, x, y) {
+        return Some("ms-settings:sound");
+    }
+    None
+}
+
+/// Adjust master volume in 4% steps from a mouse-wheel scroll.
 pub unsafe fn step_volume(st: &mut AppState, delta: i32) {
     let (vol, muted, ok) = read_audio();
     if !ok {
@@ -572,7 +648,33 @@ pub fn refresh_state(st: &mut AppState) {
         st.quick.bright_min = bmin;
         st.quick.bright_max = bmax;
     }
+    AIRPLANE_ON.store(read_airplane_mode(), std::sync::atomic::Ordering::Relaxed);
     refresh_battery(st);
+}
+
+fn read_airplane_mode() -> bool {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
+    };
+    unsafe {
+        let mut hkey: HKEY = null_mut();
+        let sub = wide("SYSTEM\\CurrentControlSet\\Control\\RadioManagement\\SystemRadioState");
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, sub.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+            return false;
+        }
+        let mut val: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let ok = RegQueryValueExW(
+            hkey,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut val as *mut u32 as *mut u8,
+            &mut size,
+        ) == 0;
+        RegCloseKey(hkey);
+        ok && val != 0
+    }
 }
 
 pub fn refresh_battery(st: &mut AppState) {
@@ -640,6 +742,14 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> QuickAction {
     };
     let h = hit(&lay, st, x, y);
     match h {
+        HOVER_WIFI_MORE => {
+            return QuickAction::OpenUri(if st.quick.wifi_available {
+                "ms-settings:network-wifi"
+            } else {
+                "ms-settings:network-ethernet"
+            });
+        }
+        HOVER_BT_MORE => return QuickAction::OpenUri("ms-settings:bluetooth"),
         0 => {
             if st.quick.wifi_available {
                 let target = !st.quick.wifi_on;
@@ -1149,6 +1259,42 @@ unsafe fn draw_slider(
     canvas.blend_round_rect(&inner, ir, accent, 1.0);
 }
 
+unsafe fn draw_drag_badge(
+    canvas: &mut Canvas,
+    track: &RECT,
+    value: f32,
+    font: HFONT,
+    scale: f64,
+) {
+    let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
+    let th = crate::theme::current();
+    let pct = (value.clamp(0.0, 1.0) * 100.0).round() as i32;
+    let text = format!("{}", pct);
+    let kx = (track.left as f32 + value.clamp(0.0, 1.0) * (track.right - track.left) as f32)
+        .round() as i32;
+    let bw = px(32);
+    let bh = px(22);
+    let cy = (track.top + track.bottom) / 2;
+    let badge = RECT {
+        left: kx - bw / 2,
+        top: cy - px(36),
+        right: kx + bw / 2,
+        bottom: cy - px(36) + bh,
+    };
+    let bg = if th.light { rgb(249, 249, 249) } else { rgb(44, 44, 44) };
+    canvas.blend_round_rect(&badge, px(4), bg, 0.96);
+    canvas.stroke_round_rect_aa(&badge, px(4), rgb(255, 255, 255), if th.light { 0.4 } else { 0.14 });
+    let mut tr = badge;
+    draw_text_flags(
+        canvas.dc,
+        &text,
+        &mut tr,
+        font,
+        th.text,
+        DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+    );
+}
+
 pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
     let hdc = BeginPaint(hwnd, &mut ps);
@@ -1181,9 +1327,11 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
 
     canvas.paint_acrylic_panel(hwnd, &client, px(12), 0.80, 0.86);
 
-    // 3x2 Windows 11 Quick Settings tiles with labels underneath.
+    // 3x2 Windows 11 Quick Settings tiles with split buttons & labels underneath.
+    let airplane_on = AIRPLANE_ON.load(std::sync::atomic::Ordering::Relaxed);
     for i in 0..TILE_COUNT {
         let rect = lay.tiles[i];
+        let is_split = i == 0 || i == 1;
         let (active, enabled, label, glyph_id) = match i {
             0 => (
                 st.quick.wifi_on || (!st.quick.wifi_available && !st.wifi),
@@ -1200,24 +1348,37 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 },
             ),
             1 => (false, true, "Bluetooth", glyphs::BLUETOOTH),
-            2 => (false, true, "Airplane mode", glyphs::AIRPLANE),
+            2 => (airplane_on, true, "Airplane mode", glyphs::AIRPLANE),
             3 => (false, true, "Energy saver", glyphs::LEAF),
             4 => (false, true, "Night light", glyphs::SUN),
             _ => (st.flyout.dnd, true, "Do not disturb", glyphs::MOON),
         };
-        let hovered = st.quick.hover == i as i32 && enabled;
+        let left_hovered = st.quick.hover == i as i32 && enabled;
+        let right_hovered = (i == 0 && st.quick.hover == HOVER_WIFI_MORE)
+            || (i == 1 && st.quick.hover == HOVER_BT_MORE);
+        let any_hovered = left_hovered || right_hovered;
         if active {
-            let fill = if hovered {
+            let fill = if any_hovered && !is_split {
                 mix(accent, rgb(255, 255, 255), 0.10)
             } else {
                 accent
             };
             canvas.blend_round_rect(&rect, px(6), fill, 1.0);
+            if is_split {
+                let mid = (rect.left + rect.right) / 2;
+                if left_hovered {
+                    let lr = RECT { right: mid, ..rect };
+                    canvas.blend_round_rect(&lr, px(6), rgb(255, 255, 255), 0.12);
+                } else if right_hovered {
+                    let rr = RECT { left: mid, ..rect };
+                    canvas.blend_round_rect(&rr, px(6), rgb(255, 255, 255), 0.12);
+                }
+            }
             canvas.stroke_round_rect_aa(&rect, px(6), rgb(255, 255, 255), 0.12);
         } else {
             let fill_alpha = if !enabled {
                 0.03
-            } else if hovered {
+            } else if any_hovered && !is_split {
                 if th.light { 0.82 } else { 0.11 }
             } else if th.light {
                 0.55
@@ -1227,9 +1388,19 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             canvas.blend_round_rect(
                 &rect,
                 px(6),
-                if th.light { rgb(255, 255, 255) } else { rgb(255, 255, 255) },
+                rgb(255, 255, 255),
                 fill_alpha,
             );
+            if is_split {
+                let mid = (rect.left + rect.right) / 2;
+                if left_hovered {
+                    let lr = RECT { right: mid, ..rect };
+                    canvas.blend_round_rect(&lr, px(6), rgb(255, 255, 255), if th.light { 0.5 } else { 0.07 });
+                } else if right_hovered {
+                    let rr = RECT { left: mid, ..rect };
+                    canvas.blend_round_rect(&rr, px(6), rgb(255, 255, 255), if th.light { 0.5 } else { 0.07 });
+                }
+            }
             canvas.stroke_round_rect_aa(
                 &rect,
                 px(6),
@@ -1244,9 +1415,22 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         } else {
             th.text
         };
-        let cx = (rect.left + rect.right) / 2;
         let cy = (rect.top + rect.bottom) / 2;
-        glyphs::paint(&mut canvas, glyph_id, cx, cy, px(18), fg);
+        if is_split {
+            let mid = (rect.left + rect.right) / 2;
+            canvas.blend_vline(
+                mid,
+                rect.top + px(1),
+                rect.bottom - px(1),
+                if active { rgb(0, 0, 0) } else { rgb(255, 255, 255) },
+                if active { 0.16 } else { 0.08 },
+            );
+            glyphs::paint(&mut canvas, glyph_id, (rect.left + mid) / 2, cy, px(16), fg);
+            glyphs::paint(&mut canvas, glyphs::CHEVRON_RIGHT, (mid + rect.right) / 2, cy, px(12), fg);
+        } else {
+            let cx = (rect.left + rect.right) / 2;
+            glyphs::paint(&mut canvas, glyph_id, cx, cy, px(18), fg);
+        }
 
         let mut lr = lay.tile_labels[i];
         draw_text_flags(
@@ -1274,6 +1458,9 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             accent,
             scale,
         );
+        if st.quick.drag == DRAG_BRIGHT {
+            draw_drag_badge(&mut canvas, &lay.bright_track, st.quick.brightness, label_font, scale);
+        }
     }
     if st.quick.audio_ok {
         let vol_glyph = if st.quick.muted || st.quick.volume <= 0.001 {
@@ -1281,19 +1468,23 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         } else {
             glyphs::VOLUME
         };
+        let shown_vol = if st.quick.muted { 0.0 } else { st.quick.volume };
         draw_slider(
             &mut canvas,
             &lay.volume,
             &lay.volume_track,
             Some(&lay.volume_mute),
             Some(&lay.sound_out),
-            if st.quick.muted { 0.0 } else { st.quick.volume },
+            shown_vol,
             vol_glyph,
             st.quick.hover,
             HOVER_VOLUME,
             accent,
             scale,
         );
+        if st.quick.drag == DRAG_VOLUME {
+            draw_drag_badge(&mut canvas, &lay.volume_track, shown_vol, label_font, scale);
+        }
     }
 
     // 1 px footer separator line.

@@ -61,6 +61,8 @@ const CLK_DATE_SETTINGS: u32 = 201;
 const CLK_NOTIF_SETTINGS: u32 = 202;
 const QK_NET_SETTINGS: u32 = 203;
 const QK_SOUND_SETTINGS: u32 = 204;
+const QK_VOL_MIXER: u32 = 205;
+const QK_TOGGLE_MUTE: u32 = 206;
 
 /// True while the bar's right-click menu is open, so auto-hide waits.
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
@@ -767,7 +769,9 @@ pub fn is_hovering_quick(st: &AppState, hwnd: HWND) -> bool {
 
 /// Right-click menu for Quick Settings (Network & Volume).
 pub unsafe fn show_quick_menu(bar_index: usize) -> bool {
-    let Some(hwnd) = crate::state::with_state(|st| st.bars.get(bar_index).map(|b| b.hwnd)) else {
+    let Some((hwnd, muted)) =
+        crate::state::with_state(|st| st.bars.get(bar_index).map(|b| (b.hwnd, st.quick.muted)))
+    else {
         return false;
     };
     let menu = CreatePopupMenu();
@@ -776,8 +780,18 @@ pub unsafe fn show_quick_menu(bar_index: usize) -> bool {
     }
     let w1 = wide("Network and internet settings");
     let w2 = wide("Sound settings");
+    let w3 = wide("Open volume mixer");
+    let w4 = wide(if muted { "Unmute" } else { "Mute" });
     AppendMenuW(menu, MF_STRING, QK_NET_SETTINGS as usize, w1.as_ptr());
     AppendMenuW(menu, MF_STRING, QK_SOUND_SETTINGS as usize, w2.as_ptr());
+    AppendMenuW(menu, MF_STRING, QK_VOL_MIXER as usize, w3.as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+    let mute_flags = if muted {
+        MF_STRING | MF_CHECKED
+    } else {
+        MF_STRING
+    };
+    AppendMenuW(menu, mute_flags, QK_TOGGLE_MUTE as usize, w4.as_ptr());
     match track_menu(hwnd, menu) as u32 {
         QK_NET_SETTINGS => {
             open_uri("ms-settings:network");
@@ -785,6 +799,14 @@ pub unsafe fn show_quick_menu(bar_index: usize) -> bool {
         }
         QK_SOUND_SETTINGS => {
             open_uri("ms-settings:sound");
+            true
+        }
+        QK_VOL_MIXER => {
+            open_uri("ms-settings:apps-volume");
+            true
+        }
+        QK_TOGGLE_MUTE => {
+            crate::state::with_state(|st| crate::quick::toggle_mute(st));
             true
         }
         _ => false,
@@ -1652,8 +1674,13 @@ pub unsafe fn on_mouse_move(st: &mut AppState, bar_index: usize, x: i32, y: i32)
     }
 }
 
-pub unsafe fn on_middle_down(st: &AppState, bar_index: usize, x: i32, y: i32) {
-    let Hover::Entry(slot) = hit_test(&st.bars[bar_index], x, y) else {
+pub unsafe fn on_middle_down(st: &mut AppState, bar_index: usize, x: i32, y: i32) {
+    let hit = hit_test(&st.bars[bar_index], x, y);
+    if matches!(hit, Hover::Quick) {
+        crate::quick::toggle_mute(st);
+        return;
+    }
+    let Hover::Entry(slot) = hit else {
         return;
     };
     let Some(entry) = st.bars[bar_index].entries.get(slot) else {
