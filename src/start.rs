@@ -49,7 +49,6 @@ pub enum StartAction {
     None,
     Launch(String),
     Power,
-    Search(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -150,12 +149,6 @@ unsafe extern "system" fn wnd_proc(
             match action {
                 Some(StartAction::Launch(p)) => launch(&p),
                 Some(StartAction::Power) => power_menu(hwnd),
-                Some(StartAction::Search(bar)) => {
-                    try_with_state(|st| {
-                        st.search.hidden_at = 0;
-                        crate::search::show(st, bar);
-                    });
-                }
                 Some(StartAction::None) | None => {}
             }
             0
@@ -438,7 +431,12 @@ unsafe fn layout_for(hwnd: HWND, st: &AppState) -> Option<(i32, i32, Layout)> {
     if width <= 0 || height <= 0 {
         return None;
     }
-    Some((width, height, compute_layout(width, height, scale_of(st))))
+    let mut lay = compute_layout(width, height, scale_of(st));
+    if view_mode(st) == ViewMode::List {
+        lay.content.bottom = (lay.footer.top - (8.0 * scale_of(st)).round() as i32)
+            .max(lay.content.top + 40);
+    }
+    Some((width, height, lay))
 }
 
 fn hit(lay: &Layout, st: &AppState, x: i32, y: i32) -> i32 {
@@ -771,11 +769,9 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> StartAction {
     let h = hit(&lay, st, x, y);
     match h {
         HOVER_SEARCH => {
-            // Release the state borrow before showing the Search panel so
-            // synchronous WM_ACTIVATE / WM_PAINT messages never drop.
-            let bar = st.start.bar;
-            hide(st);
-            return StartAction::Search(bar);
+            // Keep searching directly inside the Start menu.
+            SetFocus(hwnd);
+            InvalidateRect(hwnd, null_mut(), FALSE);
         }
         HOVER_ALL | HOVER_CAT_BASE => {
             st.start.all_apps = !st.start.all_apps;
@@ -1124,7 +1120,10 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let scale = scale_of(st);
     let dpi = (96.0 * scale).round().max(48.0) as i32;
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
-    let lay = compute_layout(width, height, scale);
+    let mut lay = compute_layout(width, height, scale);
+    if view_mode(st) == ViewMode::List {
+        lay.content.bottom = (lay.footer.top - px(8)).max(lay.content.top + px(40));
+    }
 
     let Some(mut canvas) = Canvas::new(width, height) else {
         EndPaint(hwnd, &ps);
@@ -1181,6 +1180,22 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 th.text,
                 DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
             );
+            // Draw text caret after the query so inline typing feels responsive.
+            let old_font = SelectObject(dc, font_med as HGDIOBJ);
+            let wq = wide(&query);
+            let mut sz: SIZE = std::mem::zeroed();
+            GetTextExtentPoint32W(dc, wq.as_ptr(), wq.len() as i32 - 1, &mut sz);
+            SelectObject(dc, old_font);
+            let caret_x = (lay.search.left + px(40) + sz.cx + px(1)).min(lay.search.right - px(14));
+            let caret_brush = CreateSolidBrush(th.text);
+            let caret_rect = RECT {
+                left: caret_x,
+                top: lay.search.top + px(9),
+                right: caret_x + px(1).max(1),
+                bottom: lay.search.bottom - px(9),
+            };
+            FillRect(dc, &caret_rect, caret_brush);
+            DeleteObject(caret_brush as HGDIOBJ);
         }
     }
 
