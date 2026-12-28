@@ -680,6 +680,10 @@ unsafe extern "system" fn controller_wnd_proc(
             PostQuitMessage(0);
             0
         }
+        winkey::WM_WINKEY_EXPLORER => {
+            launch_winrust_explorer();
+            0
+        }
         winkey::WM_WINKEY_SEARCH => {
             let ran = state::try_with_state(|st| {
                 if st.taskview.visible {
@@ -858,6 +862,60 @@ unsafe fn install_winlogon_shell() {
     RegCloseKey(hkey);
 }
 
+pub fn launch_winrust_explorer() {
+    if let Some(p) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("winrust-explorer.exe")))
+        .filter(|p| p.exists())
+    {
+        let _ = std::process::Command::new(p).spawn();
+    } else {
+        let _ = std::process::Command::new("explorer.exe").spawn();
+    }
+}
+
+unsafe fn set_default_explorer() {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, REG_SZ,
+    };
+    let Some(exe) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("winrust-explorer.exe")))
+        .filter(|p| p.exists())
+    else {
+        return;
+    };
+    let cmd = format!("\"{}\" \"%1\"", exe.to_string_lossy());
+    let wcmd = wide(&cmd);
+    for sub in [
+        "Software\\Classes\\Directory\\shell\\open\\command",
+        "Software\\Classes\\Drive\\shell\\open\\command",
+    ] {
+        let mut hkey: HKEY = null_mut();
+        if RegCreateKeyW(HKEY_CURRENT_USER, wide(sub).as_ptr(), &mut hkey) == 0 {
+            let _ = RegSetValueExW(
+                hkey,
+                null_mut(),
+                0,
+                REG_SZ,
+                wcmd.as_ptr() as *const u8,
+                (wcmd.len() * 2) as u32,
+            );
+            RegCloseKey(hkey);
+        }
+    }
+}
+
+unsafe fn reset_default_explorer() {
+    use windows_sys::Win32::System::Registry::{RegDeleteTreeW, HKEY_CURRENT_USER};
+    for sub in [
+        "Software\\Classes\\Directory\\shell\\open",
+        "Software\\Classes\\Drive\\shell\\open",
+    ] {
+        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, wide(sub).as_ptr());
+    }
+}
+
 unsafe fn rollback_winlogon_shell() {
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
@@ -917,6 +975,14 @@ fn main() {
             }
             "--reclaim-ram" => {
                 reclaim_xaml_hosts();
+                return;
+            }
+            "--set-default-explorer" => {
+                unsafe { set_default_explorer() };
+                return;
+            }
+            "--reset-default-explorer" => {
+                unsafe { reset_default_explorer() };
                 return;
             }
             _ => {}

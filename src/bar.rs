@@ -726,7 +726,7 @@ pub unsafe fn show_start_menu(bar_index: usize) -> bool {
             true
         }
         WX_EXPLORER => {
-            launch("explorer.exe");
+            crate::launch_winrust_explorer();
             true
         }
         WX_SEARCH => {

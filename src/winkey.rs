@@ -24,9 +24,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 pub const WM_WINKEY: u32 = WM_APP + 0x60;
 /// Posted when Win+S (with no other modifier) is pressed: opens our Search.
 pub const WM_WINKEY_SEARCH: u32 = WM_APP + 0x61;
+/// Posted when Win+E (with no other modifier) is pressed: opens WinRust Explorer.
+pub const WM_WINKEY_EXPLORER: u32 = WM_APP + 0x62;
 
-/// Virtual-key code of the S key, the one Win shortcut we claim.
+/// Virtual-key code of the S key, a Win shortcut we claim.
 const VK_S_CODE: u32 = 0x53;
+/// Virtual-key code of the E key, claimed for WinRust Explorer.
+const VK_E_CODE: u32 = 0x45;
 /// Unassigned virtual key used to suppress the shell's Start activation.
 const VK_DUMMY_MASK: u8 = 0xE8;
 
@@ -39,6 +43,8 @@ static WIN_VK: AtomicU32 = AtomicU32::new(0);
 static COMBO: AtomicBool = AtomicBool::new(false);
 /// Set while a plain Win+S gesture is in progress.
 static WIN_S: AtomicBool = AtomicBool::new(false);
+/// Set while a plain Win+E gesture is in progress.
+static WIN_E: AtomicBool = AtomicBool::new(false);
 
 fn modifier_held() -> bool {
     unsafe {
@@ -79,6 +85,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 WIN_VK.store(vk, Ordering::Relaxed);
                 COMBO.store(false, Ordering::Relaxed);
                 WIN_S.store(false, Ordering::Relaxed);
+                WIN_E.store(false, Ordering::Relaxed);
             }
         } else if is_win && up {
             if WIN_VK.load(Ordering::Relaxed) == vk {
@@ -86,11 +93,19 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 WIN_VK.store(0, Ordering::Relaxed);
                 let combo = COMBO.swap(false, Ordering::Relaxed);
                 let win_s = WIN_S.swap(false, Ordering::Relaxed);
+                let win_e = WIN_E.swap(false, Ordering::Relaxed);
                 let target = TARGET.load(Ordering::Relaxed);
                 if win_s {
                     release_win_masked(vk, kb.scanCode);
                     if target != 0 {
                         PostMessageW(target as HWND, WM_WINKEY_SEARCH, 0, 0);
+                    }
+                    return 1;
+                }
+                if win_e {
+                    release_win_masked(vk, kb.scanCode);
+                    if target != 0 {
+                        PostMessageW(target as HWND, WM_WINKEY_EXPLORER, 0, 0);
                     }
                     return 1;
                 }
@@ -102,7 +117,9 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
             }
         } else if down {
             if WIN_VK.load(Ordering::Relaxed) != 0 {
-                if vk == VK_S_CODE && WIN_S.load(Ordering::Relaxed) {
+                if (vk == VK_S_CODE && WIN_S.load(Ordering::Relaxed))
+                    || (vk == VK_E_CODE && WIN_E.load(Ordering::Relaxed))
+                {
                     return 1;
                 }
                 if vk == VK_S_CODE && !COMBO.load(Ordering::Relaxed) && !modifier_held() {
@@ -110,11 +127,16 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                     COMBO.store(true, Ordering::Relaxed);
                     return 1;
                 }
+                if vk == VK_E_CODE && !COMBO.load(Ordering::Relaxed) && !modifier_held() {
+                    WIN_E.store(true, Ordering::Relaxed);
+                    COMBO.store(true, Ordering::Relaxed);
+                    return 1;
+                }
                 COMBO.store(true, Ordering::Relaxed);
             }
         } else if up {
-            if vk == VK_S_CODE
-                && WIN_S.load(Ordering::Relaxed)
+            if ((vk == VK_S_CODE && WIN_S.load(Ordering::Relaxed))
+                || (vk == VK_E_CODE && WIN_E.load(Ordering::Relaxed)))
                 && WIN_VK.load(Ordering::Relaxed) != 0
             {
                 return 1;

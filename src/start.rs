@@ -1344,7 +1344,7 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> StartAction {
         }
         HOVER_EXPLORER => {
             hide(st);
-            launch("explorer.exe");
+            crate::launch_winrust_explorer();
         }
         HOVER_SETTINGS => {
             hide(st);
