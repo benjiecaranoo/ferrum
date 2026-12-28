@@ -1148,20 +1148,28 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> StartAction {
         }
         HOVER_DOCS => {
             hide(st);
-            open_uri("shell:Personal");
+            if let Ok(profile) = std::env::var("USERPROFILE") {
+                open_explorer(&format!("{}\\Documents", profile));
+            } else {
+                open_explorer("shell:Personal");
+            }
         }
         HOVER_DOWNLOADS => {
             hide(st);
-            open_uri("shell:Downloads");
+            if let Ok(profile) = std::env::var("USERPROFILE") {
+                open_explorer(&format!("{}\\Downloads", profile));
+            } else {
+                open_explorer("shell:Downloads");
+            }
         }
         HOVER_NETWORK => {
             hide(st);
-            open_uri("shell:NetworkPlacesFolder");
+            open_explorer("shell:NetworkPlacesFolder");
         }
         HOVER_PERSONAL => {
             hide(st);
             if let Ok(profile) = std::env::var("USERPROFILE") {
-                launch(&profile);
+                open_explorer(&profile);
             }
         }
         HOVER_EXPLORER => {
@@ -1282,6 +1290,17 @@ pub fn on_char(st: &mut AppState, ch: u32) {
             }
         }
     }
+}
+
+unsafe fn open_explorer(target: &str) {
+    windows_sys::Win32::UI::Shell::ShellExecuteW(
+        null_mut(),
+        wide("open").as_ptr(),
+        wide("explorer.exe").as_ptr(),
+        wide(target).as_ptr(),
+        std::ptr::null(),
+        SW_SHOWNORMAL,
+    );
 }
 
 fn shutdown_reason() -> u32 {
