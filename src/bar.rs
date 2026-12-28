@@ -17,6 +17,7 @@ use crate::util::*;
 pub const BAR_HEIGHT: i32 = 48;
 const START_BUTTON: i32 = 44;
 const SEARCH_BUTTON: i32 = 44;
+const SEARCH_BOX_WIDTH: i32 = 196;
 const TASK_VIEW: i32 = 44;
 const WIDGET_BUTTON: i32 = 44;
 const ENTRY_WIDTH: i32 = 44;
@@ -33,15 +34,57 @@ const SLIDE_STEP: f32 = 0.25;
 const MENU_AUTOHIDE: u32 = 1;
 const MENU_REPLACE: u32 = 2;
 const MENU_STARTUP: u32 = 3;
+const MENU_ALIGN_CENTER: u32 = 4;
+const MENU_ALIGN_LEFT: u32 = 5;
+const MENU_SEARCH_BOX: u32 = 6;
+const MENU_SEARCH_ICON: u32 = 7;
+const MENU_SEARCH_HIDE: u32 = 8;
+const MENU_SHOW_TASKVIEW: u32 = 9;
+const MENU_SHOW_WIDGETS: u32 = 10;
+const MENU_TASKMGR: u32 = 11;
+const MENU_TASKBAR_SETTINGS: u32 = 12;
+
+// Start button (Win+X) Power User menu IDs.
+const WX_TERMINAL: u32 = 101;
+const WX_TASKMGR: u32 = 102;
+const WX_SETTINGS: u32 = 103;
+const WX_EXPLORER: u32 = 104;
+const WX_SEARCH: u32 = 105;
+const WX_RUN: u32 = 106;
+const WX_DESKTOP: u32 = 107;
+const WX_LOCK: u32 = 108;
+const WX_RESTART: u32 = 109;
+const WX_SHUTDOWN: u32 = 110;
+
+// Clock & Quick Settings right-click menu IDs.
+const CLK_DATE_SETTINGS: u32 = 201;
+const CLK_NOTIF_SETTINGS: u32 = 202;
+const QK_NET_SETTINGS: u32 = 203;
+const QK_SOUND_SETTINGS: u32 = 204;
 
 /// True while the bar's right-click menu is open, so auto-hide waits.
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 
 /// Compute the geometry of one bar and cache the hit-test rectangles.
 /// `inline_n` is the number of promoted tray icons shown left of Quick Settings.
-pub fn layout(bar: &mut crate::state::Bar, width: i32, height: i32, inline_n: usize) {
+pub fn layout(
+    bar: &mut crate::state::Bar,
+    width: i32,
+    height: i32,
+    inline_n: usize,
+    align_left: bool,
+    search_mode: u8,
+    show_taskview: bool,
+    show_widgets: bool,
+) {
     let scale = bar.scale;
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
+    let empty = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
 
     // System tray, laid out from the right edge inwards the way Windows 11
     // does: [show desktop][bell][clock + date][network + volume][hidden icons].
@@ -99,14 +142,47 @@ pub fn layout(bar: &mut crate::state::Bar, width: i32, height: i32, inline_n: us
         });
     }
 
-    // Centred group in Windows 11 order: [Start][Search][Task View] followed
-    // by pinned and running apps, all on a uniform 44 px pitch.
+    let search_w = match search_mode {
+        0 => px(SEARCH_BUTTON),
+        2 => 0,
+        _ => px(SEARCH_BOX_WIDTH),
+    };
+    let tv_w = if show_taskview { px(TASK_VIEW) } else { 0 };
+    let wg_inline_w = if show_widgets && align_left {
+        px(WIDGET_BUTTON)
+    } else {
+        0
+    };
+
+    // Far-left Widgets button when centered (real Windows 11 default).
+    if show_widgets && !align_left {
+        let pad = px(6);
+        bar.widgets_rect = RECT {
+            left: pad,
+            top: 0,
+            right: pad + px(WIDGET_BUTTON),
+            bottom: height,
+        };
+    } else {
+        bar.widgets_rect = empty;
+    }
+
+    // Main app group: [Start][Search?][Task View?][Widgets? (if left)][Apps...].
     let group_width = px(START_BUTTON)
-        + px(SEARCH_BUTTON)
-        + px(TASK_VIEW)
-        + px(WIDGET_BUTTON)
+        + search_w
+        + tv_w
+        + wg_inline_w
         + bar.entries.len() as i32 * px(ENTRY_WIDTH);
-    let group_left = (width - group_width) / 2;
+    let group_left = if align_left {
+        px(8)
+    } else {
+        let min_left = if bar.widgets_rect.right > 0 {
+            bar.widgets_rect.right + px(8)
+        } else {
+            px(8)
+        };
+        ((width - group_width) / 2).max(min_left)
+    };
 
     let mut x = group_left;
     bar.start_rect = RECT {
@@ -117,29 +193,39 @@ pub fn layout(bar: &mut crate::state::Bar, width: i32, height: i32, inline_n: us
     };
     x += px(START_BUTTON);
 
-    bar.search_rect = RECT {
-        left: x,
-        top: 0,
-        right: x + px(SEARCH_BUTTON),
-        bottom: height,
-    };
-    x += px(SEARCH_BUTTON);
+    if search_w > 0 {
+        bar.search_rect = RECT {
+            left: x,
+            top: 0,
+            right: x + search_w,
+            bottom: height,
+        };
+        x += search_w;
+    } else {
+        bar.search_rect = empty;
+    }
 
-    bar.taskview_rect = RECT {
-        left: x,
-        top: 0,
-        right: x + px(TASK_VIEW),
-        bottom: height,
-    };
-    x += px(TASK_VIEW);
+    if tv_w > 0 {
+        bar.taskview_rect = RECT {
+            left: x,
+            top: 0,
+            right: x + tv_w,
+            bottom: height,
+        };
+        x += tv_w;
+    } else {
+        bar.taskview_rect = empty;
+    }
 
-    bar.widgets_rect = RECT {
-        left: x,
-        top: 0,
-        right: x + px(WIDGET_BUTTON),
-        bottom: height,
-    };
-    x += px(WIDGET_BUTTON);
+    if wg_inline_w > 0 {
+        bar.widgets_rect = RECT {
+            left: x,
+            top: 0,
+            right: x + wg_inline_w,
+            bottom: height,
+        };
+        x += wg_inline_w;
+    }
 
     bar.entry_rects.clear();
     for _ in &bar.entries {
@@ -262,12 +348,183 @@ pub unsafe fn tick_autohide(st: &mut AppState) {
     }
 }
 
-/// Right-click menu for the empty part of the bar: a checkable auto-hide
-/// toggle whose state is saved to settings.txt. Runs its own modal loop, so
-/// the caller must not hold the state borrow.
+/// Helper to run a popup menu anchored at the cursor and return the chosen ID.
+unsafe fn track_menu(hwnd: HWND, menu: HMENU) -> i32 {
+    let mut pt: POINT = std::mem::zeroed();
+    GetCursorPos(&mut pt);
+    MENU_OPEN.store(true, Ordering::Relaxed);
+    SetForegroundWindow(hwnd);
+    let cmd = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_LEFTALIGN | TPM_RIGHTBUTTON,
+        pt.x,
+        pt.y,
+        0,
+        hwnd,
+        null_mut(),
+    );
+    PostMessageW(hwnd, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+    MENU_OPEN.store(false, Ordering::Relaxed);
+    cmd
+}
+
+/// Right-click menu for the Start button: Windows 11 Win+X Power User menu.
+pub unsafe fn show_start_menu(bar_index: usize) -> bool {
+    let Some(hwnd) = crate::state::with_state(|st| st.bars.get(bar_index).map(|b| b.hwnd)) else {
+        return false;
+    };
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return false;
+    }
+    let add = |id: u32, text: &str| {
+        let w = wide(text);
+        AppendMenuW(menu, MF_STRING, id as usize, w.as_ptr());
+    };
+    add(WX_TERMINAL, "Terminal");
+    add(WX_TASKMGR, "Task Manager");
+    add(WX_SETTINGS, "Settings");
+    add(WX_EXPLORER, "File Explorer");
+    add(WX_SEARCH, "Search");
+    add(WX_RUN, "Run");
+    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+    add(WX_DESKTOP, "Desktop");
+    add(WX_LOCK, "Lock");
+    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+    add(WX_RESTART, "Restart");
+    add(WX_SHUTDOWN, "Shut down");
+
+    let cmd = track_menu(hwnd, menu) as u32;
+    match cmd {
+        WX_TERMINAL => {
+            launch("wt.exe");
+            true
+        }
+        WX_TASKMGR => {
+            launch("taskmgr.exe");
+            true
+        }
+        WX_SETTINGS => {
+            open_uri("ms-settings:");
+            true
+        }
+        WX_EXPLORER => {
+            launch("explorer.exe");
+            true
+        }
+        WX_SEARCH => {
+            crate::state::with_state(|st| crate::search::toggle(st, bar_index));
+            true
+        }
+        WX_RUN => {
+            // Win+R opens the real Windows Run dialog.
+            press_keys(&[VK_LWIN, b'R' as u16]);
+            true
+        }
+        WX_DESKTOP => {
+            crate::state::with_state(|st| show_desktop(st));
+            true
+        }
+        WX_LOCK => {
+            windows_sys::Win32::System::Shutdown::LockWorkStation();
+            true
+        }
+        WX_RESTART => {
+            windows_sys::Win32::UI::Shell::ShellExecuteW(
+                null_mut(),
+                wide("open").as_ptr(),
+                wide("shutdown.exe").as_ptr(),
+                wide("/r /t 0").as_ptr(),
+                std::ptr::null(),
+                SW_HIDE,
+            );
+            true
+        }
+        WX_SHUTDOWN => {
+            windows_sys::Win32::UI::Shell::ShellExecuteW(
+                null_mut(),
+                wide("open").as_ptr(),
+                wide("shutdown.exe").as_ptr(),
+                wide("/s /t 0").as_ptr(),
+                std::ptr::null(),
+                SW_HIDE,
+            );
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Right-click menu for Clock / Notification Bell.
+pub unsafe fn show_clock_menu(bar_index: usize) -> bool {
+    let Some(hwnd) = crate::state::with_state(|st| st.bars.get(bar_index).map(|b| b.hwnd)) else {
+        return false;
+    };
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return false;
+    }
+    let w1 = wide("Adjust date and time");
+    let w2 = wide("Notification settings");
+    AppendMenuW(menu, MF_STRING, CLK_DATE_SETTINGS as usize, w1.as_ptr());
+    AppendMenuW(menu, MF_STRING, CLK_NOTIF_SETTINGS as usize, w2.as_ptr());
+    match track_menu(hwnd, menu) as u32 {
+        CLK_DATE_SETTINGS => {
+            open_uri("ms-settings:dateandtime");
+            true
+        }
+        CLK_NOTIF_SETTINGS => {
+            open_uri("ms-settings:notifications");
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Right-click menu for Quick Settings (Network & Volume).
+pub unsafe fn show_quick_menu(bar_index: usize) -> bool {
+    let Some(hwnd) = crate::state::with_state(|st| st.bars.get(bar_index).map(|b| b.hwnd)) else {
+        return false;
+    };
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return false;
+    }
+    let w1 = wide("Network and internet settings");
+    let w2 = wide("Sound settings");
+    AppendMenuW(menu, MF_STRING, QK_NET_SETTINGS as usize, w1.as_ptr());
+    AppendMenuW(menu, MF_STRING, QK_SOUND_SETTINGS as usize, w2.as_ptr());
+    match track_menu(hwnd, menu) as u32 {
+        QK_NET_SETTINGS => {
+            open_uri("ms-settings:network");
+            true
+        }
+        QK_SOUND_SETTINGS => {
+            open_uri("ms-settings:sound");
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Right-click menu for the empty part of the bar: Windows 11 taskbar
+/// alignment, search mode, Task View / Widgets toggles, auto-hide, Task
+/// Manager, Taskbar settings, and replacement/startup options.
 pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
-    let Some((hwnd, autohide)) =
-        crate::state::with_state(|st| st.bars.get(bar_index).map(|b| (b.hwnd, st.autohide)))
+    let Some((hwnd, autohide, align_left, search_mode, show_taskview, show_widgets)) =
+        crate::state::with_state(|st| {
+            st.bars.get(bar_index).map(|b| {
+                (
+                    b.hwnd,
+                    st.autohide,
+                    st.align_left,
+                    st.search_mode,
+                    st.show_taskview,
+                    st.show_widgets,
+                )
+            })
+        })
     else {
         return false;
     };
@@ -275,11 +532,86 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
     if menu.is_null() {
         return false;
     }
-    let label = wide("Auto-hide the taskbar");
-    let flags = MF_STRING | if autohide { MF_CHECKED } else { 0 };
-    AppendMenuW(menu, flags, MENU_AUTOHIDE as usize, label.as_ptr());
-    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
 
+    // Submenu: Taskbar alignment.
+    let align_sub = CreatePopupMenu();
+    let w_center = wide("Center");
+    let w_left = wide("Left");
+    AppendMenuW(
+        align_sub,
+        MF_STRING | if !align_left { MF_CHECKED } else { 0 },
+        MENU_ALIGN_CENTER as usize,
+        w_center.as_ptr(),
+    );
+    AppendMenuW(
+        align_sub,
+        MF_STRING | if align_left { MF_CHECKED } else { 0 },
+        MENU_ALIGN_LEFT as usize,
+        w_left.as_ptr(),
+    );
+    let w_align = wide("Taskbar alignment");
+    AppendMenuW(menu, MF_POPUP, align_sub as usize, w_align.as_ptr());
+
+    // Submenu: Search appearance.
+    let search_sub = CreatePopupMenu();
+    let w_sb = wide("Search box");
+    let w_si = wide("Search icon only");
+    let w_sh = wide("Hide");
+    AppendMenuW(
+        search_sub,
+        MF_STRING | if search_mode == 1 { MF_CHECKED } else { 0 },
+        MENU_SEARCH_BOX as usize,
+        w_sb.as_ptr(),
+    );
+    AppendMenuW(
+        search_sub,
+        MF_STRING | if search_mode == 0 { MF_CHECKED } else { 0 },
+        MENU_SEARCH_ICON as usize,
+        w_si.as_ptr(),
+    );
+    AppendMenuW(
+        search_sub,
+        MF_STRING | if search_mode == 2 { MF_CHECKED } else { 0 },
+        MENU_SEARCH_HIDE as usize,
+        w_sh.as_ptr(),
+    );
+    let w_search = wide("Search");
+    AppendMenuW(menu, MF_POPUP, search_sub as usize, w_search.as_ptr());
+
+    let tv_label = wide("Show Task View button");
+    AppendMenuW(
+        menu,
+        MF_STRING | if show_taskview { MF_CHECKED } else { 0 },
+        MENU_SHOW_TASKVIEW as usize,
+        tv_label.as_ptr(),
+    );
+    let wg_label = wide("Show Widgets button");
+    AppendMenuW(
+        menu,
+        MF_STRING | if show_widgets { MF_CHECKED } else { 0 },
+        MENU_SHOW_WIDGETS as usize,
+        wg_label.as_ptr(),
+    );
+    let label = wide("Auto-hide the taskbar");
+    AppendMenuW(
+        menu,
+        MF_STRING | if autohide { MF_CHECKED } else { 0 },
+        MENU_AUTOHIDE as usize,
+        label.as_ptr(),
+    );
+
+    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+    let tm_label = wide("Task Manager");
+    AppendMenuW(menu, MF_STRING, MENU_TASKMGR as usize, tm_label.as_ptr());
+    let ts_label = wide("Taskbar settings");
+    AppendMenuW(
+        menu,
+        MF_STRING,
+        MENU_TASKBAR_SETTINGS as usize,
+        ts_label.as_ptr(),
+    );
+
+    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
     let replace_label = wide("Replace Windows taskbar");
     let replace_flags = MF_STRING
         | if crate::shell_replaced() {
@@ -297,52 +629,92 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
             0
         };
     AppendMenuW(menu, startup_flags, MENU_STARTUP as usize, startup_label.as_ptr());
-    let mut pt: POINT = std::mem::zeroed();
-    GetCursorPos(&mut pt);
 
-    MENU_OPEN.store(true, Ordering::Relaxed);
-    SetForegroundWindow(hwnd);
-    let cmd = TrackPopupMenu(
-        menu,
-        TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_LEFTALIGN | TPM_RIGHTBUTTON,
-        pt.x,
-        pt.y,
-        0,
-        hwnd,
-        null_mut(),
-    );
-    PostMessageW(hwnd, WM_NULL, 0, 0);
-    DestroyMenu(menu);
-    MENU_OPEN.store(false, Ordering::Relaxed);
-
-    if cmd == MENU_AUTOHIDE as i32 {
-        crate::state::with_state(|st| {
-            st.autohide = !st.autohide;
-            st.save_settings();
-            for b in st.bars.iter_mut() {
-                b.hide_at = 0;
-            }
-        });
-        return true;
-    }
-    if cmd == MENU_REPLACE as i32 {
-        // Turning replacement off hands the desktop back to the Windows
-        // taskbar: drop auto-start, restore the shell bar and leave so the
-        // default taskbar is fully usable again.
-        if crate::shell_replaced() {
-            crate::set_autostart(false);
-            crate::apply_replace(false);
-            PostQuitMessage(0);
-            return true;
+    let cmd = track_menu(hwnd, menu) as u32;
+    match cmd {
+        MENU_ALIGN_CENTER => {
+            crate::state::with_state(|st| {
+                st.align_left = false;
+                st.save_settings();
+            });
+            true
         }
-        return false;
+        MENU_ALIGN_LEFT => {
+            crate::state::with_state(|st| {
+                st.align_left = true;
+                st.save_settings();
+            });
+            true
+        }
+        MENU_SEARCH_BOX => {
+            crate::state::with_state(|st| {
+                st.search_mode = 1;
+                st.save_settings();
+            });
+            true
+        }
+        MENU_SEARCH_ICON => {
+            crate::state::with_state(|st| {
+                st.search_mode = 0;
+                st.save_settings();
+            });
+            true
+        }
+        MENU_SEARCH_HIDE => {
+            crate::state::with_state(|st| {
+                st.search_mode = 2;
+                st.save_settings();
+            });
+            true
+        }
+        MENU_SHOW_TASKVIEW => {
+            crate::state::with_state(|st| {
+                st.show_taskview = !st.show_taskview;
+                st.save_settings();
+            });
+            true
+        }
+        MENU_SHOW_WIDGETS => {
+            crate::state::with_state(|st| {
+                st.show_widgets = !st.show_widgets;
+                st.save_settings();
+            });
+            true
+        }
+        MENU_AUTOHIDE => {
+            crate::state::with_state(|st| {
+                st.autohide = !st.autohide;
+                st.save_settings();
+                for b in st.bars.iter_mut() {
+                    b.hide_at = 0;
+                }
+            });
+            true
+        }
+        MENU_TASKMGR => {
+            launch("taskmgr.exe");
+            true
+        }
+        MENU_TASKBAR_SETTINGS => {
+            open_uri("ms-settings:taskbar");
+            true
+        }
+        MENU_REPLACE => {
+            if crate::shell_replaced() {
+                crate::set_autostart(false);
+                crate::apply_replace(false);
+                PostQuitMessage(0);
+                return true;
+            }
+            false
+        }
+        MENU_STARTUP => {
+            let enable = !crate::autostart_enabled();
+            crate::set_autostart(enable);
+            true
+        }
+        _ => false,
     }
-    if cmd == MENU_STARTUP as i32 {
-        let enable = !crate::autostart_enabled();
-        crate::set_autostart(enable);
-        return true;
-    }
-    false
 }
 
 /// Draw the whole bar into a layered canvas and push it to the screen.
@@ -360,7 +732,20 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     }
 
     let inline_n = st.inline_tray.len();
-    layout(&mut st.bars[index], width, height, inline_n);
+    let align_left = st.align_left;
+    let search_mode = st.search_mode;
+    let show_taskview = st.show_taskview;
+    let show_widgets = st.show_widgets;
+    layout(
+        &mut st.bars[index],
+        width,
+        height,
+        inline_n,
+        align_left,
+        search_mode,
+        show_taskview,
+        show_widgets,
+    );
     let scale = st.bars[index].scale;
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
 
@@ -561,8 +946,56 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         }
     }
 
-    // Search: icon only, a blue magnifier with a green-lit upper-right arc.
-    {
+    // Search: rounded Windows 11 Search box pill, icon only, or hidden.
+    if search_mode == 1 && bar.search_rect.right > bar.search_rect.left {
+        let alpha = hover_alpha(&bar, Hover::Search);
+        let pad_x = px(4);
+        let pill_h = px(30);
+        let cy = height / 2;
+        let pill = RECT {
+            left: bar.search_rect.left + pad_x,
+            top: cy - pill_h / 2,
+            right: bar.search_rect.right - pad_x,
+            bottom: cy - pill_h / 2 + pill_h,
+        };
+        let pill_rad = pill_h / 2;
+        let base_a = if th.light { 0.62 } else { 0.085 };
+        let fill_a = base_a + alpha * 0.055 + if search_open { 0.05 } else { 0.0 };
+        let pill_color = if th.light {
+            rgb(255, 255, 255)
+        } else {
+            th.bar_hover
+        };
+        let rim_a = if th.light { 0.10 } else { 0.12 } + alpha * 0.05;
+        canvas.blend_round_rect(&pill, pill_rad, pill_color, fill_a.clamp(0.0, 0.90));
+        canvas.stroke_round_rect_aa(&pill, pill_rad, th.bar_top_border, rim_a);
+
+        let icon_cx = pill.left + px(17);
+        glyphs::paint_alpha(
+            &mut canvas,
+            glyphs::SEARCH_LENS,
+            icon_cx,
+            cy,
+            px(16),
+            th.text,
+            0.14,
+        );
+        glyphs::paint(
+            &mut canvas,
+            glyphs::SEARCH,
+            icon_cx,
+            cy,
+            px(16),
+            rgb(0, 120, 211),
+        );
+        let mut tr = RECT {
+            left: pill.left + px(30),
+            top: pill.top,
+            right: pill.right - px(12),
+            bottom: pill.bottom,
+        };
+        draw_text(dc, "Search", &mut tr, font, th.text_dim, false);
+    } else if search_mode == 0 && bar.search_rect.right > bar.search_rect.left {
         let alpha = hover_alpha(&bar, Hover::Search);
         let a = hover_mix(alpha, search_open);
         paint_tile(&mut canvas, &bar.search_rect, box_h, a);
@@ -588,7 +1021,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     }
 
     // Task view: a light card at the top right behind a translucent grey one.
-    {
+    if show_taskview && bar.taskview_rect.right > bar.taskview_rect.left {
         let alpha = hover_alpha(&bar, Hover::TaskView);
         let a = hover_mix(alpha, taskview_open);
         paint_tile(&mut canvas, &bar.taskview_rect, box_h, a);
@@ -599,7 +1032,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     }
 
     // Widgets: a dashboard board split into one tall pane and two stacked ones.
-    {
+    if show_widgets && bar.widgets_rect.right > bar.widgets_rect.left {
         let alpha = hover_alpha(&bar, Hover::Widgets);
         let a = hover_mix(alpha, widgets_open);
         paint_tile(&mut canvas, &bar.widgets_rect, box_h, a);
@@ -903,6 +1336,28 @@ pub unsafe fn on_mouse_move(st: &mut AppState, bar_index: usize, x: i32, y: i32)
                 if let Some(d) = st.bars[bar_index].drag.as_mut() {
                     d.to = slot;
                 }
+            }
+        }
+    }
+}
+
+pub unsafe fn on_middle_down(st: &AppState, bar_index: usize, x: i32, y: i32) {
+    let Hover::Entry(slot) = hit_test(&st.bars[bar_index], x, y) else {
+        return;
+    };
+    let Some(entry) = st.bars[bar_index].entries.get(slot) else {
+        return;
+    };
+    if let Some(pin_index) = entry.pin {
+        if let Some(pin) = st.pins.get(pin_index) {
+            launch(&pin.path);
+            return;
+        }
+    }
+    if let Some(&task_idx) = entry.tasks.first() {
+        if let Some(task) = st.tasks.get(task_idx) {
+            if !task.path.is_empty() {
+                launch(&task.path);
             }
         }
     }

@@ -397,23 +397,40 @@ unsafe extern "system" fn bar_wnd_proc(
             render_bars();
             0
         }
+        WM_MBUTTONDOWN => {
+            let (x, y) = point(lparam);
+            with_state(|st| {
+                if let Some(i) = st.bar_index_of(hwnd) {
+                    bar::on_middle_down(st, i, x, y);
+                }
+            });
+            0
+        }
         WM_RBUTTONDOWN => {
             let (x, y) = point(lparam);
             let target = with_state(|st| {
-                st.bar_index_of(hwnd).and_then(|i| match bar::hit_test(&st.bars[i], x, y) {
-                    Hover::Entry(slot) => Some((i, Some(slot))),
-                    Hover::None => Some((i, None)),
-                    _ => None,
-                })
+                st.bar_index_of(hwnd)
+                    .map(|i| (i, bar::hit_test(&st.bars[i], x, y)))
             });
             // Popups run outside the state borrow: the jump list queries the
-            // shell, and the bar menu pumps its own modal message loop.
-            match target {
-                Some((i, Some(slot))) => jump::open(i, slot),
-                Some((i, None)) => {
-                    bar::show_bar_menu(i);
+            // shell, and context menus pump their own modal message loop.
+            if let Some((i, hover)) = target {
+                match hover {
+                    Hover::Entry(slot) => jump::open(i, slot),
+                    Hover::Start => {
+                        bar::show_start_menu(i);
+                    }
+                    Hover::Clock | Hover::Bell => {
+                        bar::show_clock_menu(i);
+                    }
+                    Hover::Quick => {
+                        bar::show_quick_menu(i);
+                    }
+                    Hover::None => {
+                        bar::show_bar_menu(i);
+                    }
+                    _ => {}
                 }
-                None => {}
             }
             render_bars();
             0

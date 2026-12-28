@@ -394,6 +394,14 @@ pub struct AppState {
     /// Auto-hide: the bar slides below the screen unless the pointer is on
     /// it or resting on the bottom edge of its monitor.
     pub autohide: bool,
+    /// Windows 11 taskbar alignment: false = Center (default), true = Left.
+    pub align_left: bool,
+    /// Search appearance: 0 = Icon only, 1 = Search box pill, 2 = Hidden.
+    pub search_mode: u8,
+    /// Show the Task View button on the taskbar.
+    pub show_taskview: bool,
+    /// Show the Widgets button (far left when centered, like Windows 11).
+    pub show_widgets: bool,
     /// Bitmask of the bar-anchored panels that were open on the last tick, so
     /// the bar repaints its active-button highlights when one opens or closes.
     pub panel_mask: u32,
@@ -545,6 +553,10 @@ thread_local! {
         tick: 0,
         wifi: false,
         autohide: false,
+        align_left: false,
+        search_mode: 1,
+        show_taskview: true,
+        show_widgets: true,
         panel_mask: 0,
     });
 }
@@ -606,11 +618,28 @@ impl AppState {
 
         if let Ok(text) = std::fs::read_to_string(self.settings_path()) {
             for line in text.lines() {
-                if let Some(v) = line.trim().strip_prefix("dnd=") {
+                let line = line.trim();
+                if let Some(v) = line.strip_prefix("dnd=") {
                     self.flyout.dnd = v.trim() == "1";
                 }
-                if let Some(v) = line.trim().strip_prefix("autohide=") {
+                if let Some(v) = line.strip_prefix("autohide=") {
                     self.autohide = v.trim() == "1";
+                }
+                if let Some(v) = line.strip_prefix("align=") {
+                    self.align_left = v.trim().eq_ignore_ascii_case("left");
+                }
+                if let Some(v) = line.strip_prefix("search=") {
+                    self.search_mode = match v.trim() {
+                        "icon" => 0,
+                        "hide" => 2,
+                        _ => 1,
+                    };
+                }
+                if let Some(v) = line.strip_prefix("taskview=") {
+                    self.show_taskview = v.trim() != "0";
+                }
+                if let Some(v) = line.strip_prefix("widgets=") {
+                    self.show_widgets = v.trim() != "0";
                 }
             }
         }
@@ -626,12 +655,21 @@ impl AppState {
     }
 
     pub fn save_settings(&self) {
+        let search = match self.search_mode {
+            0 => "icon",
+            2 => "hide",
+            _ => "box",
+        };
         let _ = std::fs::write(
             self.settings_path(),
             format!(
-                "dnd={}\nautohide={}\n",
+                "dnd={}\nautohide={}\nalign={}\nsearch={}\ntaskview={}\nwidgets={}\n",
                 if self.flyout.dnd { 1 } else { 0 },
-                if self.autohide { 1 } else { 0 }
+                if self.autohide { 1 } else { 0 },
+                if self.align_left { "left" } else { "center" },
+                search,
+                if self.show_taskview { 1 } else { 0 },
+                if self.show_widgets { 1 } else { 0 },
             ),
         );
     }
