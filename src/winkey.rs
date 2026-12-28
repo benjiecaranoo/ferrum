@@ -55,11 +55,18 @@ static WIN_E: AtomicBool = AtomicBool::new(false);
 static WIN_D: AtomicBool = AtomicBool::new(false);
 /// Set while a Win+Shift+S gesture is in progress.
 static WIN_SNIP: AtomicBool = AtomicBool::new(false);
+/// Tracked directly in the hook so `Win+Shift+S` works regardless of key order
+/// or `GetAsyncKeyState` timing.
+static SHIFT_HELD: AtomicBool = AtomicBool::new(false);
 
 fn shift_only_held() -> bool {
     unsafe {
         let down = |vk: u16| (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0;
-        down(VK_SHIFT) && !down(VK_CONTROL) && !down(VK_MENU)
+        let shift = SHIFT_HELD.load(Ordering::Relaxed)
+            || down(VK_LSHIFT)
+            || down(VK_RSHIFT)
+            || down(VK_SHIFT);
+        shift && !down(VK_CONTROL) && !down(VK_MENU)
     }
 }
 
@@ -95,6 +102,11 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
         let up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
         let is_win = vk == VK_LWIN as u32 || vk == VK_RWIN as u32;
+        let is_shift = vk == VK_LSHIFT as u32 || vk == VK_RSHIFT as u32 || vk == VK_SHIFT as u32;
+
+        if is_shift {
+            SHIFT_HELD.store(down, Ordering::Relaxed);
+        }
 
         if is_win && down {
             // Only keep the gesture if the same Win key is auto-repeating.
