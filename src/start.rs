@@ -1553,6 +1553,16 @@ unsafe fn right_click_target(st: &AppState, x: i32, y: i32) -> Option<RightTarge
 }
 
 unsafe fn open_file_location(path: &str) {
+    if let Some(dir) = std::path::Path::new(path).parent() {
+        if let Some(exe) = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("winrust-explorer.exe")))
+            .filter(|p| p.exists())
+        {
+            let _ = std::process::Command::new(exe).arg(dir).spawn();
+            return;
+        }
+    }
     let args = format!("/select,\"{}\"", path);
     windows_sys::Win32::UI::Shell::ShellExecuteW(
         null_mut(),

@@ -920,6 +920,16 @@ unsafe fn recent_docs(app_id: &str, exe: &str, max: usize) -> Vec<String> {
 // ---------------------------------------------------------------------------
 
 unsafe fn explore_select(path: &str) {
+    if let Some(dir) = std::path::Path::new(path).parent() {
+        if let Some(exe) = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("winrust-explorer.exe")))
+            .filter(|p| p.exists())
+        {
+            let _ = std::process::Command::new(exe).arg(dir).spawn();
+            return;
+        }
+    }
     let args = format!("/select,\"{}\"", path);
     ShellExecuteW(
         null_mut(),

@@ -1259,8 +1259,17 @@ unsafe fn show_process_menu(hwnd: HWND, pid: u32, name: String) {
         }
         CMD_OPEN_LOC => {
             if let Some(exe) = proc_image_path(pid) {
-                let args = format!("/select,\"{}\"", exe.to_string_lossy());
-                let _ = ShellExecuteW(null_mut(), wide("open").as_ptr(), wide("explorer.exe").as_ptr(), wide(&args).as_ptr(), null_mut(), SW_SHOWNORMAL);
+                let dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("C:\\"));
+                if let Some(fe) = std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(|d| d.join("winrust-explorer.exe")))
+                    .filter(|p| p.exists())
+                {
+                    let _ = std::process::Command::new(fe).arg(dir).spawn();
+                } else {
+                    let args = format!("/select,\"{}\"", exe.to_string_lossy());
+                    let _ = ShellExecuteW(null_mut(), wide("open").as_ptr(), wide("explorer.exe").as_ptr(), wide(&args).as_ptr(), null_mut(), SW_SHOWNORMAL);
+                }
             }
         }
         CMD_COPY_NAME => copy_to_clipboard(&name),
