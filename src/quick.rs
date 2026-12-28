@@ -618,7 +618,13 @@ pub fn toggle(st: &mut AppState, _bar_index: usize) {
         crate::tray::dismiss(st);
         crate::jump::dismiss(st);
         hide(st);
-        crate::util::press_keys(&[VK_LWIN, b'A' as u16]);
+        // Invoke Shell_TrayWnd's real Quick Settings AccentButton via UIA so
+        // ControlCenterWindow opens cleanly with NO white keyboard focus box.
+        if !crate::tray::invoke_shell_tray_button("SystemTray.AccentButton")
+            && !crate::tray::invoke_shell_tray_button("SystemTray.OmniButtonRight")
+        {
+            crate::util::press_keys(&[VK_LWIN, b'A' as u16]);
+        }
     }
 }
 

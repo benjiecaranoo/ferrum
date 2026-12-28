@@ -1118,6 +1118,38 @@ unsafe fn overflow_window() -> HWND {
     )
 }
 
+/// Invoke a named button inside `Shell_TrayWnd` (e.g.
+/// `SystemTray.OmniButtonRight` for Quick Settings or
+/// `SystemTray.OmniButton` for Notification Center & Calendar) using pointer
+/// activation so XAML never draws a white keyboard focus rectangle.
+pub(crate) unsafe fn invoke_shell_tray_button(class_name: &str) -> bool {
+    let shell = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null_mut());
+    if shell.is_null() {
+        return false;
+    }
+    let Some(uia) = uia_new() else {
+        return false;
+    };
+    let Some(root) = element_from_handle(uia, shell) else {
+        release(uia);
+        return false;
+    };
+    let elems = descendants(uia, root);
+    release(root);
+    let mut found = false;
+    for e in elems {
+        if !found
+            && elem_automation_id(e) == "SystemTrayIcon"
+            && elem_class_name(e) == class_name
+        {
+            found = invoke_element(e);
+        }
+        release(e);
+    }
+    release(uia);
+    found
+}
+
 /// The shell's "Show Hidden Icons" button in the taskbar tray.
 unsafe fn find_shell_chevron(uia: ComObj) -> Option<ComObj> {
     let shell = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null_mut());

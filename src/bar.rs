@@ -1436,7 +1436,6 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             px(16),
             th.text,
         );
-        open_marker(&mut canvas, &bar.chevron_rect, tray_open);
     }
 
     // Quick settings: network and volume in one hoverable group, as on Windows 11.
@@ -1446,7 +1445,6 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         let a = hover_mix(alpha, quick_open);
         let tile_w = (bar.quick_rect.right - bar.quick_rect.left) - px(4);
         paint_tile(&mut canvas, &bar.quick_rect, tile_w, a);
-        open_marker(&mut canvas, &bar.quick_rect, quick_open);
         let cx = (bar.quick_rect.left + bar.quick_rect.right) / 2;
         let gap = px(QUICK_GAP);
         let net_x = if has_bat { cx - gap - px(10) } else { cx - gap };
@@ -1530,7 +1528,6 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             (bar.clock_rect.right - bar.clock_rect.left) - px(8),
             a,
         );
-        open_marker(&mut canvas, &bar.clock_rect, flyout_open);
         let mut now: SYSTEMTIME = std::mem::zeroed();
         GetLocalTime(&mut now);
         let clock = format_local_time(&now);
@@ -1558,7 +1555,6 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         let alpha = hover_alpha(&bar, Hover::Bell);
         let a = hover_mix(alpha, flyout_open);
         paint_tile(&mut canvas, &bar.bell_rect, px(28), a);
-        open_marker(&mut canvas, &bar.bell_rect, flyout_open);
         let cx = (bar.bell_rect.left + bar.bell_rect.right) / 2;
         glyphs::paint(&mut canvas, glyphs::BELL, cx, height / 2, px(16), th.text);
         let unread: usize = st.flyout.groups.iter().map(|g| g.items.len()).sum();
