@@ -1,8 +1,9 @@
 #![windows_subsystem = "windows"]
 #![allow(non_snake_case)]
 
-//! winrust-cleaner: sleek, pure-Rust disk cleaner with custom double-buffered
-//! Windows 11 theme-aware UI, category checkboxes, dry-run preview, and progress bar.
+//! winrust-cleaner: sleek pure-Rust disk cleaner with theme-aware double-buffered
+//! Windows 11 UI, non-blocking background scan, Recycle Bin support, extra browser
+//! & dev cache detection, dry-run preview, and safe confirmation prompt.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -18,11 +19,16 @@ use windows_sys::Win32::System::Registry::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
+use windows_sys::Win32::UI::Shell::{
+    SHEmptyRecycleBinW, SHQueryRecycleBinW, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI,
+    SHERB_NOSOUND, SHQUERYRBINFO,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_SCAN_DONE: u32 = WM_APP + 1;
 const HDR_H: i32 = 96;
-const ROW_H: i32 = 42;
+const ROW_H: i32 = 40;
 const FOOTER_H: i32 = 54;
 
 const HIT_NONE: i32 = -1;
@@ -56,18 +62,10 @@ unsafe fn is_dark_theme() -> bool {
     if RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
         return true;
     }
-    let val_name = wide("AppsUseLightTheme");
     let mut data: u32 = 0;
     let mut size: u32 = 4;
     let mut ty: u32 = 0;
-    let ok = RegQueryValueExW(
-        hkey,
-        val_name.as_ptr(),
-        null_mut(),
-        &mut ty,
-        &mut data as *mut u32 as *mut u8,
-        &mut size,
-    );
+    let ok = RegQueryValueExW(hkey, wide("AppsUseLightTheme").as_ptr(), null_mut(), &mut ty, &mut data as *mut u32 as *mut u8, &mut size);
     RegCloseKey(hkey);
     if ok == 0 { data == 0 } else { true }
 }
@@ -75,39 +73,26 @@ unsafe fn is_dark_theme() -> bool {
 fn palette_for(dark: bool) -> Palette {
     if dark {
         Palette {
-            bg: rgb(24, 24, 24),
-            card: rgb(36, 36, 36),
-            row_hov: rgb(46, 46, 46),
-            row_sel: rgb(52, 62, 76),
-            border: rgb(56, 56, 56),
-            text: rgb(244, 244, 244),
-            dim: rgb(156, 156, 156),
-            accent: rgb(60, 154, 255),
-            danger: rgb(232, 74, 74),
-            bar_bg: rgb(52, 52, 52),
-            ok: rgb(78, 216, 144),
+            bg: rgb(24, 24, 24), card: rgb(36, 36, 36), row_hov: rgb(46, 46, 46),
+            row_sel: rgb(52, 62, 76), border: rgb(56, 56, 56), text: rgb(244, 244, 244),
+            dim: rgb(156, 156, 156), accent: rgb(60, 154, 255), danger: rgb(232, 74, 74),
+            bar_bg: rgb(52, 52, 52), ok: rgb(78, 216, 144),
         }
     } else {
         Palette {
-            bg: rgb(243, 243, 243),
-            card: rgb(252, 252, 252),
-            row_hov: rgb(235, 238, 243),
-            row_sel: rgb(220, 234, 250),
-            border: rgb(218, 222, 228),
-            text: rgb(28, 28, 28),
-            dim: rgb(100, 104, 112),
-            accent: rgb(0, 103, 192),
-            danger: rgb(196, 43, 28),
-            bar_bg: rgb(226, 228, 232),
-            ok: rgb(16, 148, 86),
+            bg: rgb(243, 243, 243), card: rgb(252, 252, 252), row_hov: rgb(235, 238, 243),
+            row_sel: rgb(220, 234, 250), border: rgb(218, 222, 228), text: rgb(28, 28, 28),
+            dim: rgb(100, 104, 112), accent: rgb(0, 103, 192), danger: rgb(196, 43, 28),
+            bar_bg: rgb(226, 228, 232), ok: rgb(16, 148, 86),
         }
     }
 }
 
+#[derive(Clone)]
 struct Target {
     label: String,
     desc: String,
-    path: PathBuf,
+    path: Option<PathBuf>, // None = Recycle Bin
     bytes: u64,
     files: usize,
     checked: bool,
@@ -121,17 +106,19 @@ struct CleanState {
     hover: i32,
     selected: Option<usize>,
     preview_mode: bool,
+    scanning: bool,
 }
 
 thread_local! {
     static STATE: RefCell<CleanState> = RefCell::new(CleanState {
         pal: palette_for(true),
         targets: Vec::new(),
-        status: "Ready to scan".to_string(),
+        status: "Scanning…".to_string(),
         progress: 0.0,
         hover: HIT_NONE,
         selected: None,
         preview_mode: false,
+        scanning: false,
     });
 }
 
@@ -140,24 +127,15 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 fn fmt_size(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{} B", bytes)
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else if bytes < 1024 * 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    } else {
-        format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
-    }
+    if bytes < 1024 { format!("{} B", bytes) }
+    else if bytes < 1024 * 1024 { format!("{:.1} KB", bytes as f64 / 1024.0) }
+    else if bytes < 1024 * 1024 * 1024 { format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0)) }
+    else { format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0)) }
 }
 
 fn dir_size(dir: &Path, depth: usize) -> (u64, usize) {
-    if depth > 6 {
-        return (0, 0);
-    }
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return (0, 0);
-    };
+    if depth > 6 { return (0, 0); }
+    let Ok(rd) = std::fs::read_dir(dir) else { return (0, 0); };
     let mut bytes = 0u64;
     let mut files = 0usize;
     for ent in rd.flatten() {
@@ -176,27 +154,33 @@ fn dir_size(dir: &Path, depth: usize) -> (u64, usize) {
 }
 
 fn remove_contents(dir: &Path) -> u64 {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return 0;
-    };
+    let Ok(rd) = std::fs::read_dir(dir) else { return 0; };
     let mut freed = 0u64;
     for ent in rd.flatten() {
         let p = ent.path();
         if let Ok(md) = ent.metadata() {
             if md.is_dir() {
                 let (b, _) = dir_size(&p, 0);
-                if std::fs::remove_dir_all(&p).is_ok() {
-                    freed += b;
-                }
+                if std::fs::remove_dir_all(&p).is_ok() { freed += b; }
             } else {
                 let sz = md.len();
-                if std::fs::remove_file(&p).is_ok() {
-                    freed += sz;
-                }
+                if std::fs::remove_file(&p).is_ok() { freed += sz; }
             }
         }
     }
     freed
+}
+
+fn query_recycle_bin() -> (u64, usize) {
+    unsafe {
+        let mut info: SHQUERYRBINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<SHQUERYRBINFO>() as u32;
+        if SHQueryRecycleBinW(null_mut(), &mut info) == 0 {
+            (info.i64Size.max(0) as u64, info.i64NumItems.max(0) as usize)
+        } else {
+            (0, 0)
+        }
+    }
 }
 
 fn candidate_dirs() -> Vec<(&'static str, &'static str, PathBuf)> {
@@ -209,58 +193,78 @@ fn candidate_dirs() -> Vec<(&'static str, &'static str, PathBuf)> {
         let l = PathBuf::from(local);
         out.push(("Chrome Cache", "Google Chrome web cache", l.join("Google\\Chrome\\User Data\\Default\\Cache")));
         out.push(("Edge Cache", "Microsoft Edge web cache", l.join("Microsoft\\Edge\\User Data\\Default\\Cache")));
+        let brave = l.join("BraveSoftware\\Brave-Browser\\User Data\\Default\\Cache");
+        if brave.exists() { out.push(("Brave Cache", "Brave Browser web cache", brave)); }
         out.push(("Shader Cache", "DirectX D3DSCache shaders", l.join("D3DSCache")));
         out.push(("Crash Dumps", "Local application crash dumps", l.join("CrashDumps")));
     }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let a = PathBuf::from(appdata);
+        let vscode = a.join("Code\\Cache");
+        if vscode.exists() { out.push(("VS Code Cache", "Visual Studio Code cache", vscode)); }
+        let npm = a.join("npm-cache");
+        if npm.exists() { out.push(("npm Cache", "Node.js npm package cache", npm)); }
+    }
     out.push(("Windows Update Cache", "Downloaded update packages", PathBuf::from("C:\\Windows\\SoftwareDistribution\\Download")));
     out
+}
+
+fn run_scan_worker() -> Vec<Target> {
+    let mut list = Vec::new();
+    let (rb_b, rb_f) = query_recycle_bin();
+    list.push(Target {
+        label: "Recycle Bin".to_string(),
+        desc: "Deleted items awaiting permanent removal".to_string(),
+        path: None,
+        bytes: rb_b,
+        files: rb_f,
+        checked: false, // opt-in for safety
+    });
+    for (label, desc, path) in candidate_dirs() {
+        let (bytes, files) = if path.exists() { dir_size(&path, 0) } else { (0, 0) };
+        list.push(Target {
+            label: label.to_string(),
+            desc: desc.to_string(),
+            path: Some(path),
+            bytes,
+            files,
+            checked: bytes > 0,
+        });
+    }
+    list
+}
+
+unsafe fn start_scan(hwnd: HWND) {
+    let busy = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.scanning { return true; }
+        s.scanning = true;
+        s.status = "Scanning…".to_string();
+        s.progress = 0.0;
+        false
+    });
+    if busy { return; }
+    InvalidateRect(hwnd, null_mut(), FALSE);
+    let hwnd_raw = hwnd as usize;
+    std::thread::spawn(move || {
+        let list = run_scan_worker();
+        let boxed = Box::new(list);
+        PostMessageW(hwnd_raw as HWND, WM_SCAN_DONE, 0, Box::into_raw(boxed) as LPARAM);
+    });
 }
 
 unsafe fn apply_theme(hwnd: HWND) {
     let dark = is_dark_theme();
     STATE.with(|s| s.borrow_mut().pal = palette_for(dark));
     let flag: i32 = if dark { 1 } else { 0 };
-    let _ = DwmSetWindowAttribute(
-        hwnd,
-        20,
-        &flag as *const i32 as *const core::ffi::c_void,
-        std::mem::size_of::<i32>() as u32,
-    );
-}
-
-unsafe fn scan(hwnd: HWND) {
-    let mut list = Vec::new();
-    for (label, desc, path) in candidate_dirs() {
-        let (bytes, files) = if path.exists() { dir_size(&path, 0) } else { (0, 0) };
-        list.push(Target {
-            label: label.to_string(),
-            desc: desc.to_string(),
-            path,
-            bytes,
-            files,
-            checked: bytes > 0,
-        });
-    }
-    let total_b: u64 = list.iter().filter(|t| t.checked).map(|t| t.bytes).sum();
-    let total_f: usize = list.iter().filter(|t| t.checked).map(|t| t.files).sum();
-    STATE.with(|s| {
-        let mut s = s.borrow_mut();
-        s.targets = list;
-        s.progress = 0.0;
-        s.preview_mode = false;
-        s.status = format!("Ready · {} reclaimable across {} files", fmt_size(total_b), total_f);
-    });
-    InvalidateRect(hwnd, null_mut(), FALSE);
+    let _ = DwmSetWindowAttribute(hwnd, 20, &flag as *const i32 as *const core::ffi::c_void, std::mem::size_of::<i32>() as u32);
 }
 
 unsafe fn clean_selected(hwnd: HWND) {
-    let selected: Vec<(usize, PathBuf)> = STATE.with(|s| {
-        s.borrow()
-            .targets
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.checked && t.bytes > 0)
-            .map(|(i, t)| (i, t.path.clone()))
+    let selected: Vec<(String, Option<PathBuf>, u64)> = STATE.with(|s| {
+        s.borrow().targets.iter()
+            .filter(|t| t.checked && (t.bytes > 0 || t.files > 0))
+            .map(|t| (t.label.clone(), t.path.clone(), t.bytes))
             .collect()
     });
     if selected.is_empty() {
@@ -268,10 +272,22 @@ unsafe fn clean_selected(hwnd: HWND) {
         InvalidateRect(hwnd, null_mut(), FALSE);
         return;
     }
+    let total_est: u64 = selected.iter().map(|(_, _, b)| *b).sum();
+    let msg = format!("Permanently clean {} across {} selected categories?", fmt_size(total_est), selected.len());
+    let ans = MessageBoxW(hwnd, wide(&msg).as_ptr(), wide("Confirm Clean").as_ptr(), MB_YESNO | MB_ICONQUESTION);
+    if ans != IDYES { return; }
+
     let mut freed = 0u64;
     let total = selected.len() as f32;
-    for (step, (_, path)) in selected.iter().enumerate() {
-        freed += remove_contents(path);
+    for (step, (_, path, est)) in selected.iter().enumerate() {
+        match path {
+            Some(p) => freed += remove_contents(p),
+            None => {
+                if SHEmptyRecycleBinW(hwnd, null_mut(), SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND) == 0 {
+                    freed += *est;
+                }
+            }
+        }
         STATE.with(|s| {
             let mut s = s.borrow_mut();
             s.progress = (step + 1) as f32 / total;
@@ -279,7 +295,7 @@ unsafe fn clean_selected(hwnd: HWND) {
         });
         paint(hwnd);
     }
-    scan(hwnd);
+    start_scan(hwnd);
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.progress = 1.0;
@@ -316,28 +332,21 @@ fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
     if pt_in(&r_clean, x, y) { return HIT_CLEAN; }
     let count = STATE.with(|s| s.borrow().targets.len());
     for i in 0..count {
-        if pt_in(&row_rect(w, i), x, y) {
-            return i as i32;
-        }
+        if pt_in(&row_rect(w, i), x, y) { return i as i32; }
     }
     HIT_NONE
 }
 
 unsafe fn round_rect_fill(dc: HDC, r: &RECT, rad: i32, fill: u32, border: Option<u32>) {
     let br = CreateSolidBrush(fill);
-    let pen = match border {
-        Some(bc) => CreatePen(PS_SOLID, 1, bc),
-        None => GetStockObject(NULL_PEN) as HPEN,
-    };
+    let pen = match border { Some(bc) => CreatePen(PS_SOLID, 1, bc), None => GetStockObject(NULL_PEN) as HPEN };
     let ob = SelectObject(dc, br as HGDIOBJ);
     let op = SelectObject(dc, pen as HGDIOBJ);
     RoundRect(dc, r.left, r.top, r.right, r.bottom, rad * 2, rad * 2);
     SelectObject(dc, op);
     SelectObject(dc, ob);
     DeleteObject(br as HGDIOBJ);
-    if border.is_some() {
-        DeleteObject(pen as HGDIOBJ);
-    }
+    if border.is_some() { DeleteObject(pen as HGDIOBJ); }
 }
 
 unsafe fn draw_text(dc: HDC, text: &str, r: &RECT, font: HFONT, color: u32, flags: u32) {
@@ -352,27 +361,18 @@ unsafe fn draw_text(dc: HDC, text: &str, r: &RECT, font: HFONT, color: u32, flag
 }
 
 unsafe fn make_font(px: i32, weight: i32, face: &str) -> HFONT {
-    CreateFontW(
-        -px, 0, 0, 0, weight, 0, 0, 0,
-        DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_QUALITY as u32, DEFAULT_PITCH as u32, wide(face).as_ptr(),
-    )
+    CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, CLEARTYPE_QUALITY as u32, DEFAULT_PITCH as u32, wide(face).as_ptr())
 }
 
 unsafe fn paint(hwnd: HWND) {
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
     let hdc = BeginPaint(hwnd, &mut ps);
-    if hdc.is_null() {
-        return;
-    }
+    if hdc.is_null() { return; }
     let mut rc: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut rc);
     let w = rc.right - rc.left;
     let h = rc.bottom - rc.top;
-    if w <= 0 || h <= 0 {
-        EndPaint(hwnd, &ps);
-        return;
-    }
+    if w <= 0 || h <= 0 { EndPaint(hwnd, &ps); return; }
 
     let mem = CreateCompatibleDC(hdc);
     let bmp = CreateCompatibleBitmap(hdc, w, h);
@@ -387,12 +387,10 @@ unsafe fn paint(hwnd: HWND) {
     STATE.with(|s| {
         let s = s.borrow();
         let pal = s.pal;
-
         let bg = CreateSolidBrush(pal.bg);
         FillRect(mem, &rc, bg);
         DeleteObject(bg as HGDIOBJ);
 
-        // Summary header card
         let hdr = RECT { left: 16, top: 12, right: w - 16, bottom: HDR_H - 4 };
         round_rect_fill(mem, &hdr, 10, pal.card, Some(pal.border));
 
@@ -404,52 +402,43 @@ unsafe fn paint(hwnd: HWND) {
 
         let track = RECT { left: 30, top: hdr.bottom - 18, right: w - 30, bottom: hdr.bottom - 12 };
         round_rect_fill(mem, &track, 3, pal.bar_bg, None);
-        let fill_frac = if s.progress > 0.0 {
-            s.progress
-        } else {
+        let fill_frac = if s.progress > 0.0 { s.progress } else {
             let max_b: u64 = s.targets.iter().map(|t| t.bytes).sum();
             if max_b > 0 { sel_bytes as f32 / max_b as f32 } else { 0.0 }
         };
         let fw = ((track.right - track.left) as f32 * fill_frac.clamp(0.0, 1.0)).round() as i32;
-        if fw > 0 {
-            round_rect_fill(mem, &RECT { right: (track.left + fw).min(track.right), ..track }, 3, if s.progress >= 1.0 { pal.ok } else { pal.accent }, None);
-        }
+        if fw > 0 { round_rect_fill(mem, &RECT { right: (track.left + fw).min(track.right), ..track }, 3, if s.progress >= 1.0 { pal.ok } else { pal.accent }, None); }
 
-        // Category rows panel
         let panel = RECT { left: 16, top: HDR_H + 4, right: w - 16, bottom: h - FOOTER_H - 2 };
         round_rect_fill(mem, &panel, 8, pal.card, Some(pal.border));
 
+        if s.targets.is_empty() && s.scanning {
+            draw_text(mem, "Scanning caches and Recycle Bin…", &panel, f_ui, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        }
+
         for (i, t) in s.targets.iter().enumerate() {
             let r = row_rect(w, i);
-            let is_hov = s.hover == i as i32;
-            let is_sel = s.selected == Some(i);
-            if is_sel {
-                round_rect_fill(mem, &r, 6, pal.row_sel, None);
-            } else if is_hov {
-                round_rect_fill(mem, &r, 6, pal.row_hov, None);
-            }
+            if r.bottom > panel.bottom { break; }
+            if s.selected == Some(i) { round_rect_fill(mem, &r, 6, pal.row_sel, None); }
+            else if s.hover == i as i32 { round_rect_fill(mem, &r, 6, pal.row_hov, None); }
 
-            // Checkbox
-            let cb = RECT { left: r.left + 10, top: r.top + 10, right: r.left + 28, bottom: r.top + 28 };
+            let cb = RECT { left: r.left + 10, top: r.top + 9, right: r.left + 28, bottom: r.top + 27 };
             round_rect_fill(mem, &cb, 4, if t.checked { pal.accent } else { pal.bg }, Some(if t.checked { pal.accent } else { pal.border }));
-            if t.checked {
-                draw_text(mem, "✓", &cb, f_semi, rgb(255, 255, 255), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-            }
+            if t.checked { draw_text(mem, "✓", &cb, f_semi, rgb(255, 255, 255), DT_SINGLELINE | DT_VCENTER | DT_CENTER); }
 
-            draw_text(mem, &t.label, &RECT { left: cb.right + 12, top: r.top + 3, right: w - 160, bottom: r.top + 21 }, f_semi, pal.text, DT_SINGLELINE | DT_LEFT);
+            draw_text(mem, &t.label, &RECT { left: cb.right + 12, top: r.top + 2, right: w - 160, bottom: r.top + 20 }, f_semi, pal.text, DT_SINGLELINE | DT_LEFT);
             let sub_line = if s.preview_mode {
-                format!("{}", t.path.to_string_lossy())
+                t.path.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| "Windows Recycle Bin (all drives)".to_string())
             } else {
-                format!("{}  ·  {} files", t.desc, t.files)
+                format!("{}  ·  {} items", t.desc, t.files)
             };
-            draw_text(mem, &sub_line, &RECT { left: cb.right + 12, top: r.top + 20, right: w - 160, bottom: r.bottom - 2 }, f_small, pal.dim, DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS);
+            draw_text(mem, &sub_line, &RECT { left: cb.right + 12, top: r.top + 19, right: w - 160, bottom: r.bottom - 2 }, f_small, pal.dim, DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS);
             draw_text(mem, &fmt_size(t.bytes), &RECT { left: w - 150, top: r.top, right: r.right - 12, bottom: r.bottom }, f_mono, if t.bytes > 0 { pal.text } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
         }
 
-        // Footer buttons
         let (r_scan, r_all, r_prev, r_clean) = footer_rects(w, h);
         round_rect_fill(mem, &r_scan, 6, if s.hover == HIT_SCAN { pal.row_sel } else { pal.card }, Some(pal.border));
-        draw_text(mem, "Scan", &r_scan, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        draw_text(mem, if s.scanning { "Scanning…" } else { "Scan" }, &r_scan, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 
         let all_checked = !s.targets.is_empty() && s.targets.iter().all(|t| t.checked);
         round_rect_fill(mem, &r_all, 6, if s.hover == HIT_TOGGLE_ALL { pal.row_sel } else { pal.card }, Some(pal.border));
@@ -458,7 +447,7 @@ unsafe fn paint(hwnd: HWND) {
         round_rect_fill(mem, &r_prev, 6, if s.preview_mode { pal.row_sel } else if s.hover == HIT_PREVIEW { pal.row_hov } else { pal.card }, Some(if s.preview_mode { pal.accent } else { pal.border }));
         draw_text(mem, if s.preview_mode { "Hide paths" } else { "Preview" }, &r_prev, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 
-        let can_clean = sel_files > 0 || sel_bytes > 0;
+        let can_clean = (sel_files > 0 || sel_bytes > 0) && !s.scanning;
         let c_bg = if can_clean && s.hover == HIT_CLEAN { pal.danger } else if can_clean { pal.accent } else { pal.card };
         let c_fg = if can_clean { rgb(255, 255, 255) } else { pal.dim };
         round_rect_fill(mem, &r_clean, 6, c_bg, Some(if can_clean { c_bg } else { pal.border }));
@@ -466,9 +455,7 @@ unsafe fn paint(hwnd: HWND) {
     });
 
     BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
-    for f in [f_big, f_semi, f_ui, f_small, f_mono] {
-        DeleteObject(f as HGDIOBJ);
-    }
+    for f in [f_big, f_semi, f_ui, f_small, f_mono] { DeleteObject(f as HGDIOBJ); }
     SelectObject(mem, old_bmp);
     DeleteObject(bmp as HGDIOBJ);
     DeleteDC(mem);
@@ -477,34 +464,33 @@ unsafe fn paint(hwnd: HWND) {
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
-        WM_CREATE => {
-            apply_theme(hwnd);
-            scan(hwnd);
+        WM_CREATE => { apply_theme(hwnd); start_scan(hwnd); 0 }
+        WM_SCAN_DONE => {
+            if lparam != 0 {
+                let list = *Box::from_raw(lparam as *mut Vec<Target>);
+                let total_b: u64 = list.iter().filter(|t| t.checked).map(|t| t.bytes).sum();
+                let total_f: usize = list.iter().filter(|t| t.checked).map(|t| t.files).sum();
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    s.targets = list;
+                    s.scanning = false;
+                    s.status = format!("Ready · {} reclaimable across {} items", fmt_size(total_b), total_f);
+                });
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            }
             0
         }
-        WM_SETTINGCHANGE => {
-            apply_theme(hwnd);
-            InvalidateRect(hwnd, null_mut(), FALSE);
-            0
-        }
+        WM_SETTINGCHANGE => { apply_theme(hwnd); InvalidateRect(hwnd, null_mut(), FALSE); 0 }
         WM_ERASEBKGND => 1,
-        WM_PAINT => {
-            paint(hwnd);
-            0
-        }
+        WM_PAINT => { paint(hwnd); 0 }
         WM_MOUSEMOVE => {
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
             let h = hit_test(rc.right, rc.bottom, x, y);
-            let changed = STATE.with(|s| {
-                let mut s = s.borrow_mut();
-                if s.hover != h { s.hover = h; true } else { false }
-            });
-            if changed {
-                InvalidateRect(hwnd, null_mut(), FALSE);
-            }
+            let changed = STATE.with(|s| { let mut s = s.borrow_mut(); if s.hover != h { s.hover = h; true } else { false } });
+            if changed { InvalidateRect(hwnd, null_mut(), FALSE); }
             let mut tme: TRACKMOUSEEVENT = std::mem::zeroed();
             tme.cbSize = std::mem::size_of::<TRACKMOUSEEVENT>() as u32;
             tme.dwFlags = TME_LEAVE;
@@ -512,45 +498,30 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             TrackMouseEvent(&mut tme);
             0
         }
-        WM_MOUSELEAVE => {
-            STATE.with(|s| s.borrow_mut().hover = HIT_NONE);
-            InvalidateRect(hwnd, null_mut(), FALSE);
-            0
-        }
+        WM_MOUSELEAVE => { STATE.with(|s| s.borrow_mut().hover = HIT_NONE); InvalidateRect(hwnd, null_mut(), FALSE); 0 }
         WM_LBUTTONDOWN => {
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
-            let h = hit_test(rc.right, rc.bottom, x, y);
-            match h {
-                HIT_SCAN => scan(hwnd),
+            match hit_test(rc.right, rc.bottom, x, y) {
+                HIT_SCAN => start_scan(hwnd),
                 HIT_TOGGLE_ALL => {
                     STATE.with(|s| {
                         let mut s = s.borrow_mut();
                         let next = !s.targets.iter().all(|t| t.checked);
-                        for t in &mut s.targets {
-                            t.checked = next;
-                        }
+                        for t in &mut s.targets { t.checked = next; }
                     });
                     InvalidateRect(hwnd, null_mut(), FALSE);
                 }
-                HIT_PREVIEW => {
-                    STATE.with(|s| {
-                        let mut s = s.borrow_mut();
-                        s.preview_mode = !s.preview_mode;
-                    });
-                    InvalidateRect(hwnd, null_mut(), FALSE);
-                }
+                HIT_PREVIEW => { STATE.with(|s| { let mut s = s.borrow_mut(); s.preview_mode = !s.preview_mode; }); InvalidateRect(hwnd, null_mut(), FALSE); }
                 HIT_CLEAN => clean_selected(hwnd),
                 idx if idx >= 0 => {
                     STATE.with(|s| {
                         let mut s = s.borrow_mut();
                         let i = idx as usize;
                         s.selected = Some(i);
-                        if let Some(t) = s.targets.get_mut(i) {
-                            t.checked = !t.checked;
-                        }
+                        if let Some(t) = s.targets.get_mut(i) { t.checked = !t.checked; }
                     });
                     InvalidateRect(hwnd, null_mut(), FALSE);
                 }
@@ -558,10 +529,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             0
         }
-        WM_DESTROY => {
-            PostQuitMessage(0);
-            0
-        }
+        WM_DESTROY => { PostQuitMessage(0); 0 }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
@@ -574,34 +542,19 @@ fn main() {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(wnd_proc),
-            cbClsExtra: 0,
-            cbWndExtra: 0,
-            hInstance: hinst,
-            hIcon: null_mut(),
-            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-            hbrBackground: null_mut(),
-            lpszMenuName: null_mut(),
-            lpszClassName: cls.as_ptr(),
-            hIconSm: null_mut(),
+            cbClsExtra: 0, cbWndExtra: 0, hInstance: hinst,
+            hIcon: null_mut(), hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hbrBackground: null_mut(), lpszMenuName: null_mut(),
+            lpszClassName: cls.as_ptr(), hIconSm: null_mut(),
         };
         RegisterClassExW(&wc);
         let hwnd = CreateWindowExW(
-            0,
-            cls.as_ptr(),
-            wide("WinRust Disk Cleaner").as_ptr(),
+            0, cls.as_ptr(), wide("WinRust Disk Cleaner").as_ptr(),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            660,
-            490,
-            null_mut(),
-            null_mut(),
-            hinst,
-            null_mut(),
+            CW_USEDEFAULT, CW_USEDEFAULT, 680, 560,
+            null_mut(), null_mut(), hinst, null_mut(),
         );
-        if hwnd.is_null() {
-            return;
-        }
+        if hwnd.is_null() { return; }
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);

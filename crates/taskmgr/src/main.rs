@@ -3,8 +3,9 @@
 
 //! winrust-taskmgr: sleek, Windows 11 style native Win32 Task Manager in Rust.
 //! Double-buffered custom theme-aware UI with live CPU, Memory, Disk, Network,
-//! and GPU 3D metric cards, clickable expanded Performance graphs, sortable
-//! columns, right-click process context menu, search filter, and End task.
+//! and GPU 3D metric cards, real hardware names in expanded Performance view,
+//! Startup apps manager, Always-on-top pin, sortable columns, right-click menu,
+//! search filter, and End task.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -22,7 +23,10 @@ use windows_sys::Win32::System::Performance::{
     PDH_FMT_DOUBLE,
 };
 use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
-use windows_sys::Win32::System::Registry::{RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY_CURRENT_USER, KEY_READ};
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_SZ,
+};
 use windows_sys::Win32::System::SystemInformation::{
     GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
@@ -53,6 +57,8 @@ const HIT_REFRESH: i32 = -3;
 const HIT_END: i32 = -4;
 const HIT_FILTER: i32 = -5;
 const HIT_BACK: i32 = -6;
+const HIT_STARTUP_BTN: i32 = -7;
+const HIT_PIN: i32 = -8;
 const HIT_CARD_BASE: i32 = -20; // -20..-24 for CPU, MEM, DISK, NET, GPU
 const HIT_COL_BASE: i32 = -30;  // -30..-34 for Name, PID, CPU, Mem, Thr
 
@@ -60,6 +66,9 @@ const ROW_H: i32 = 30;
 const HDR_H: i32 = 96;
 const TBL_HDR_H: i32 = 28;
 const FOOTER_H: i32 = 48;
+
+const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const DISABLED_KEY: &str = "Software\\WinRust\\DisabledRun";
 
 #[derive(Clone, Copy)]
 struct Palette {
@@ -78,6 +87,7 @@ struct Palette {
     gpu: u32,
     danger: u32,
     bar_bg: u32,
+    ok: u32,
 }
 
 fn rgb(r: u8, g: u8, b: u8) -> u32 {
@@ -90,6 +100,139 @@ fn blend(fg: u32, bg: u32, alpha: f32) -> u32 {
     let g = ((((fg >> 8) & 0xFF) as f32 * a) + (((bg >> 8) & 0xFF) as f32 * (1.0 - a))).round() as u8;
     let b = ((((fg >> 16) & 0xFF) as f32 * a) + (((bg >> 16) & 0xFF) as f32 * (1.0 - a))).round() as u8;
     rgb(r, g, b)
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+unsafe fn reg_read_string(root: *mut core::ffi::c_void, sub: &str, name: &str) -> Option<String> {
+    let mut hkey = null_mut();
+    if RegOpenKeyExW(root, wide(sub).as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+        return None;
+    }
+    let mut buf = [0u16; 512];
+    let mut bytes = (buf.len() * 2) as u32;
+    let mut ty = 0u32;
+    let ok = RegQueryValueExW(
+        hkey,
+        wide(name).as_ptr(),
+        null_mut(),
+        &mut ty,
+        buf.as_mut_ptr() as *mut u8,
+        &mut bytes,
+    );
+    RegCloseKey(hkey);
+    if ok == 0 && bytes >= 2 {
+        let len = (bytes as usize / 2).min(buf.len());
+        let s = String::from_utf16_lossy(&buf[..len]);
+        Some(s.trim_end_matches('\0').trim().to_string())
+    } else {
+        None
+    }
+}
+
+unsafe fn read_gpu_name() -> String {
+    let base = "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}";
+    for idx in 0..8 {
+        let sub = format!("{}\\{:04}", base, idx);
+        if let Some(name) = reg_read_string(HKEY_LOCAL_MACHINE, &sub, "DriverDesc") {
+            if !name.is_empty() && !name.to_lowercase().contains("basic display") {
+                return name;
+            }
+        }
+    }
+    "GPU Adapter".to_string()
+}
+
+unsafe fn read_cpu_name() -> String {
+    reg_read_string(
+        HKEY_LOCAL_MACHINE,
+        "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+        "ProcessorNameString",
+    )
+    .filter(|s| !s.is_empty())
+    .unwrap_or_else(|| "CPU".to_string())
+}
+
+#[derive(Clone)]
+struct StartupItem {
+    name: String,
+    command: String,
+    enabled: bool,
+}
+
+unsafe fn read_reg_run(sub: &str, enabled: bool) -> Vec<StartupItem> {
+    let mut out = Vec::new();
+    let mut hkey = null_mut();
+    if RegOpenKeyExW(HKEY_CURRENT_USER, wide(sub).as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+        return out;
+    }
+    let mut idx = 0u32;
+    loop {
+        let mut name_buf = [0u16; 256];
+        let mut name_len = name_buf.len() as u32;
+        let mut val_buf = [0u16; 1024];
+        let mut val_bytes = (val_buf.len() * 2) as u32;
+        let mut ty = 0u32;
+        let rc = RegEnumValueW(
+            hkey,
+            idx,
+            name_buf.as_mut_ptr(),
+            &mut name_len,
+            null_mut(),
+            &mut ty,
+            val_buf.as_mut_ptr() as *mut u8,
+            &mut val_bytes,
+        );
+        if rc != 0 {
+            break;
+        }
+        let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+        let vlen = (val_bytes as usize / 2).min(val_buf.len());
+        let command = String::from_utf16_lossy(&val_buf[..vlen])
+            .trim_end_matches('\0')
+            .to_string();
+        if !name.is_empty() {
+            out.push(StartupItem { name, command, enabled });
+        }
+        idx += 1;
+    }
+    RegCloseKey(hkey);
+    out
+}
+
+unsafe fn load_startup_items() -> Vec<StartupItem> {
+    let mut items = read_reg_run(RUN_KEY, true);
+    items.extend(read_reg_run(DISABLED_KEY, false));
+    items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    items
+}
+
+unsafe fn toggle_startup_item(item: &StartupItem) {
+    let (src_key, dst_key) = if item.enabled {
+        (RUN_KEY, DISABLED_KEY)
+    } else {
+        (DISABLED_KEY, RUN_KEY)
+    };
+    let mut h_dst = null_mut();
+    if RegCreateKeyW(HKEY_CURRENT_USER, wide(dst_key).as_ptr(), &mut h_dst) == 0 {
+        let wval = wide(&item.command);
+        let _ = RegSetValueExW(
+            h_dst,
+            wide(&item.name).as_ptr(),
+            0,
+            REG_SZ,
+            wval.as_ptr() as *const u8,
+            (wval.len() * 2) as u32,
+        );
+        RegCloseKey(h_dst);
+    }
+    let mut h_src = null_mut();
+    if RegOpenKeyExW(HKEY_CURRENT_USER, wide(src_key).as_ptr(), 0, KEY_WRITE, &mut h_src) == 0 {
+        let _ = RegDeleteValueW(h_src, wide(&item.name).as_ptr());
+        RegCloseKey(h_src);
+    }
 }
 
 unsafe fn is_dark_theme() -> bool {
@@ -111,11 +254,7 @@ unsafe fn is_dark_theme() -> bool {
         &mut size,
     );
     RegCloseKey(hkey);
-    if ok == 0 {
-        data == 0
-    } else {
-        true
-    }
+    if ok == 0 { data == 0 } else { true }
 }
 
 fn palette_for(dark: bool) -> Palette {
@@ -136,6 +275,7 @@ fn palette_for(dark: bool) -> Palette {
             gpu: rgb(160, 128, 240),
             danger: rgb(232, 74, 74),
             bar_bg: rgb(52, 52, 52),
+            ok: rgb(78, 216, 144),
         }
     } else {
         Palette {
@@ -154,6 +294,7 @@ fn palette_for(dark: bool) -> Palette {
             gpu: rgb(118, 76, 200),
             danger: rgb(196, 43, 28),
             bar_bg: rgb(226, 228, 232),
+            ok: rgb(16, 148, 86),
         }
     }
 }
@@ -198,6 +339,13 @@ impl PerfKind {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum ViewMode {
+    Processes,
+    Perf(PerfKind),
+    Startup,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum SortCol {
     Name,
     Pid,
@@ -237,6 +385,7 @@ impl Default for PdhHandles {
 struct AppData {
     pal: Palette,
     procs: Vec<ProcRow>,
+    startup: Vec<StartupItem>,
     prev_times: HashMap<u32, u64>,
     prev_wall: u64,
     cpu_hist: VecDeque<f64>,
@@ -244,6 +393,10 @@ struct AppData {
     disk_hist: VecDeque<f64>,
     net_hist: VecDeque<f64>,
     gpu_hist: VecDeque<f64>,
+    cpu_name: String,
+    gpu_name: String,
+    nic_name: String,
+    nic_link_mbps: u64,
     disk_pct: f64,
     disk_read_mbs: f64,
     disk_write_mbs: f64,
@@ -259,7 +412,8 @@ struct AppData {
     ram_pct: u32,
     sort_col: SortCol,
     sort_desc: bool,
-    perf_view: Option<PerfKind>,
+    view: ViewMode,
+    always_on_top: bool,
     filter: String,
     filter_focused: bool,
     scroll: i32,
@@ -274,6 +428,7 @@ thread_local! {
     static DATA: RefCell<AppData> = RefCell::new(AppData {
         pal: palette_for(true),
         procs: Vec::new(),
+        startup: Vec::new(),
         prev_times: HashMap::new(),
         prev_wall: 0,
         cpu_hist: VecDeque::from(vec![0.0; HIST_LEN]),
@@ -281,6 +436,10 @@ thread_local! {
         disk_hist: VecDeque::from(vec![0.0; HIST_LEN]),
         net_hist: VecDeque::from(vec![0.0; HIST_LEN]),
         gpu_hist: VecDeque::from(vec![0.0; HIST_LEN]),
+        cpu_name: "CPU".to_string(),
+        gpu_name: "GPU Adapter".to_string(),
+        nic_name: "Network Adapter".to_string(),
+        nic_link_mbps: 0,
         disk_pct: 0.0,
         disk_read_mbs: 0.0,
         disk_write_mbs: 0.0,
@@ -296,7 +455,8 @@ thread_local! {
         ram_pct: 0,
         sort_col: SortCol::Ram,
         sort_desc: true,
-        perf_view: None,
+        view: ViewMode::Processes,
+        always_on_top: false,
         filter: String::new(),
         filter_focused: false,
         scroll: 0,
@@ -307,18 +467,13 @@ thread_local! {
     });
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 fn filetime_u64(ft: &FILETIME) -> u64 {
     ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64
 }
 
 unsafe fn apply_theme(hwnd: HWND) {
     let dark = is_dark_theme();
-    let pal = palette_for(dark);
-    DATA.with(|d| d.borrow_mut().pal = pal);
+    DATA.with(|d| d.borrow_mut().pal = palette_for(dark));
     let flag: i32 = if dark { 1 } else { 0 };
     let _ = DwmSetWindowAttribute(
         hwnd,
@@ -328,27 +483,37 @@ unsafe fn apply_theme(hwnd: HWND) {
     );
 }
 
-unsafe fn read_network_totals() -> (u64, u64) {
+unsafe fn read_network_totals() -> (u64, u64, String, u64) {
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         FreeMibTable, GetIfTable2, MIB_IF_TABLE2,
     };
     let mut table: *mut MIB_IF_TABLE2 = null_mut();
     if GetIfTable2(&mut table) != 0 || table.is_null() {
-        return (0, 0);
+        return (0, 0, "Network Adapter".to_string(), 0);
     }
     let count = (*table).NumEntries as usize;
     let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), count);
     let mut total_in = 0u64;
     let mut total_out = 0u64;
+    let mut best_name = String::new();
+    let mut best_speed = 0u64;
     for r in rows {
         if r.Type == 24 || r.OperStatus != 1 {
             continue;
         }
         total_in = total_in.saturating_add(r.InOctets);
         total_out = total_out.saturating_add(r.OutOctets);
+        if r.ReceiveLinkSpeed > best_speed {
+            best_speed = r.ReceiveLinkSpeed;
+            let len = r.Description.iter().position(|&c| c == 0).unwrap_or(r.Description.len());
+            best_name = String::from_utf16_lossy(&r.Description[..len]).trim().to_string();
+        }
     }
     FreeMibTable(table as *const _);
-    (total_in, total_out)
+    if best_name.is_empty() {
+        best_name = "Network Adapter".to_string();
+    }
+    (total_in, total_out, best_name, best_speed / 1_000_000)
 }
 
 unsafe fn init_pdh() {
@@ -366,13 +531,7 @@ unsafe fn init_pdh() {
     let _ = PdhAddEnglishCounterW(q, wide("\\LogicalDisk(_Total)\\Disk Write Bytes/sec").as_ptr(), 0, &mut disk_w);
     let _ = PdhCollectQueryData(q);
     PDH.with(|p| {
-        *p.borrow_mut() = PdhHandles {
-            query: q,
-            gpu,
-            disk_pct,
-            disk_r,
-            disk_w,
-        };
+        *p.borrow_mut() = PdhHandles { query: q, gpu, disk_pct, disk_r, disk_w };
     });
 }
 
@@ -518,20 +677,9 @@ unsafe fn refresh_data(hwnd: HWND) {
     let now_wall = ticks * 10_000;
     let (prev_times, prev_wall, filter, sort_col, sort_desc, cpus) = DATA.with(|d| {
         let d = d.borrow();
-        (
-            d.prev_times.clone(),
-            d.prev_wall,
-            d.filter.trim().to_lowercase(),
-            d.sort_col,
-            d.sort_desc,
-            d.cpu_count as f64,
-        )
+        (d.prev_times.clone(), d.prev_wall, d.filter.trim().to_lowercase(), d.sort_col, d.sort_desc, d.cpu_count as f64)
     });
-    let wall_delta = if prev_wall > 0 && now_wall > prev_wall {
-        (now_wall - prev_wall) as f64
-    } else {
-        0.0
-    };
+    let wall_delta = if prev_wall > 0 && now_wall > prev_wall { (now_wall - prev_wall) as f64 } else { 0.0 };
 
     let mut rows = Vec::with_capacity(256);
     let mut new_times = HashMap::with_capacity(256);
@@ -551,24 +699,12 @@ unsafe fn refresh_data(hwnd: HWND) {
                     if let Some(&old) = prev_times.get(&pe.th32ProcessID) {
                         if cpu_time >= old {
                             ((cpu_time - old) as f64 / (wall_delta * cpus) * 100.0).clamp(0.0, 100.0)
-                        } else {
-                            0.0
-                        }
-                    } else {
-                        0.0
-                    }
-                } else {
-                    0.0
-                };
+                        } else { 0.0 }
+                    } else { 0.0 }
+                } else { 0.0 };
                 cpu_sum += cpu_pct;
                 if filter.is_empty() || name.to_lowercase().contains(&filter) {
-                    rows.push(ProcRow {
-                        pid: pe.th32ProcessID,
-                        name,
-                        ram_mb,
-                        cpu_pct,
-                        threads: pe.cntThreads,
-                    });
+                    rows.push(ProcRow { pid: pe.th32ProcessID, name, ram_mb, cpu_pct, threads: pe.cntThreads });
                 }
                 if Process32NextW(snap, &mut pe) == 0 {
                     break;
@@ -587,7 +723,7 @@ unsafe fn refresh_data(hwnd: HWND) {
     let used_gb = (ms.ullTotalPhys.saturating_sub(ms.ullAvailPhys)) as f64 / (1024.0 * 1024.0 * 1024.0);
     let total_cpu = cpu_sum.clamp(0.0, 100.0);
 
-    let (net_in, net_out) = read_network_totals();
+    let (net_in, net_out, nic_name, nic_speed) = read_network_totals();
     let (gpu_pct, disk_pct, disk_r, disk_w) = read_pdh();
 
     DATA.with(|d| {
@@ -603,6 +739,8 @@ unsafe fn refresh_data(hwnd: HWND) {
         d.disk_pct = disk_pct;
         d.disk_read_mbs = disk_r;
         d.disk_write_mbs = disk_w;
+        d.nic_name = nic_name;
+        d.nic_link_mbps = nic_speed;
         d.uptime_secs = ticks / 1000;
 
         if wall_delta > 0.0 {
@@ -619,9 +757,7 @@ unsafe fn refresh_data(hwnd: HWND) {
 
             let push = |q: &mut VecDeque<f64>, v: f64| {
                 q.push_back(v);
-                while q.len() > HIST_LEN {
-                    q.pop_front();
-                }
+                while q.len() > HIST_LEN { q.pop_front(); }
             };
             push(&mut d.cpu_hist, total_cpu);
             push(&mut d.mem_hist, ms.dwMemoryLoad as f64);
@@ -656,15 +792,16 @@ fn col_bounds(w: i32) -> (i32, i32, i32, i32) {
     (w - 310, w - 236, w - 162, w - 74)
 }
 
-fn footer_rects(w: i32, h: i32) -> (RECT, RECT, RECT, RECT) {
+fn footer_rects(w: i32, h: i32) -> (RECT, RECT, RECT, RECT, RECT, RECT) {
     let top = h - FOOTER_H + 8;
     let bot = h - 10;
-    (
-        RECT { left: 16, top, right: 108, bottom: bot },
-        RECT { left: 118, top, right: 230, bottom: bot },
-        RECT { left: 244, top, right: (w - 138).max(260), bottom: bot },
-        RECT { left: w - 122, top, right: w - 16, bottom: bot },
-    )
+    let r_ref = RECT { left: 16, top, right: 92, bottom: bot };
+    let r_sort = RECT { left: 100, top, right: 196, bottom: bot };
+    let r_startup = RECT { left: 204, top, right: 294, bottom: bot };
+    let r_pin = RECT { left: 302, top, right: 368, bottom: bot };
+    let r_end = RECT { left: w - 116, top, right: w - 16, bottom: bot };
+    let r_filter = RECT { left: 378, top, right: (w - 128).max(400), bottom: bot };
+    (r_ref, r_sort, r_startup, r_pin, r_filter, r_end)
 }
 
 fn back_btn_rect() -> RECT {
@@ -677,19 +814,31 @@ fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
             return HIT_CARD_BASE - i;
         }
     }
-    let in_perf = DATA.with(|d| d.borrow().perf_view.is_some());
-    if in_perf {
-        if pt_in(&back_btn_rect(), x, y) {
-            return HIT_BACK;
+    let view = DATA.with(|d| d.borrow().view);
+    if matches!(view, ViewMode::Perf(_)) {
+        return if pt_in(&back_btn_rect(), x, y) { HIT_BACK } else { HIT_NONE };
+    }
+
+    let (r_ref, r_sort, r_startup, r_pin, r_filter, r_end) = footer_rects(w, h);
+    if pt_in(&r_ref, x, y) { return HIT_REFRESH; }
+    if pt_in(&r_sort, x, y) { return HIT_SORT; }
+    if pt_in(&r_startup, x, y) { return HIT_STARTUP_BTN; }
+    if pt_in(&r_pin, x, y) { return HIT_PIN; }
+    if pt_in(&r_end, x, y) { return HIT_END; }
+    if pt_in(&r_filter, x, y) { return HIT_FILTER; }
+
+    if view == ViewMode::Startup {
+        let list_top = HDR_H + TBL_HDR_H;
+        let list_bot = h - FOOTER_H;
+        if x >= 16 && x < w - 16 && y >= list_top && y < list_bot {
+            let idx = (y - list_top) / ROW_H;
+            let len = DATA.with(|d| d.borrow().startup.len() as i32);
+            if idx >= 0 && idx < len {
+                return idx;
+            }
         }
         return HIT_NONE;
     }
-
-    let (r_ref, r_sort, r_filter, r_end) = footer_rects(w, h);
-    if pt_in(&r_ref, x, y) { return HIT_REFRESH; }
-    if pt_in(&r_sort, x, y) { return HIT_SORT; }
-    if pt_in(&r_end, x, y) { return HIT_END; }
-    if pt_in(&r_filter, x, y) { return HIT_FILTER; }
 
     let th_top = HDR_H;
     let th_bot = HDR_H + TBL_HDR_H;
@@ -705,10 +854,7 @@ fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
     let list_top = HDR_H + TBL_HDR_H;
     let list_bot = h - FOOTER_H;
     if x >= 16 && x < w - 16 && y >= list_top && y < list_bot {
-        let (scroll, len) = DATA.with(|d| {
-            let d = d.borrow();
-            (d.scroll, d.procs.len() as i32)
-        });
+        let (scroll, len) = DATA.with(|d| { let d = d.borrow(); (d.scroll, d.procs.len() as i32) });
         let idx = (y - list_top) / ROW_H + scroll;
         if idx >= 0 && idx < len {
             return idx;
@@ -729,9 +875,7 @@ unsafe fn round_rect_fill(dc: HDC, r: &RECT, rad: i32, fill: u32, border: Option
     SelectObject(dc, op);
     SelectObject(dc, ob);
     DeleteObject(br as HGDIOBJ);
-    if border.is_some() {
-        DeleteObject(pen as HGDIOBJ);
-    }
+    if border.is_some() { DeleteObject(pen as HGDIOBJ); }
 }
 
 unsafe fn draw_text(dc: HDC, text: &str, r: &RECT, font: HFONT, color: u32, flags: u32) {
@@ -781,11 +925,8 @@ unsafe fn draw_area_graph(
         SelectObject(dc, op);
         DeleteObject(gp as HGDIOBJ);
     }
-
     let n = hist.len();
-    if n < 2 {
-        return;
-    }
+    if n < 2 { return; }
     let scale = max_val.max(1.0);
     let mut pts = Vec::with_capacity(n + 2);
     for (i, &v) in hist.iter().enumerate() {
@@ -794,17 +935,13 @@ unsafe fn draw_area_graph(
         let y = r.bottom - (frac * (h - 2) as f64).round() as i32 - 1;
         pts.push(POINT { x, y });
     }
-
     let mut poly = Vec::with_capacity(n + 2);
     poly.push(POINT { x: r.left, y: r.bottom });
     poly.extend_from_slice(&pts);
     poly.push(POINT { x: r.right, y: r.bottom });
-
-    let fill_col = blend(col, card_bg, 0.22);
-    let br = CreateSolidBrush(fill_col);
-    let null_p = GetStockObject(NULL_PEN) as HPEN;
+    let br = CreateSolidBrush(blend(col, card_bg, 0.22));
     let ob = SelectObject(dc, br as HGDIOBJ);
-    let op = SelectObject(dc, null_p as HGDIOBJ);
+    let op = SelectObject(dc, GetStockObject(NULL_PEN));
     Polygon(dc, poly.as_ptr(), poly.len() as i32);
     SelectObject(dc, op);
     SelectObject(dc, ob);
@@ -822,27 +959,18 @@ fn fmt_uptime(secs: u64) -> String {
     let h = (secs % 86400) / 3600;
     let m = (secs % 3600) / 60;
     let s = secs % 60;
-    if d > 0 {
-        format!("{}d {:02}:{:02}:{:02}", d, h, m, s)
-    } else {
-        format!("{:02}:{:02}:{:02}", h, m, s)
-    }
+    if d > 0 { format!("{}d {:02}:{:02}:{:02}", d, h, m, s) } else { format!("{:02}:{:02}:{:02}", h, m, s) }
 }
 
 unsafe fn paint(hwnd: HWND) {
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
     let hdc = BeginPaint(hwnd, &mut ps);
-    if hdc.is_null() {
-        return;
-    }
+    if hdc.is_null() { return; }
     let mut rc: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut rc);
     let w = rc.right - rc.left;
     let h = rc.bottom - rc.top;
-    if w <= 0 || h <= 0 {
-        EndPaint(hwnd, &ps);
-        return;
-    }
+    if w <= 0 || h <= 0 { EndPaint(hwnd, &ps); return; }
 
     let mem = CreateCompatibleDC(hdc);
     let bmp = CreateCompatibleBitmap(hdc, w, h);
@@ -858,23 +986,16 @@ unsafe fn paint(hwnd: HWND) {
     DATA.with(|d| {
         let d = d.borrow();
         let pal = d.pal;
-
         let bg = CreateSolidBrush(pal.bg);
         FillRect(mem, &rc, bg);
         DeleteObject(bg as HGDIOBJ);
 
-        // Top 5 metric cards: CPU | MEM | DISK | NET | GPU
+        // 5-card metric strip
         for i in 0..5 {
             let c = card_rect(w, i);
             let is_hov = d.hover == HIT_CARD_BASE - i;
-            let is_act = d.perf_view.map(|k| k.idx() as i32) == Some(i);
-            let acc = match i {
-                0 => pal.accent,
-                1 => pal.accent,
-                2 => pal.disk,
-                3 => pal.net,
-                _ => pal.gpu,
-            };
+            let is_act = matches!(d.view, ViewMode::Perf(k) if k.idx() as i32 == i);
+            let acc = match i { 0 | 1 => pal.accent, 2 => pal.disk, 3 => pal.net, _ => pal.gpu };
             let bc = if is_act { acc } else if is_hov { blend(acc, pal.border, 0.55) } else { pal.border };
             let fill = if is_act { blend(acc, pal.card, 0.08) } else { pal.card };
             round_rect_fill(mem, &c, 8, fill, Some(bc));
@@ -893,9 +1014,7 @@ unsafe fn paint(hwnd: HWND) {
                     let rtrack = RECT { left: c.left + 10, top: c.bottom - 14, right: c.right - 10, bottom: c.bottom - 8 };
                     round_rect_fill(mem, &rtrack, 3, pal.bar_bg, None);
                     let fw = ((rtrack.right - rtrack.left) as f32 * (d.ram_pct as f32 / 100.0)).round() as i32;
-                    if fw > 0 {
-                        round_rect_fill(mem, &RECT { right: (rtrack.left + fw).min(rtrack.right), ..rtrack }, 3, pal.accent, None);
-                    }
+                    if fw > 0 { round_rect_fill(mem, &RECT { right: (rtrack.left + fw).min(rtrack.right), ..rtrack }, 3, pal.accent, None); }
                 }
                 2 => {
                     draw_text(mem, &format!("DISK  R{:.1} W{:.1}", d.disk_read_mbs, d.disk_write_mbs), &RECT { left: c.left + 10, top: c.top + 7, right: c.right - 6, bottom: c.top + 23 }, f_title, pal.dim, DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS);
@@ -903,11 +1022,11 @@ unsafe fn paint(hwnd: HWND) {
                     draw_area_graph(mem, &sp_r, &d.disk_hist, 100.0, pal.disk, fill, None, 2);
                 }
                 3 => {
-                    let net_max = d.net_hist.iter().copied().fold(1.0f64, f64::max);
+                    let nm = d.net_hist.iter().copied().fold(1.0f64, f64::max);
                     draw_text(mem, &format!("NET  ↓{:.1} ↑{:.1}", d.net_down_mbps, d.net_up_mbps), &RECT { left: c.left + 10, top: c.top + 7, right: c.right - 6, bottom: c.top + 23 }, f_title, pal.dim, DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS);
                     draw_text(mem, &format!("{:.1}", d.net_mbps), &RECT { left: c.left + 10, top: c.top + 24, right: c.left + 68, bottom: c.bottom - 18 }, f_big, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
                     draw_text(mem, "Mbps", &RECT { left: c.left + 10, top: c.bottom - 19, right: c.left + 68, bottom: c.bottom - 5 }, f_title, pal.net, DT_SINGLELINE | DT_LEFT);
-                    draw_area_graph(mem, &sp_r, &d.net_hist, net_max, pal.net, fill, None, 2);
+                    draw_area_graph(mem, &sp_r, &d.net_hist, nm, pal.net, fill, None, 2);
                 }
                 _ => {
                     draw_text(mem, "GPU 3D", &RECT { left: c.left + 10, top: c.top + 7, right: c.right - 10, bottom: c.top + 23 }, f_title, pal.dim, DT_SINGLELINE | DT_LEFT);
@@ -917,214 +1036,183 @@ unsafe fn paint(hwnd: HWND) {
             }
         }
 
-        if let Some(kind) = d.perf_view {
-            // Expanded Performance view
-            let panel = RECT { left: 16, top: HDR_H + 2, right: w - 16, bottom: h - 16 };
-            round_rect_fill(mem, &panel, 10, pal.card, Some(pal.border));
+        match d.view {
+            ViewMode::Perf(kind) => {
+                let panel = RECT { left: 16, top: HDR_H + 2, right: w - 16, bottom: h - 16 };
+                round_rect_fill(mem, &panel, 10, pal.card, Some(pal.border));
+                let back_r = back_btn_rect();
+                round_rect_fill(mem, &back_r, 6, if d.hover == HIT_BACK { pal.row_sel } else { pal.row_hov }, Some(pal.border));
+                draw_text(mem, "← Processes", &back_r, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 
-            let back_r = back_btn_rect();
-            round_rect_fill(mem, &back_r, 6, if d.hover == HIT_BACK { pal.row_sel } else { pal.row_hov }, Some(pal.border));
-            draw_text(mem, "← Processes", &back_r, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-
-            let (hist, max_v, col, main_val, sub_label, stats): (&VecDeque<f64>, f64, u32, String, String, Vec<(&str, String)>) = match kind {
-                PerfKind::Cpu => (
-                    &d.cpu_hist, 100.0, pal.accent,
-                    format!("{:.1}%", d.total_cpu),
-                    format!("{} logical processors", d.cpu_count),
-                    vec![
-                        ("Processes", format!("{}", d.procs.len())),
-                        ("Threads", format!("{}", d.procs.iter().map(|p| p.threads).sum::<u32>())),
-                        ("Up time", fmt_uptime(d.uptime_secs)),
-                    ],
-                ),
-                PerfKind::Mem => (
-                    &d.mem_hist, 100.0, pal.accent,
-                    format!("{}%", d.ram_pct),
-                    format!("{:.1} / {:.1} GB in use", d.ram_used_gb, d.ram_total_gb),
-                    vec![
-                        ("In use", format!("{:.1} GB", d.ram_used_gb)),
-                        ("Available", format!("{:.1} GB", (d.ram_total_gb - d.ram_used_gb).max(0.0))),
-                        ("Total", format!("{:.1} GB", d.ram_total_gb)),
-                    ],
-                ),
-                PerfKind::Disk => (
-                    &d.disk_hist, 100.0, pal.disk,
-                    format!("{:.0}%", d.disk_pct),
-                    "LogicalDisk (_Total)".to_string(),
-                    vec![
-                        ("Read speed", format!("{:.2} MB/s", d.disk_read_mbs)),
-                        ("Write speed", format!("{:.2} MB/s", d.disk_write_mbs)),
-                        ("Active time", format!("{:.1}%", d.disk_pct)),
-                    ],
-                ),
-                PerfKind::Net => {
-                    let nm = d.net_hist.iter().copied().fold(1.0f64, f64::max);
-                    (
-                        &d.net_hist, nm, pal.net,
-                        format!("{:.1} Mbps", d.net_mbps),
-                        format!("Scale max: {:.1} Mbps", nm),
-                        vec![
-                            ("Receive ↓", format!("{:.2} Mbps", d.net_down_mbps)),
-                            ("Send ↑", format!("{:.2} Mbps", d.net_up_mbps)),
-                            ("Total", format!("{:.2} Mbps", d.net_mbps)),
-                        ],
-                    )
-                }
-                PerfKind::Gpu => (
-                    &d.gpu_hist, 100.0, pal.gpu,
-                    format!("{:.1}%", d.gpu_pct),
-                    "3D Engine utilization (PDH)".to_string(),
-                    vec![
-                        ("3D Engine", format!("{:.1}%", d.gpu_pct)),
-                        ("Peak (72s)", format!("{:.1}%", d.gpu_hist.iter().copied().fold(0.0f64, f64::max))),
-                        ("Average", format!("{:.1}%", d.gpu_hist.iter().sum::<f64>() / d.gpu_hist.len().max(1) as f64)),
-                    ],
-                ),
-            };
-
-            draw_text(mem, kind.title(), &RECT { left: back_r.right + 16, top: panel.top + 10, right: w - 180, bottom: panel.top + 42 }, f_huge, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-            draw_text(mem, &main_val, &RECT { left: w - 240, top: panel.top + 10, right: panel.right - 18, bottom: panel.top + 42 }, f_huge, col, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-            draw_text(mem, &sub_label, &RECT { left: back_r.right + 16, top: panel.top + 40, right: panel.right - 18, bottom: panel.top + 58 }, f_body, pal.dim, DT_SINGLELINE | DT_LEFT);
-
-            let graph_r = RECT {
-                left: panel.left + 20,
-                top: panel.top + 68,
-                right: panel.right - 20,
-                bottom: panel.bottom - 94,
-            };
-            round_rect_fill(mem, &graph_r, 6, pal.bg, Some(pal.border));
-            let inner_g = RECT { left: graph_r.left + 6, top: graph_r.top + 6, right: graph_r.right - 6, bottom: graph_r.bottom - 6 };
-            draw_area_graph(mem, &inner_g, hist, max_v, col, pal.bg, Some(pal.grid), 2);
-
-            // Bottom stat pills
-            let stat_top = panel.bottom - 76;
-            let stat_w = 190;
-            for (i, (label, val)) in stats.iter().enumerate() {
-                let sr = RECT {
-                    left: panel.left + 20 + i as i32 * (stat_w + 14),
-                    top: stat_top,
-                    right: panel.left + 20 + i as i32 * (stat_w + 14) + stat_w,
-                    bottom: panel.bottom - 18,
+                let (hist, max_v, col, main_val, sub_label, stats): (&VecDeque<f64>, f64, u32, String, String, Vec<(&str, String)>) = match kind {
+                    PerfKind::Cpu => (
+                        &d.cpu_hist, 100.0, pal.accent,
+                        format!("{:.1}%", d.total_cpu),
+                        format!("{}  ·  {} logical processors", d.cpu_name, d.cpu_count),
+                        vec![("Processes", format!("{}", d.procs.len())), ("Threads", format!("{}", d.procs.iter().map(|p| p.threads).sum::<u32>())), ("Up time", fmt_uptime(d.uptime_secs))],
+                    ),
+                    PerfKind::Mem => (
+                        &d.mem_hist, 100.0, pal.accent,
+                        format!("{}%", d.ram_pct),
+                        format!("{:.1} / {:.1} GB physical memory in use", d.ram_used_gb, d.ram_total_gb),
+                        vec![("In use", format!("{:.1} GB", d.ram_used_gb)), ("Available", format!("{:.1} GB", (d.ram_total_gb - d.ram_used_gb).max(0.0))), ("Total", format!("{:.1} GB", d.ram_total_gb))],
+                    ),
+                    PerfKind::Disk => (
+                        &d.disk_hist, 100.0, pal.disk,
+                        format!("{:.0}%", d.disk_pct),
+                        "LogicalDisk (_Total)".to_string(),
+                        vec![("Read speed", format!("{:.2} MB/s", d.disk_read_mbs)), ("Write speed", format!("{:.2} MB/s", d.disk_write_mbs)), ("Active time", format!("{:.1}%", d.disk_pct))],
+                    ),
+                    PerfKind::Net => {
+                        let nm = d.net_hist.iter().copied().fold(1.0f64, f64::max);
+                        (
+                            &d.net_hist, nm, pal.net,
+                            format!("{:.1} Mbps", d.net_mbps),
+                            format!("{}  ·  Link {} Mbps", d.nic_name, d.nic_link_mbps),
+                            vec![("Receive ↓", format!("{:.2} Mbps", d.net_down_mbps)), ("Send ↑", format!("{:.2} Mbps", d.net_up_mbps)), ("Scale max", format!("{:.1} Mbps", nm))],
+                        )
+                    }
+                    PerfKind::Gpu => (
+                        &d.gpu_hist, 100.0, pal.gpu,
+                        format!("{:.1}%", d.gpu_pct),
+                        d.gpu_name.clone(),
+                        vec![("3D Engine", format!("{:.1}%", d.gpu_pct)), ("Peak (72s)", format!("{:.1}%", d.gpu_hist.iter().copied().fold(0.0f64, f64::max))), ("Average", format!("{:.1}%", d.gpu_hist.iter().sum::<f64>() / d.gpu_hist.len().max(1) as f64))],
+                    ),
                 };
-                round_rect_fill(mem, &sr, 6, pal.bg, Some(pal.border));
-                draw_text(mem, label, &RECT { left: sr.left + 12, top: sr.top + 8, right: sr.right - 12, bottom: sr.top + 24 }, f_title, pal.dim, DT_SINGLELINE | DT_LEFT);
-                draw_text(mem, val, &RECT { left: sr.left + 12, top: sr.top + 24, right: sr.right - 12, bottom: sr.bottom - 8 }, f_big, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+
+                draw_text(mem, kind.title(), &RECT { left: back_r.right + 16, top: panel.top + 10, right: w - 220, bottom: panel.top + 42 }, f_huge, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                draw_text(mem, &main_val, &RECT { left: w - 250, top: panel.top + 10, right: panel.right - 18, bottom: panel.top + 42 }, f_huge, col, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                draw_text(mem, &sub_label, &RECT { left: back_r.right + 16, top: panel.top + 40, right: panel.right - 18, bottom: panel.top + 58 }, f_body, pal.dim, DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS);
+
+                let graph_r = RECT { left: panel.left + 20, top: panel.top + 68, right: panel.right - 20, bottom: panel.bottom - 94 };
+                round_rect_fill(mem, &graph_r, 6, pal.bg, Some(pal.border));
+                let inner_g = RECT { left: graph_r.left + 6, top: graph_r.top + 6, right: graph_r.right - 6, bottom: graph_r.bottom - 6 };
+                draw_area_graph(mem, &inner_g, hist, max_v, col, pal.bg, Some(pal.grid), 2);
+
+                let stat_top = panel.bottom - 76;
+                let stat_w = 190;
+                for (i, (label, val)) in stats.iter().enumerate() {
+                    let sr = RECT { left: panel.left + 20 + i as i32 * (stat_w + 14), top: stat_top, right: panel.left + 20 + i as i32 * (stat_w + 14) + stat_w, bottom: panel.bottom - 18 };
+                    round_rect_fill(mem, &sr, 6, pal.bg, Some(pal.border));
+                    draw_text(mem, label, &RECT { left: sr.left + 12, top: sr.top + 8, right: sr.right - 12, bottom: sr.top + 24 }, f_title, pal.dim, DT_SINGLELINE | DT_LEFT);
+                    draw_text(mem, val, &RECT { left: sr.left + 12, top: sr.top + 24, right: sr.right - 12, bottom: sr.bottom - 8 }, f_big, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                }
             }
-        } else {
-            // Process table view
-            let th_top = HDR_H;
-            let (col_pid, col_cpu, col_ram, col_thr) = col_bounds(w);
-            let hdr_label = |label: &str, c: SortCol| -> String {
-                if d.sort_col == c {
-                    format!("{} {}", label, if d.sort_desc { "▼" } else { "▲" })
-                } else {
-                    label.to_string()
+            ViewMode::Startup => {
+                let th_top = HDR_H;
+                draw_text(mem, "Startup Name  (click any row to Enable / Disable)", &RECT { left: 26, top: th_top, right: w - 120, bottom: th_top + TBL_HDR_H }, f_title, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                draw_text(mem, "Status", &RECT { left: w - 120, top: th_top, right: w - 24, bottom: th_top + TBL_HDR_H }, f_title, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+
+                let list_top = HDR_H + TBL_HDR_H;
+                let list_bot = h - FOOTER_H;
+                round_rect_fill(mem, &RECT { left: 16, top: list_top, right: w - 16, bottom: list_bot }, 8, pal.card, Some(pal.border));
+                if d.startup.is_empty() {
+                    draw_text(mem, "No HKCU startup entries found.", &RECT { left: 16, top: list_top, right: w - 16, bottom: list_bot }, f_body, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
                 }
-            };
-            let hcol = |c: SortCol, idx: i32| {
-                if d.sort_col == c { pal.accent } else if d.hover == HIT_COL_BASE - idx { pal.text } else { pal.dim }
-            };
-            draw_text(mem, &hdr_label("Name", SortCol::Name), &RECT { left: 26, top: th_top, right: col_pid, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Name, 0), DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-            draw_text(mem, &hdr_label("PID", SortCol::Pid), &RECT { left: col_pid, top: th_top, right: col_cpu, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Pid, 1), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-            draw_text(mem, &hdr_label("CPU", SortCol::Cpu), &RECT { left: col_cpu, top: th_top, right: col_ram, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Cpu, 2), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-            draw_text(mem, &hdr_label("Memory", SortCol::Ram), &RECT { left: col_ram, top: th_top, right: col_thr, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Ram, 3), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-            draw_text(mem, &hdr_label("Threads", SortCol::Threads), &RECT { left: col_thr, top: th_top, right: w - 22, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Threads, 4), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-
-            let list_top = HDR_H + TBL_HDR_H;
-            let list_bot = h - FOOTER_H;
-            let list_bg = RECT { left: 16, top: list_top, right: w - 16, bottom: list_bot };
-            round_rect_fill(mem, &list_bg, 8, pal.card, Some(pal.border));
-            let vis = ((list_bot - list_top) / ROW_H).max(1) as usize;
-            let max_ram = d.procs.iter().map(|p| p.ram_mb).fold(1.0f64, f64::max);
-
-            for (slot, (idx, p)) in d
-                .procs
-                .iter()
-                .enumerate()
-                .skip(d.scroll.max(0) as usize)
-                .take(vis)
-                .enumerate()
-            {
-                let top = list_top + slot as i32 * ROW_H + 1;
-                let bot = top + ROW_H - 2;
-                let is_sel = p.pid == d.selected_pid;
-                let is_hov = d.hover == idx as i32;
-                let r_row = RECT { left: 18, top, right: w - 18, bottom: bot };
-                if is_sel {
-                    round_rect_fill(mem, &r_row, 5, pal.row_sel, None);
-                    let pill = RECT { left: 20, top: top + 6, right: 23, bottom: bot - 6 };
-                    round_rect_fill(mem, &pill, 2, pal.accent, None);
-                } else if is_hov {
-                    round_rect_fill(mem, &r_row, 5, pal.row_hov, None);
-                } else if slot % 2 == 1 {
-                    round_rect_fill(mem, &r_row, 4, pal.row_alt, None);
+                for (i, it) in d.startup.iter().enumerate() {
+                    let top = list_top + i as i32 * ROW_H + 1;
+                    let bot = top + ROW_H - 2;
+                    if bot > list_bot { break; }
+                    let r_row = RECT { left: 18, top, right: w - 18, bottom: bot };
+                    if d.hover == i as i32 {
+                        round_rect_fill(mem, &r_row, 5, pal.row_hov, None);
+                    } else if i % 2 == 1 {
+                        round_rect_fill(mem, &r_row, 4, pal.row_alt, None);
+                    }
+                    draw_text(mem, &it.name, &RECT { left: 28, top, right: 240, bottom: bot }, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+                    draw_text(mem, &it.command, &RECT { left: 250, top, right: w - 110, bottom: bot }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+                    draw_text(mem, if it.enabled { "Enabled" } else { "Disabled" }, &RECT { left: w - 104, top, right: w - 26, bottom: bot }, f_semi, if it.enabled { pal.ok } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
                 }
 
-                let mb_frac = (p.ram_mb / max_ram).clamp(0.0, 1.0) as f32;
-                let bar_w = (68.0 * mb_frac).round() as i32;
-                if bar_w > 2 {
-                    let mrect = RECT { left: col_thr - 6 - bar_w, top: bot - 3, right: col_thr - 6, bottom: bot - 1 };
-                    round_rect_fill(mem, &mrect, 1, pal.accent, None);
-                }
-
-                draw_text(mem, &p.name, &RECT { left: 28, top, right: col_pid - 6, bottom: bot }, if is_sel { f_semi } else { f_body }, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
-                draw_text(mem, &format!("{}", p.pid), &RECT { left: col_pid, top, right: col_cpu - 6, bottom: bot }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-                draw_text(mem, &format!("{:.1}%", p.cpu_pct), &RECT { left: col_cpu, top, right: col_ram - 6, bottom: bot }, f_mono, if p.cpu_pct >= 5.0 { pal.accent } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-                draw_text(mem, &format!("{:.1} MB", p.ram_mb), &RECT { left: col_ram, top, right: col_thr - 6, bottom: bot }, f_mono, pal.text, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-                draw_text(mem, &format!("{}", p.threads), &RECT { left: col_thr, top, right: w - 24, bottom: bot }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                let (r_ref, r_sort, r_startup, r_pin, _r_filter, _r_end) = footer_rects(w, h);
+                round_rect_fill(mem, &r_ref, 6, if d.hover == HIT_REFRESH { pal.row_sel } else { pal.card }, Some(pal.border));
+                draw_text(mem, "Refresh", &r_ref, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                round_rect_fill(mem, &r_sort, 6, pal.row_alt, Some(pal.border));
+                draw_text(mem, "Processes", &r_sort, f_semi, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                round_rect_fill(mem, &r_startup, 6, pal.accent, Some(pal.accent));
+                draw_text(mem, "Startup", &r_startup, f_semi, rgb(255, 255, 255), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                round_rect_fill(mem, &r_pin, 6, if d.always_on_top { pal.accent } else { pal.card }, Some(if d.always_on_top { pal.accent } else { pal.border }));
+                draw_text(mem, "Pin", &r_pin, f_semi, if d.always_on_top { rgb(255, 255, 255) } else { pal.text }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
             }
+            ViewMode::Processes => {
+                let th_top = HDR_H;
+                let (col_pid, col_cpu, col_ram, col_thr) = col_bounds(w);
+                let hdr_label = |label: &str, c: SortCol| -> String {
+                    if d.sort_col == c { format!("{} {}", label, if d.sort_desc { "▼" } else { "▲" }) } else { label.to_string() }
+                };
+                let hcol = |c: SortCol, idx: i32| {
+                    if d.sort_col == c { pal.accent } else if d.hover == HIT_COL_BASE - idx { pal.text } else { pal.dim }
+                };
+                draw_text(mem, &hdr_label("Name", SortCol::Name), &RECT { left: 26, top: th_top, right: col_pid, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Name, 0), DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                draw_text(mem, &hdr_label("PID", SortCol::Pid), &RECT { left: col_pid, top: th_top, right: col_cpu, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Pid, 1), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                draw_text(mem, &hdr_label("CPU", SortCol::Cpu), &RECT { left: col_cpu, top: th_top, right: col_ram, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Cpu, 2), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                draw_text(mem, &hdr_label("Memory", SortCol::Ram), &RECT { left: col_ram, top: th_top, right: col_thr, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Ram, 3), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                draw_text(mem, &hdr_label("Threads", SortCol::Threads), &RECT { left: col_thr, top: th_top, right: w - 22, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Threads, 4), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
 
-            let (r_ref, r_sort, r_filter, r_end) = footer_rects(w, h);
-            round_rect_fill(mem, &r_ref, 6, if d.hover == HIT_REFRESH { pal.row_sel } else { pal.card }, Some(pal.border));
-            draw_text(mem, "Refresh", &r_ref, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                let list_top = HDR_H + TBL_HDR_H;
+                let list_bot = h - FOOTER_H;
+                round_rect_fill(mem, &RECT { left: 16, top: list_top, right: w - 16, bottom: list_bot }, 8, pal.card, Some(pal.border));
+                let vis = ((list_bot - list_top) / ROW_H).max(1) as usize;
+                let max_ram = d.procs.iter().map(|p| p.ram_mb).fold(1.0f64, f64::max);
 
-            let sort_lbl = match d.sort_col {
-                SortCol::Name => "Sort: Name",
-                SortCol::Pid => "Sort: PID",
-                SortCol::Cpu => "Sort: CPU",
-                SortCol::Ram => "Sort: RAM",
-                SortCol::Threads => "Sort: Thr",
-            };
-            round_rect_fill(mem, &r_sort, 6, if d.hover == HIT_SORT { pal.row_sel } else { pal.card }, Some(pal.border));
-            draw_text(mem, sort_lbl, &r_sort, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                for (slot, (idx, p)) in d.procs.iter().enumerate().skip(d.scroll.max(0) as usize).take(vis).enumerate() {
+                    let top = list_top + slot as i32 * ROW_H + 1;
+                    let bot = top + ROW_H - 2;
+                    let is_sel = p.pid == d.selected_pid;
+                    let is_hov = d.hover == idx as i32;
+                    let r_row = RECT { left: 18, top, right: w - 18, bottom: bot };
+                    if is_sel {
+                        round_rect_fill(mem, &r_row, 5, pal.row_sel, None);
+                        round_rect_fill(mem, &RECT { left: 20, top: top + 6, right: 23, bottom: bot - 6 }, 2, pal.accent, None);
+                    } else if is_hov {
+                        round_rect_fill(mem, &r_row, 5, pal.row_hov, None);
+                    } else if slot % 2 == 1 {
+                        round_rect_fill(mem, &r_row, 4, pal.row_alt, None);
+                    }
+                    let bar_w = (68.0 * (p.ram_mb / max_ram).clamp(0.0, 1.0) as f32).round() as i32;
+                    if bar_w > 2 {
+                        round_rect_fill(mem, &RECT { left: col_thr - 6 - bar_w, top: bot - 3, right: col_thr - 6, bottom: bot - 1 }, 1, pal.accent, None);
+                    }
+                    draw_text(mem, &p.name, &RECT { left: 28, top, right: col_pid - 6, bottom: bot }, if is_sel { f_semi } else { f_body }, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+                    draw_text(mem, &format!("{}", p.pid), &RECT { left: col_pid, top, right: col_cpu - 6, bottom: bot }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                    draw_text(mem, &format!("{:.1}%", p.cpu_pct), &RECT { left: col_cpu, top, right: col_ram - 6, bottom: bot }, f_mono, if p.cpu_pct >= 5.0 { pal.accent } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                    draw_text(mem, &format!("{:.1} MB", p.ram_mb), &RECT { left: col_ram, top, right: col_thr - 6, bottom: bot }, f_mono, pal.text, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                    draw_text(mem, &format!("{}", p.threads), &RECT { left: col_thr, top, right: w - 24, bottom: bot }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                }
 
-            let f_border = if d.filter_focused { pal.accent } else { pal.border };
-            round_rect_fill(mem, &r_filter, 6, pal.card, Some(f_border));
-            let f_owned;
-            let f_txt = if d.filter.is_empty() {
-                if d.filter_focused { "|" } else { "Filter processes…" }
-            } else if d.filter_focused {
-                f_owned = format!("{}|", d.filter);
-                &f_owned
-            } else {
-                &d.filter
-            };
-            draw_text(mem, f_txt, &RECT { left: r_filter.left + 10, top: r_filter.top, right: r_filter.right - 10, bottom: r_filter.bottom }, f_body, if d.filter.is_empty() && !d.filter_focused { pal.dim } else { pal.text }, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                let (r_ref, r_sort, r_startup, r_pin, r_filter, r_end) = footer_rects(w, h);
+                round_rect_fill(mem, &r_ref, 6, if d.hover == HIT_REFRESH { pal.row_sel } else { pal.card }, Some(pal.border));
+                draw_text(mem, "Refresh", &r_ref, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 
-            let has_sel = d.selected_pid > 0;
-            let end_bg = if has_sel && d.hover == HIT_END {
-                pal.danger
-            } else if has_sel {
-                pal.card
-            } else {
-                pal.row_alt
-            };
-            let end_fg = if has_sel && d.hover == HIT_END {
-                rgb(255, 255, 255)
-            } else if has_sel {
-                pal.danger
-            } else {
-                pal.dim
-            };
-            round_rect_fill(mem, &r_end, 6, end_bg, Some(if has_sel { pal.danger } else { pal.border }));
-            draw_text(mem, "End task", &r_end, f_semi, end_fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                let sort_lbl = match d.sort_col {
+                    SortCol::Name => "Sort: Name", SortCol::Pid => "Sort: PID", SortCol::Cpu => "Sort: CPU",
+                    SortCol::Ram => "Sort: RAM", SortCol::Threads => "Sort: Thr",
+                };
+                round_rect_fill(mem, &r_sort, 6, if d.hover == HIT_SORT { pal.row_sel } else { pal.card }, Some(pal.border));
+                draw_text(mem, sort_lbl, &r_sort, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+
+                round_rect_fill(mem, &r_startup, 6, if d.hover == HIT_STARTUP_BTN { pal.row_sel } else { pal.card }, Some(pal.border));
+                draw_text(mem, "Startup", &r_startup, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+
+                round_rect_fill(mem, &r_pin, 6, if d.always_on_top { pal.accent } else if d.hover == HIT_PIN { pal.row_sel } else { pal.card }, Some(if d.always_on_top { pal.accent } else { pal.border }));
+                draw_text(mem, "Pin", &r_pin, f_semi, if d.always_on_top { rgb(255, 255, 255) } else { pal.text }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+
+                round_rect_fill(mem, &r_filter, 6, pal.card, Some(if d.filter_focused { pal.accent } else { pal.border }));
+                let f_owned;
+                let f_txt = if d.filter.is_empty() {
+                    if d.filter_focused { "|" } else { "Filter processes…" }
+                } else if d.filter_focused { f_owned = format!("{}|", d.filter); &f_owned } else { &d.filter };
+                draw_text(mem, f_txt, &RECT { left: r_filter.left + 10, top: r_filter.top, right: r_filter.right - 10, bottom: r_filter.bottom }, f_body, if d.filter.is_empty() && !d.filter_focused { pal.dim } else { pal.text }, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+
+                let has_sel = d.selected_pid > 0;
+                round_rect_fill(mem, &r_end, 6, if has_sel && d.hover == HIT_END { pal.danger } else if has_sel { pal.card } else { pal.row_alt }, Some(if has_sel { pal.danger } else { pal.border }));
+                draw_text(mem, "End task", &r_end, f_semi, if has_sel && d.hover == HIT_END { rgb(255, 255, 255) } else if has_sel { pal.danger } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            }
         }
     });
 
     BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
-    for f in [f_title, f_big, f_huge, f_body, f_semi, f_mono] {
-        DeleteObject(f as HGDIOBJ);
-    }
+    for f in [f_title, f_big, f_huge, f_body, f_semi, f_mono] { DeleteObject(f as HGDIOBJ); }
     SelectObject(mem, old_bmp);
     DeleteObject(bmp as HGDIOBJ);
     DeleteDC(mem);
@@ -1132,28 +1220,19 @@ unsafe fn paint(hwnd: HWND) {
 }
 
 unsafe fn end_pid(hwnd: HWND, pid: u32) {
-    if pid == 0 {
-        return;
-    }
+    if pid == 0 { return; }
     let h = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
     if !h.is_null() {
         let _ = TerminateProcess(h, 1);
         CloseHandle(h);
-        DATA.with(|d| {
-            let mut d = d.borrow_mut();
-            if d.selected_pid == pid {
-                d.selected_pid = 0;
-            }
-        });
+        DATA.with(|d| { let mut d = d.borrow_mut(); if d.selected_pid == pid { d.selected_pid = 0; } });
         refresh_data(hwnd);
     }
 }
 
 unsafe fn show_process_menu(hwnd: HWND, pid: u32, name: String) {
     let menu = CreatePopupMenu();
-    if menu.is_null() {
-        return;
-    }
+    if menu.is_null() { return; }
     AppendMenuW(menu, MF_STRING, CMD_END, wide("End task").as_ptr());
     AppendMenuW(menu, MF_STRING, CMD_RESTART, wide("Restart process").as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
@@ -1175,27 +1254,13 @@ unsafe fn show_process_menu(hwnd: HWND, pid: u32, name: String) {
         CMD_RESTART => {
             if let Some(exe) = proc_image_path(pid) {
                 end_pid(hwnd, pid);
-                let _ = ShellExecuteW(
-                    null_mut(),
-                    wide("open").as_ptr(),
-                    wide(&exe.to_string_lossy()).as_ptr(),
-                    null_mut(),
-                    null_mut(),
-                    SW_SHOWNORMAL,
-                );
+                let _ = ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(&exe.to_string_lossy()).as_ptr(), null_mut(), null_mut(), SW_SHOWNORMAL);
             }
         }
         CMD_OPEN_LOC => {
             if let Some(exe) = proc_image_path(pid) {
                 let args = format!("/select,\"{}\"", exe.to_string_lossy());
-                let _ = ShellExecuteW(
-                    null_mut(),
-                    wide("open").as_ptr(),
-                    wide("explorer.exe").as_ptr(),
-                    wide(&args).as_ptr(),
-                    null_mut(),
-                    SW_SHOWNORMAL,
-                );
+                let _ = ShellExecuteW(null_mut(), wide("open").as_ptr(), wide("explorer.exe").as_ptr(), wide(&args).as_ptr(), null_mut(), SW_SHOWNORMAL);
             }
         }
         CMD_COPY_NAME => copy_to_clipboard(&name),
@@ -1212,34 +1277,26 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     match msg {
         WM_CREATE => {
             apply_theme(hwnd);
+            let cpu = read_cpu_name();
+            let gpu = read_gpu_name();
+            let st = load_startup_items();
+            DATA.with(|d| { let mut d = d.borrow_mut(); d.cpu_name = cpu; d.gpu_name = gpu; d.startup = st; });
             init_pdh();
             refresh_data(hwnd);
             SetTimer(hwnd, TIMER_TICK, 1500, None);
             0
         }
-        WM_SETTINGCHANGE => {
-            apply_theme(hwnd);
-            InvalidateRect(hwnd, null_mut(), FALSE);
-            0
-        }
+        WM_SETTINGCHANGE => { apply_theme(hwnd); InvalidateRect(hwnd, null_mut(), FALSE); 0 }
         WM_ERASEBKGND => 1,
-        WM_PAINT => {
-            paint(hwnd);
-            0
-        }
+        WM_PAINT => { paint(hwnd); 0 }
         WM_MOUSEMOVE => {
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
             let h = hit_test(rc.right, rc.bottom, x, y);
-            let changed = DATA.with(|d| {
-                let mut d = d.borrow_mut();
-                if d.hover != h { d.hover = h; true } else { false }
-            });
-            if changed {
-                InvalidateRect(hwnd, null_mut(), FALSE);
-            }
+            let changed = DATA.with(|d| { let mut d = d.borrow_mut(); if d.hover != h { d.hover = h; true } else { false } });
+            if changed { InvalidateRect(hwnd, null_mut(), FALSE); }
             let mut tme: TRACKMOUSEEVENT = std::mem::zeroed();
             tme.cbSize = std::mem::size_of::<TRACKMOUSEEVENT>() as u32;
             tme.dwFlags = TME_LEAVE;
@@ -1247,98 +1304,99 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             TrackMouseEvent(&mut tme);
             0
         }
-        WM_MOUSELEAVE => {
-            DATA.with(|d| d.borrow_mut().hover = HIT_NONE);
-            InvalidateRect(hwnd, null_mut(), FALSE);
-            0
-        }
+        WM_MOUSELEAVE => { DATA.with(|d| d.borrow_mut().hover = HIT_NONE); InvalidateRect(hwnd, null_mut(), FALSE); 0 }
         WM_LBUTTONDOWN => {
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
             let h = hit_test(rc.right, rc.bottom, x, y);
+            let view = DATA.with(|d| d.borrow().view);
             match h {
-                HIT_BACK => {
-                    DATA.with(|d| d.borrow_mut().perf_view = None);
+                HIT_BACK => { DATA.with(|d| d.borrow_mut().view = ViewMode::Processes); InvalidateRect(hwnd, null_mut(), FALSE); }
+                HIT_PIN => {
+                    let top = DATA.with(|d| { let mut d = d.borrow_mut(); d.always_on_top = !d.always_on_top; d.always_on_top });
+                    let flag = if top { HWND_TOPMOST } else { HWND_NOTOPMOST };
+                    SetWindowPos(hwnd, flag, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                }
+                HIT_STARTUP_BTN => {
+                    let st = load_startup_items();
+                    DATA.with(|d| {
+                        let mut d = d.borrow_mut();
+                        d.startup = st;
+                        d.view = if d.view == ViewMode::Startup { ViewMode::Processes } else { ViewMode::Startup };
+                    });
                     InvalidateRect(hwnd, null_mut(), FALSE);
                 }
                 c if c <= HIT_CARD_BASE && c > HIT_CARD_BASE - 5 => {
                     let kind = PerfKind::from_idx((HIT_CARD_BASE - c) as usize);
                     DATA.with(|d| {
                         let mut d = d.borrow_mut();
-                        d.perf_view = if d.perf_view == Some(kind) { None } else { Some(kind) };
+                        d.view = if d.view == ViewMode::Perf(kind) { ViewMode::Processes } else { ViewMode::Perf(kind) };
                     });
                     InvalidateRect(hwnd, null_mut(), FALSE);
                 }
                 c if c <= HIT_COL_BASE && c > HIT_COL_BASE - 5 => {
-                    let target = match HIT_COL_BASE - c {
-                        0 => SortCol::Name,
-                        1 => SortCol::Pid,
-                        2 => SortCol::Cpu,
-                        3 => SortCol::Ram,
-                        _ => SortCol::Threads,
-                    };
+                    let target = match HIT_COL_BASE - c { 0 => SortCol::Name, 1 => SortCol::Pid, 2 => SortCol::Cpu, 3 => SortCol::Ram, _ => SortCol::Threads };
                     DATA.with(|d| {
                         let mut d = d.borrow_mut();
-                        if d.sort_col == target {
-                            d.sort_desc = !d.sort_desc;
-                        } else {
-                            d.sort_col = target;
-                            d.sort_desc = target != SortCol::Name;
-                        }
+                        if d.sort_col == target { d.sort_desc = !d.sort_desc; } else { d.sort_col = target; d.sort_desc = target != SortCol::Name; }
                         d.scroll = 0;
-                        let col = d.sort_col;
-                        let desc = d.sort_desc;
+                        let (col, desc) = (d.sort_col, d.sort_desc);
                         sort_procs(&mut d.procs, col, desc);
                     });
                     InvalidateRect(hwnd, null_mut(), FALSE);
                 }
-                HIT_REFRESH => refresh_data(hwnd),
+                HIT_REFRESH => {
+                    if view == ViewMode::Startup {
+                        let st = load_startup_items();
+                        DATA.with(|d| d.borrow_mut().startup = st);
+                    }
+                    refresh_data(hwnd);
+                }
                 HIT_SORT => {
-                    DATA.with(|d| {
-                        let mut d = d.borrow_mut();
-                        d.sort_col = match d.sort_col {
-                            SortCol::Ram => SortCol::Cpu,
-                            SortCol::Cpu => SortCol::Name,
-                            SortCol::Name => SortCol::Pid,
-                            SortCol::Pid => SortCol::Threads,
-                            SortCol::Threads => SortCol::Ram,
-                        };
-                        d.sort_desc = d.sort_col != SortCol::Name;
-                        d.scroll = 0;
-                        let col = d.sort_col;
-                        let desc = d.sort_desc;
-                        sort_procs(&mut d.procs, col, desc);
-                    });
+                    if view == ViewMode::Startup {
+                        DATA.with(|d| d.borrow_mut().view = ViewMode::Processes);
+                    } else {
+                        DATA.with(|d| {
+                            let mut d = d.borrow_mut();
+                            d.sort_col = match d.sort_col { SortCol::Ram => SortCol::Cpu, SortCol::Cpu => SortCol::Name, SortCol::Name => SortCol::Pid, SortCol::Pid => SortCol::Threads, SortCol::Threads => SortCol::Ram };
+                            d.sort_desc = d.sort_col != SortCol::Name;
+                            d.scroll = 0;
+                            let (col, desc) = (d.sort_col, d.sort_desc);
+                            sort_procs(&mut d.procs, col, desc);
+                        });
+                    }
                     InvalidateRect(hwnd, null_mut(), FALSE);
                 }
-                HIT_END => {
-                    let pid = DATA.with(|d| d.borrow().selected_pid);
-                    end_pid(hwnd, pid);
-                }
-                HIT_FILTER => {
-                    DATA.with(|d| d.borrow_mut().filter_focused = true);
-                    InvalidateRect(hwnd, null_mut(), FALSE);
-                }
+                HIT_END => { let pid = DATA.with(|d| d.borrow().selected_pid); end_pid(hwnd, pid); }
+                HIT_FILTER => { DATA.with(|d| d.borrow_mut().filter_focused = true); InvalidateRect(hwnd, null_mut(), FALSE); }
                 idx if idx >= 0 => {
-                    DATA.with(|d| {
-                        let mut d = d.borrow_mut();
-                        d.filter_focused = false;
-                        if let Some(p) = d.procs.get(idx as usize) {
-                            d.selected_pid = p.pid;
+                    if view == ViewMode::Startup {
+                        let item = DATA.with(|d| d.borrow().startup.get(idx as usize).cloned());
+                        if let Some(it) = item {
+                            toggle_startup_item(&it);
+                            let st = load_startup_items();
+                            DATA.with(|d| d.borrow_mut().startup = st);
+                            InvalidateRect(hwnd, null_mut(), FALSE);
                         }
-                    });
-                    InvalidateRect(hwnd, null_mut(), FALSE);
+                    } else {
+                        DATA.with(|d| {
+                            let mut d = d.borrow_mut();
+                            d.filter_focused = false;
+                            if let Some(p) = d.procs.get(idx as usize) { d.selected_pid = p.pid; }
+                        });
+                        InvalidateRect(hwnd, null_mut(), FALSE);
+                    }
                 }
-                _ => {
-                    DATA.with(|d| d.borrow_mut().filter_focused = false);
-                    InvalidateRect(hwnd, null_mut(), FALSE);
-                }
+                _ => { DATA.with(|d| d.borrow_mut().filter_focused = false); InvalidateRect(hwnd, null_mut(), FALSE); }
             }
             0
         }
         WM_RBUTTONDOWN => {
+            let view = DATA.with(|d| d.borrow().view);
+            if view != ViewMode::Processes { return 0; }
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut rc: RECT = std::mem::zeroed();
@@ -1348,15 +1406,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let picked = DATA.with(|d| {
                     let mut d = d.borrow_mut();
                     let found = d.procs.get(h as usize).map(|p| (p.pid, p.name.clone()));
-                    if let Some((pid, _)) = &found {
-                        d.selected_pid = *pid;
-                    }
+                    if let Some((pid, _)) = &found { d.selected_pid = *pid; }
                     found
                 });
                 InvalidateRect(hwnd, null_mut(), FALSE);
-                if let Some((pid, name)) = picked {
-                    show_process_menu(hwnd, pid, name);
-                }
+                if let Some((pid, name)) = picked { show_process_menu(hwnd, pid, name); }
             }
             0
         }
@@ -1365,7 +1419,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let step = if delta > 0 { -3 } else { 3 };
             DATA.with(|d| {
                 let mut d = d.borrow_mut();
-                if d.perf_view.is_none() {
+                if d.view == ViewMode::Processes {
                     let max_s = (d.procs.len() as i32 - 12).max(0);
                     d.scroll = (d.scroll + step).clamp(0, max_s);
                 }
@@ -1374,63 +1428,34 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_CHAR => {
+            let view = DATA.with(|d| d.borrow().view);
+            if view != ViewMode::Processes { return 0; }
             let ch = wparam as u32;
-            let in_perf = DATA.with(|d| d.borrow().perf_view.is_some());
-            if in_perf {
-                return 0;
-            }
             let changed = DATA.with(|d| {
                 let mut d = d.borrow_mut();
-                if ch == 8 {
+                if ch == 8 { d.filter_focused = true; d.filter.pop(); d.scroll = 0; true }
+                else if ch >= 32 && ch < 127 && d.filter.len() < 48 {
                     d.filter_focused = true;
-                    d.filter.pop();
-                    d.scroll = 0;
-                    true
-                } else if ch >= 32 && ch < 127 && d.filter.len() < 48 {
-                    d.filter_focused = true;
-                    if let Some(c) = char::from_u32(ch) {
-                        d.filter.push(c);
-                        d.scroll = 0;
-                        return true;
-                    }
+                    if let Some(c) = char::from_u32(ch) { d.filter.push(c); d.scroll = 0; return true; }
                     false
-                } else {
-                    false
-                }
+                } else { false }
             });
-            if changed {
-                refresh_data(hwnd);
-            }
+            if changed { refresh_data(hwnd); }
             0
         }
         WM_KEYDOWN => {
             if wparam as u16 == VK_ESCAPE {
                 DATA.with(|d| {
                     let mut d = d.borrow_mut();
-                    if d.perf_view.is_some() {
-                        d.perf_view = None;
-                    } else {
-                        d.filter.clear();
-                        d.filter_focused = false;
-                        d.scroll = 0;
-                    }
+                    if d.view != ViewMode::Processes { d.view = ViewMode::Processes; }
+                    else { d.filter.clear(); d.filter_focused = false; d.scroll = 0; }
                 });
                 refresh_data(hwnd);
             }
             0
         }
-        WM_TIMER => {
-            if wparam == TIMER_TICK {
-                refresh_data(hwnd);
-            }
-            0
-        }
-        WM_DESTROY => {
-            KillTimer(hwnd, TIMER_TICK);
-            close_pdh();
-            PostQuitMessage(0);
-            0
-        }
+        WM_TIMER => { if wparam == TIMER_TICK { refresh_data(hwnd); } 0 }
+        WM_DESTROY => { KillTimer(hwnd, TIMER_TICK); close_pdh(); PostQuitMessage(0); 0 }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
@@ -1455,22 +1480,12 @@ fn main() {
         };
         RegisterClassExW(&wc);
         let hwnd = CreateWindowExW(
-            0,
-            cls.as_ptr(),
-            wide("WinRust Task Manager").as_ptr(),
+            0, cls.as_ptr(), wide("WinRust Task Manager").as_ptr(),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            940,
-            600,
-            null_mut(),
-            null_mut(),
-            hinst,
-            null_mut(),
+            CW_USEDEFAULT, CW_USEDEFAULT, 940, 600,
+            null_mut(), null_mut(), hinst, null_mut(),
         );
-        if hwnd.is_null() {
-            return;
-        }
+        if hwnd.is_null() { return; }
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
