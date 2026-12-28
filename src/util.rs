@@ -210,6 +210,29 @@ unsafe extern "system" fn child_app_proc(hwnd: HWND, lparam: isize) -> windows_s
 }
 
 pub unsafe fn launch(path: &str) {
+    let lower = path.trim().to_ascii_lowercase();
+    let is_explorer = lower == "explorer.exe"
+        || lower == "explorer"
+        || lower.ends_with("\\explorer.exe")
+        || lower.ends_with("\\file explorer.lnk");
+    if is_explorer {
+        if let Some(p) = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("winrust-explorer.exe")))
+            .filter(|p| p.exists())
+        {
+            let target = p.to_string_lossy();
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                wide("open").as_ptr(),
+                wide(&target).as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            );
+            return;
+        }
+    }
     ShellExecuteW(
         std::ptr::null_mut(),
         wide("open").as_ptr(),
