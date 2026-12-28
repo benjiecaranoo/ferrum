@@ -901,7 +901,47 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         let s = if pressed { px(22) } else { px(24) };
         let ix = (rect.left + rect.right) / 2 - s / 2;
         let iy = height / 2 - s / 2;
-        if let Some(icon) = &entry.icon {
+        let is_store = entry
+            .pin
+            .and_then(|pi| st.pins.get(pi))
+            .map(|p| p.label.eq_ignore_ascii_case("Microsoft Store"))
+            .unwrap_or(false);
+        if is_store {
+            // Windows 11 Microsoft Store shopping bag with 4-colour panes.
+            let cx = (rect.left + rect.right) / 2;
+            let cy = height / 2;
+            let bw = px(20);
+            let bh = px(18);
+            let bag_top = cy - bh / 2 + px(2);
+            let bag = RECT {
+                left: cx - bw / 2,
+                top: bag_top,
+                right: cx + bw / 2,
+                bottom: bag_top + bh,
+            };
+            // Bag handle arc above the bag.
+            let hw = px(8);
+            let hh = px(6);
+            let handle = RECT {
+                left: cx - hw / 2,
+                top: bag_top - hh + px(2),
+                right: cx + hw / 2,
+                bottom: bag_top + hh,
+            };
+            canvas.stroke_round_rect_aa(&handle, px(4), rgb(225, 228, 232), 0.95);
+            // Bag body.
+            canvas.blend_round_rect(&bag, px(3), rgb(245, 246, 248), 1.0);
+            canvas.stroke_round_rect_aa(&bag, px(3), rgb(180, 184, 192), 0.35);
+            // 4-colour Windows emblem centered inside the bag.
+            let p = px(4);
+            let g = px(1).max(1);
+            let lx = cx - p - g / 2;
+            let ty = bag_top + (bh - p * 2 - g) / 2 + px(1);
+            canvas.blend_round_rect(&RECT { left: lx, top: ty, right: lx + p, bottom: ty + p }, 0, rgb(242, 80, 34), 1.0);
+            canvas.blend_round_rect(&RECT { left: lx + p + g, top: ty, right: lx + p * 2 + g, bottom: ty + p }, 0, rgb(127, 186, 0), 1.0);
+            canvas.blend_round_rect(&RECT { left: lx, top: ty + p + g, right: lx + p, bottom: ty + p * 2 + g }, 0, rgb(0, 164, 239), 1.0);
+            canvas.blend_round_rect(&RECT { left: lx + p + g, top: ty + p + g, right: lx + p * 2 + g, bottom: ty + p * 2 + g }, 0, rgb(255, 185, 0), 1.0);
+        } else if let Some(icon) = &entry.icon {
             let pixels = icon.bitmap(s);
             canvas.blend_icon(&pixels, s, ix, iy);
         } else {
