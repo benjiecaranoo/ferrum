@@ -55,6 +55,11 @@ thread_local! {
     static CACHE: RefCell<HashMap<(u8, i32, u32, u8), Rc<Vec<u8>>>> = RefCell::new(HashMap::new());
 }
 
+/// Clear cached supersampled glyphs (e.g. on system theme change).
+pub fn clear_cache() {
+    CACHE.with(|c| c.borrow_mut().clear());
+}
+
 /// Paint glyph `id` centred on (cx, cy) inside a `size` px square.
 pub unsafe fn paint(canvas: &mut Canvas, id: u8, cx: i32, cy: i32, size: i32, color: u32) {
     paint_alpha(canvas, id, cx, cy, size, color, 1.0);
@@ -79,7 +84,11 @@ pub unsafe fn paint_alpha(
         None => {
             let data = Rc::new(rasterize(id, size, color, op));
             CACHE.with(|c| {
-                c.borrow_mut().insert(key, data.clone());
+                let mut map = c.borrow_mut();
+                if map.len() > 256 {
+                    map.clear();
+                }
+                map.insert(key, data.clone());
             });
             data
         }

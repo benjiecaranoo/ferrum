@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Notification Center + calendar flyout.
 //!
 //! Opens from the taskbar clock or the notification bell. The top section

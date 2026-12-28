@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Own Quick Settings panel.
 //!
 //! A rounded popup anchored above the tray's network/volume group: quick
@@ -1165,6 +1166,8 @@ type SetMuteFn = unsafe extern "system" fn(*mut core::ffi::c_void, i32, *mut GUI
 
 thread_local! {
     static COM_READY: Cell<bool> = Cell::new(false);
+    static CACHED_EP: Cell<*mut core::ffi::c_void> = Cell::new(null_mut());
+    static CACHED_EP_AGE: Cell<u32> = Cell::new(0);
 }
 
 unsafe fn vtable_entry<T: Copy>(obj: *mut core::ffi::c_void, index: usize) -> T {
@@ -1218,7 +1221,22 @@ unsafe fn endpoint_volume() -> *mut core::ffi::c_void {
 }
 
 unsafe fn read_audio() -> (f32, bool, bool) {
-    let ep = endpoint_volume();
+    let ep = CACHED_EP.with(|c| {
+        let cur = c.get();
+        let age = CACHED_EP_AGE.with(|a| a.get());
+        if !cur.is_null() && age < 15 {
+            CACHED_EP_AGE.with(|a| a.set(age + 1));
+            cur
+        } else {
+            if !cur.is_null() {
+                release(cur);
+            }
+            let fresh = endpoint_volume();
+            c.set(fresh);
+            CACHED_EP_AGE.with(|a| a.set(0));
+            fresh
+        }
+    });
     if ep.is_null() {
         return (0.5, false, false);
     }
@@ -1228,8 +1246,12 @@ unsafe fn read_audio() -> (f32, bool, bool) {
     let mut m = 0i32;
     let hr1 = get_scalar(ep, &mut v);
     let hr2 = get_mute(ep, &mut m);
-    release(ep);
     if hr1 != 0 && hr2 != 0 {
+        CACHED_EP.with(|c| {
+            release(c.get());
+            c.set(null_mut());
+        });
+        CACHED_EP_AGE.with(|a| a.set(0));
         return (0.5, false, false);
     }
     (v.clamp(0.0, 1.0), m != 0, true)

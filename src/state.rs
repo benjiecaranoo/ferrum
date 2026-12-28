@@ -156,6 +156,7 @@ pub struct Flyout {
     pub hover: i32,
     pub scroll: i32,
     /// Tick count when the panel closed itself because focus moved away.
+    #[allow(dead_code)]
     pub hidden_at: u64,
     /// Last notifications harvested from the shell's Notification Center.
     pub groups: Vec<NotifGroup>,
@@ -188,6 +189,7 @@ pub struct Quick {
     pub hover: i32,
     /// Active slider drag: 0 none, 1 brightness, 2 volume.
     pub drag: i32,
+    #[allow(dead_code)]
     pub hidden_at: u64,
     pub wifi_available: bool,
     pub wifi_on: bool,
@@ -308,6 +310,7 @@ pub struct SearchPanel {
     pub selected: i32,
     pub scroll: i32,
     /// Tick count when the panel closed itself because focus moved away.
+    #[allow(dead_code)]
     pub hidden_at: u64,
     /// Files matching the current query, refreshed whenever it changes.
     pub files: Vec<(String, String)>,
@@ -321,6 +324,7 @@ pub struct WidgetsPanel {
     pub scale: f64,
     pub scroll: i32,
     /// Tick count when the board closed itself because focus moved away.
+    #[allow(dead_code)]
     pub hidden_at: u64,
     /// Last sampled CPU load, 0..=100.
     pub cpu: u32,
@@ -358,6 +362,7 @@ pub struct StartMenu {
     pub hover: i32,
     /// Tick count when the menu closed itself because focus moved away.
     /// A Start click right after that must not immediately reopen it.
+    #[allow(dead_code)]
     pub hidden_at: u64,
     pub user: String,
 }

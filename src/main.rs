@@ -572,17 +572,30 @@ unsafe extern "system" fn controller_wnd_proc(
             match wparam {
                 TIMER_ANIMATE => {
                     let mut redraw = false;
+                    let mut active = false;
                     let ran = state::try_with_state(|st| {
                         st.tick += 1;
                         redraw = animate(st);
                         preview::tick(st);
                         taskview::track_foreground(st);
-                        taskview::tick(st);
+                        if st.show_taskview || st.taskview.visible {
+                            taskview::tick(st);
+                        }
                         bar::tick_autohide(st);
                         bar::tick_tooltip(st);
+                        active = redraw
+                            || st.preview.visible
+                            || st.autohide
+                            || st.bars.iter().any(|b| !matches!(b.hover, Hover::None));
                     });
                     if ran.is_some() && redraw {
                         render_bars();
+                    }
+                    // Adaptive timer: 33 ms while animating/hovering, 120 ms when idle.
+                    static FAST_ANIM: AtomicBool = AtomicBool::new(true);
+                    if active != FAST_ANIM.load(Ordering::Relaxed) {
+                        FAST_ANIM.store(active, Ordering::Relaxed);
+                        SetTimer(hwnd, TIMER_ANIMATE, if active { 33 } else { 120 }, None);
                     }
                 }
                 TIMER_REFRESH => {
@@ -590,6 +603,7 @@ unsafe extern "system" fn controller_wnd_proc(
                         hide_shell_layered();
                     }
                     let theme_changed = theme::refresh();
+                    let refresh_tick = INLINE_TICK.fetch_add(1, Ordering::Relaxed);
                     let ran = state::try_with_state(|st| {
                         // Keep every bar strictly above open/maximized apps.
                         for b in &st.bars {
@@ -603,16 +617,21 @@ unsafe extern "system" fn controller_wnd_proc(
                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                             );
                         }
-                        st.wifi = util::network_is_wifi();
-                        st.refresh_tasks();
-                        quick::refresh_audio(st);
-                        if st.quick.visible {
-                            quick::refresh_battery(st);
+                        if refresh_tick % 5 == 0 {
+                            st.wifi = util::network_is_wifi();
                         }
-                        taskview::refresh(st);
-                        widgets::refresh(st);
-                        flyout::tick_focus(st);
+                        st.refresh_tasks();
+                        if refresh_tick % 2 == 0 {
+                            quick::refresh_audio(st);
+                        }
+                        if st.show_taskview || st.taskview.visible {
+                            taskview::refresh(st);
+                        }
+                        if st.show_widgets || st.widgets.visible {
+                            widgets::refresh(st);
+                        }
                         if theme_changed {
+                            glyphs::clear_cache();
                             // Open panels were painted with the old palette.
                             for hwnd in [
                                 st.flyout.hwnd,
@@ -630,7 +649,7 @@ unsafe extern "system" fn controller_wnd_proc(
                             }
                         }
                     });
-                    let inline_due = INLINE_TICK.fetch_add(1, Ordering::Relaxed) % 2 == 0;
+                    let inline_due = refresh_tick % 3 == 0;
                     let inline_changed = inline_due && tray::refresh_inline();
                     if ran.is_some() || inline_changed {
                         render_bars();
@@ -844,11 +863,11 @@ fn main() {
         }
 
         let preview_hwnd = preview::create(hinstance);
-        let flyout_hwnd = flyout::create(hinstance);
+        let flyout_hwnd = null_mut();
         let start_hwnd = start::create(hinstance);
-        let quick_hwnd = quick::create(hinstance);
+        let quick_hwnd = null_mut();
         let jump_hwnd = jump::create(hinstance);
-        let tray_hwnd = tray::create(hinstance);
+        let tray_hwnd = null_mut();
         let taskview_hwnd = taskview::create(hinstance);
         let widgets_hwnd = widgets::create(hinstance);
         let search_hwnd = search::create(hinstance);

@@ -53,17 +53,27 @@ impl AppIcon {
             size as usize,
             size as usize,
         ));
-        self.cache.borrow_mut().push((size, data.clone()));
+        let mut cache = self.cache.borrow_mut();
+        if cache.len() >= 4 {
+            cache.remove(0);
+        }
+        cache.push((size, data.clone()));
         data
     }
 
     /// Wrap already-premultiplied BGRA pixels, such as an icon cropped from
-    /// the shell's rendered tray flyout.
+    /// the shell's rendered tray flyout. Downscales oversized (> 64 px)
+    /// icons so cached Start/taskbar art stays compact in RAM.
     pub fn from_premultiplied(width: usize, height: usize, pixels: Vec<u8>) -> Rc<AppIcon> {
+        let (w, h, px) = if width > 64 || height > 64 {
+            (64, 64, resize(&pixels, width, height, 64, 64))
+        } else {
+            (width, height, pixels)
+        };
         Rc::new(AppIcon {
-            width,
-            height,
-            pixels,
+            width: w,
+            height: h,
+            pixels: px,
             cache: RefCell::new(Vec::new()),
         })
     }

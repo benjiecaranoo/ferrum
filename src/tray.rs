@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Hidden-icons flyout backed by the shell's real tray.
 //!
 //! Windows 11 keeps third-party notification icons inside the shell's XAML
