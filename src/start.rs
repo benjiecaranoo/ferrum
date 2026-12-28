@@ -537,6 +537,16 @@ fn app_matches_filter(app: &StartApp, q: &str, cat: u8) -> bool {
     true
 }
 
+/// Unfiltered app lookup used by the background Grid view so opening a
+/// floating Category popup never scrambles the Pinned/Recommended apps behind it.
+fn raw_app_idx(st: &AppState, pos: usize) -> Option<usize> {
+    if pos < st.start.apps.len() {
+        Some(pos)
+    } else {
+        None
+    }
+}
+
 fn match_count(st: &AppState) -> usize {
     let q = st.start.query.to_lowercase();
     let cat = SELECTED_CAT.load(Ordering::Relaxed);
@@ -1698,7 +1708,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         );
         match mode {
             ViewMode::Grid => {
-                let pinned_count = count.min(18);
+                let pinned_count = st.start.apps.len().min(18);
                 let rows = (pinned_count as i32 + lay.grid_cols - 1) / lay.grid_cols;
                 for row in 0..rows {
                     for col in 0..lay.grid_cols {
@@ -1706,7 +1716,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                         if pos >= pinned_count {
                             break;
                         }
-                        let Some(app_idx) = match_at(st, pos) else {
+                        let Some(app_idx) = raw_app_idx(st, pos) else {
                             continue;
                         };
                         let left = lay.content.left + lay.pad + col * lay.cell_w + px(4);
@@ -1930,7 +1940,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     }
 
     // Recommended 2x2 section + All Category cards (new Windows 11 Start layout).
-    if mode == ViewMode::Grid && count > 18 {
+    if mode == ViewMode::Grid && st.start.apps.len() > 18 {
         let mut rh = lay.rec_heading;
         draw_text_flags(
             dc,
@@ -1961,10 +1971,10 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         let rec_h = (lay.rec_content.bottom - lay.rec_content.top) / 2;
         for slot in 0..6usize {
             let idx = 18 + slot;
-            if idx >= count {
+            if idx >= st.start.apps.len() {
                 break;
             }
-            let Some(app_idx) = match_at(st, idx) else {
+            let Some(app_idx) = raw_app_idx(st, idx) else {
                 continue;
             };
             let col = (slot % 3) as i32;
@@ -2227,8 +2237,9 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     if active_cat > 0 && st.start.query.is_empty() && (active_cat as usize) <= CAT_NAMES.len() {
         canvas.blend_round_rect(&client, px(10), rgb(0, 0, 0), 0.45);
         let pr = cat_popup_rect(width, height, scale);
-        canvas.blend_round_rect(&pr, px(12), th.panel_bg, 0.96);
-        canvas.stroke_round_rect_aa(&pr, px(12), th.bar_top_border, 0.14);
+        let card_bg = if th.light { rgb(245, 245, 248) } else { rgb(38, 38, 42) };
+        canvas.blend_round_rect(&pr, px(12), card_bg, 1.0);
+        canvas.stroke_round_rect_aa(&pr, px(12), th.bar_top_border, 0.16);
 
         let mut phr = RECT {
             left: pr.left + px(24),
