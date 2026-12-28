@@ -130,7 +130,8 @@ impl Canvas {
         let r = (color & 0xFF) as f32;
         let g = ((color >> 8) & 0xFF) as f32;
         let b = ((color >> 16) & 0xFF) as f32;
-        let rad = radius.max(0) as f32;
+        let min_dim = (rect.right - rect.left).min(rect.bottom - rect.top).max(1);
+        let rad = if radius * 2 >= min_dim && min_dim <= 36 { radius.max(0) as f32 } else { 0.0 };
         let l = rect.left as f32;
         let t = rect.top as f32;
         let ri = rect.right as f32;
@@ -159,7 +160,8 @@ impl Canvas {
         let r = (color & 0xFF) as f32;
         let g = ((color >> 8) & 0xFF) as f32;
         let b = ((color >> 16) & 0xFF) as f32;
-        let rad = radius.max(0) as f32;
+        let min_dim = (rect.right - rect.left).min(rect.bottom - rect.top).max(1);
+        let rad = if radius * 2 >= min_dim && min_dim <= 36 { radius.max(0) as f32 } else { 0.0 };
         let l = rect.left as f32;
         let t = rect.top as f32;
         let ri = rect.right as f32;
@@ -292,9 +294,9 @@ impl Canvas {
         }
     }
 
-    /// Mask the canvas into a rounded rectangle and apply a global alpha.
-    pub unsafe fn apply_shape(&mut self, corner: i32, alpha: u8) {
-        let radius = corner.max(0);
+    /// Mask the canvas into a crisp flat rectangle and apply a global alpha.
+    pub unsafe fn apply_shape(&mut self, _corner: i32, alpha: u8) {
+        let radius = 0;
         for y in 0..self.height {
             for x in 0..self.width {
                 let mut coverage = 1.0f32;
@@ -342,8 +344,8 @@ impl Canvas {
         } else {
             crate::util::fill_panel(self.dc, rect, th.panel_bg);
         }
-        let rim_a = if th.light { 0.11 } else { 0.13 };
-        self.stroke_round_rect_aa(rect, corner, th.bar_top_border, rim_a);
+        let rim_a = if th.light { 0.14 } else { 0.16 };
+        self.stroke_round_rect_aa(rect, 0, th.bar_top_border, rim_a);
     }
 
     /// Push the canvas onto the screen at the given window position.
