@@ -1274,7 +1274,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                         }
                         let icon_size = px(32);
                         let icon_x = (left + right) / 2 - icon_size / 2;
-                        let icon_y = top + px(12);
+                        let icon_y = top + px(8);
                         let (name, icon) = app_icon_for(st, app_idx);
                         if let Some(icon) = icon {
                             let pixels = icon.bitmap(icon_size);
@@ -1499,7 +1499,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             canvas.stroke_round_rect_aa(&card, px(10), th.bar_top_border, 0.09);
 
             // 2x2 miniature app icons inside each category card.
-            let mini = px(24);
+            let mini = px(26);
             let cell_cw = (card.right - card.left) / 2;
             let cell_ch = (card.bottom - card.top) / 2;
             for sub in 0..4usize {

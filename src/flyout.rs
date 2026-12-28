@@ -241,7 +241,7 @@ struct CalDate {
     day: u32,
 }
 
-const WEEKDAYS: [&str; 7] = [
+const _WEEKDAYS: [&str; 7] = [
     "Sunday",
     "Monday",
     "Tuesday",
@@ -348,7 +348,7 @@ fn geometry(st: &AppState, width: i32, height: i32, scale: f64, scroll: i32) -> 
         right: clear.left - px(8),
         bottom: px(9) + dnd_h,
     };
-    let sub_top = px(HEADER_H);
+    let _sub_top = px(HEADER_H);
     let cal_top = height - px(CAL_H);
     let list_top = px(HEADER_H + SUB_H);
     let list_bottom = cal_top - px(8);
@@ -764,6 +764,7 @@ unsafe fn draw_moon(dc: HDC, cx: i32, cy: i32, size: i32, color: u32, bg: u32) {
 }
 
 /// Solid bell silhouette for the empty state.
+#[allow(dead_code)]
 unsafe fn draw_bell(dc: HDC, cx: i32, cy: i32, size: i32, color: u32) {
     let f = size as f32;
     let cxf = cx as f32;
