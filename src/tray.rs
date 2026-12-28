@@ -584,6 +584,7 @@ pub unsafe fn toggle(bar_index: usize) {
     };
     release(uia);
     if !ok {
+        show_standalone_tray_menu(chevron_cx, anchor_top);
         return;
     }
 
@@ -625,6 +626,70 @@ pub unsafe fn toggle(bar_index: usize) {
         );
     }
     SetForegroundWindow(ov);
+}
+
+/// Fallback menu shown when clicking `^` while `explorer.exe` is not running
+/// (standalone Ferrum shell mode has no `TopLevelWindowForOverflowXamlIsland`).
+unsafe fn show_standalone_tray_menu(x: i32, y: i32) {
+    const CMD_TASKS: usize = 1;
+    const CMD_FILES: usize = 2;
+    const CMD_START_EXPLORER: usize = 3;
+
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+    AppendMenuW(
+        menu,
+        MF_STRING | MF_GRAYED,
+        0,
+        wide("Tray icons need Explorer (low-RAM mode)").as_ptr(),
+    );
+    AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+    AppendMenuW(menu, MF_STRING, CMD_TASKS, wide("Open Ferrum Tasks").as_ptr());
+    AppendMenuW(menu, MF_STRING, CMD_FILES, wide("Open Ferrum Files").as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+    AppendMenuW(
+        menu,
+        MF_STRING,
+        CMD_START_EXPLORER,
+        wide("Start Windows Explorer (tray icons)").as_ptr(),
+    );
+
+    let owner = with_state(|st| st.bars.first().map(|b| b.hwnd).unwrap_or(null_mut()));
+    if !owner.is_null() {
+        SetForegroundWindow(owner);
+    }
+    let cmd = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_CENTERALIGN,
+        x,
+        y - 6,
+        0,
+        owner,
+        null_mut(),
+    ) as usize;
+    if !owner.is_null() {
+        PostMessageW(owner, WM_NULL, 0, 0);
+    }
+    DestroyMenu(menu);
+
+    match cmd {
+        CMD_TASKS => {
+            if let Some(p) = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join("winrust-taskmgr.exe")))
+                .filter(|p| p.exists())
+            {
+                let _ = std::process::Command::new(p).spawn();
+            }
+        }
+        CMD_FILES => crate::launch_winrust_explorer(),
+        CMD_START_EXPLORER => {
+            let _ = std::process::Command::new("explorer.exe").spawn();
+        }
+        _ => {}
+    }
 }
 
 /// True when Windows 11's native overflow flyout is currently visible.
