@@ -40,6 +40,51 @@ const HOVER_CLEAR: i32 = -3;
 const HOVER_PREV: i32 = -4;
 const HOVER_NEXT: i32 = -5;
 const HOVER_TODAY: i32 = -6;
+const HOVER_FOCUS_MINUS: i32 = -7;
+const HOVER_FOCUS_PLUS: i32 = -8;
+const HOVER_FOCUS_TOGGLE: i32 = -9;
+
+static FOCUS_MINS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(30);
+static FOCUS_END_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Returns (minus_rect, plus_rect, focus_btn_rect) for the Focus footer bar.
+fn focus_rects(footer: &RECT, scale: f64) -> (RECT, RECT, RECT) {
+    let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
+    let minus_r = RECT {
+        left: footer.left,
+        top: footer.top,
+        right: footer.left + px(22),
+        bottom: footer.bottom,
+    };
+    let plus_r = RECT {
+        left: footer.left + px(84),
+        top: footer.top,
+        right: footer.left + px(106),
+        bottom: footer.bottom,
+    };
+    let focus_r = RECT {
+        left: footer.right - px(68),
+        top: footer.top,
+        right: footer.right,
+        bottom: footer.bottom,
+    };
+    (minus_r, plus_r, focus_r)
+}
+
+/// Called once a second from TIMER_REFRESH to tick an active Focus countdown.
+pub unsafe fn tick_focus(st: &AppState) {
+    let end = FOCUS_END_MS.load(Ordering::Relaxed);
+    if end == 0 {
+        return;
+    }
+    let now = GetTickCount64();
+    if now >= end {
+        FOCUS_END_MS.store(0, Ordering::Relaxed);
+    }
+    if st.flyout.visible && !st.flyout.hwnd.is_null() {
+        InvalidateRect(st.flyout.hwnd, null_mut(), FALSE);
+    }
+}
 const HOVER_DISMISS_BASE: i32 = 1000;
 const HOVER_DAY_BASE: i32 = 2000;
 
@@ -531,6 +576,16 @@ fn hit_test(st: &AppState, x: i32, y: i32) -> i32 {
     if geo.show_today && point_in(&geo.today_btn, x, y) {
         return HOVER_TODAY;
     }
+    let (minus_r, plus_r, focus_r) = focus_rects(&geo.footer, scale);
+    if point_in(&minus_r, x, y) {
+        return HOVER_FOCUS_MINUS;
+    }
+    if point_in(&plus_r, x, y) {
+        return HOVER_FOCUS_PLUS;
+    }
+    if point_in(&focus_r, x, y) {
+        return HOVER_FOCUS_TOGGLE;
+    }
     for (i, c) in geo.cells.iter().enumerate() {
         if point_in(&c.rect, x, y) {
             return HOVER_DAY_BASE + i as i32;
@@ -642,6 +697,29 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) {
             st.flyout.selected_year = today.year;
             st.flyout.selected_month = today.month;
             st.flyout.selected_day = today.day;
+            InvalidateRect(st.flyout.hwnd, null_mut(), FALSE);
+        }
+        HOVER_FOCUS_MINUS => {
+            if FOCUS_END_MS.load(Ordering::Relaxed) == 0 {
+                let cur = FOCUS_MINS.load(Ordering::Relaxed);
+                FOCUS_MINS.store(cur.saturating_sub(15).max(15), Ordering::Relaxed);
+                InvalidateRect(st.flyout.hwnd, null_mut(), FALSE);
+            }
+        }
+        HOVER_FOCUS_PLUS => {
+            if FOCUS_END_MS.load(Ordering::Relaxed) == 0 {
+                let cur = FOCUS_MINS.load(Ordering::Relaxed);
+                FOCUS_MINS.store((cur + 15).min(240), Ordering::Relaxed);
+                InvalidateRect(st.flyout.hwnd, null_mut(), FALSE);
+            }
+        }
+        HOVER_FOCUS_TOGGLE => {
+            if FOCUS_END_MS.load(Ordering::Relaxed) != 0 {
+                FOCUS_END_MS.store(0, Ordering::Relaxed);
+            } else {
+                let mins = FOCUS_MINS.load(Ordering::Relaxed) as u64;
+                FOCUS_END_MS.store(GetTickCount64() + mins * 60_000, Ordering::Relaxed);
+            }
             InvalidateRect(st.flyout.hwnd, null_mut(), FALSE);
         }
         h if (HOVER_DAY_BASE..HOVER_DAY_BASE + 42).contains(&h) => {
@@ -1191,42 +1269,49 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             if th.light { 0.08 } else { 0.09 },
         );
 
-        let minus_r = RECT {
-            left: geo.footer.left,
-            top: geo.footer.top,
-            right: geo.footer.left + px(22),
-            bottom: geo.footer.bottom,
-        };
-        let plus_r = RECT {
-            left: geo.footer.left + px(84),
-            top: geo.footer.top,
-            right: geo.footer.left + px(106),
-            bottom: geo.footer.bottom,
-        };
-        let focus_r = RECT {
-            left: geo.footer.right - px(68),
-            top: geo.footer.top,
-            right: geo.footer.right,
-            bottom: geo.footer.bottom,
-        };
+        let (minus_r, plus_r, focus_r) = focus_rects(&geo.footer, scale);
+        let end_ms = FOCUS_END_MS.load(Ordering::Relaxed);
+        let now_ms = GetTickCount64();
+        let active = end_ms > now_ms;
         let btn_a = if th.light { 0.70 } else { 0.08 };
-        for r in [&minus_r, &plus_r, &focus_r] {
-            canvas.blend_round_rect(r, px(4), th.bar_hover, btn_a);
+        for (r, hov_id) in [(&minus_r, HOVER_FOCUS_MINUS), (&plus_r, HOVER_FOCUS_PLUS)] {
+            let hov = st.flyout.hover == hov_id;
+            canvas.blend_round_rect(r, px(4), th.bar_hover, btn_a + if hov { 0.06 } else { 0.0 });
             canvas.stroke_round_rect_aa(r, px(4), th.bar_top_border, 0.10);
         }
+        if active {
+            let hov = st.flyout.hover == HOVER_FOCUS_TOGGLE;
+            canvas.blend_round_rect(&focus_r, px(4), th.accent, if hov { 1.0 } else { 0.90 });
+        } else {
+            let hov = st.flyout.hover == HOVER_FOCUS_TOGGLE;
+            canvas.blend_round_rect(&focus_r, px(4), th.bar_hover, btn_a + if hov { 0.06 } else { 0.0 });
+            canvas.stroke_round_rect_aa(&focus_r, px(4), th.bar_top_border, 0.10);
+        }
         let mut mr = minus_r;
-        draw_centered(mem_dc, "\u{2212}", &mut mr, f_small, th.text);
+        draw_centered(mem_dc, "\u{2212}", &mut mr, f_small, if active { th.text_dim } else { th.text });
         let mut dur_r = RECT {
             left: minus_r.right,
             top: geo.footer.top,
             right: plus_r.left,
             bottom: geo.footer.bottom,
         };
-        draw_centered(mem_dc, "30 mins", &mut dur_r, f_small, th.text_dim);
+        let dur_label = if active {
+            let rem_s = (end_ms - now_ms) / 1000;
+            format!("{:02}:{:02}", rem_s / 60, rem_s % 60)
+        } else {
+            format!("{} mins", FOCUS_MINS.load(Ordering::Relaxed))
+        };
+        draw_centered(mem_dc, &dur_label, &mut dur_r, f_small, if active { th.text } else { th.text_dim });
         let mut pr = plus_r;
-        draw_centered(mem_dc, "+", &mut pr, f_small, th.text);
+        draw_centered(mem_dc, "+", &mut pr, f_small, if active { th.text_dim } else { th.text });
         let mut fr_btn = focus_r;
-        draw_centered(mem_dc, "\u{25b8} Focus", &mut fr_btn, f_small, th.text);
+        draw_centered(
+            mem_dc,
+            if active { "\u{25a0} Stop" } else { "\u{25b8} Focus" },
+            &mut fr_btn,
+            f_small,
+            if active { th.accent_contrast } else { th.text },
+        );
     }
 
     BitBlt(hdc, 0, 0, width, height, mem_dc, 0, 0, SRCCOPY);

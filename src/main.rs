@@ -593,6 +593,7 @@ unsafe extern "system" fn controller_wnd_proc(
                         }
                         taskview::refresh(st);
                         widgets::refresh(st);
+                        flyout::tick_focus(st);
                         if theme_changed {
                             // Open panels were painted with the old palette.
                             for hwnd in [
