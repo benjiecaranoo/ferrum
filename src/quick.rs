@@ -42,6 +42,65 @@ const HOVER_MUTE: i32 = -5;
 const HOVER_SOUND_OUT: i32 = -6;
 const HOVER_WIFI_MORE: i32 = -7;
 const HOVER_BT_MORE: i32 = -8;
+const HOVER_SUB_BACK: i32 = -10;
+const HOVER_SUB_MORE: i32 = -11;
+const HOVER_SUB_WIFI_TOGGLE: i32 = -12;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QuickView {
+    Main,
+    Wifi,
+    Bluetooth,
+    Sound,
+}
+
+#[derive(Clone)]
+struct WifiEntry {
+    ssid: String,
+    signal: u32,
+    secured: bool,
+    connected: bool,
+}
+
+#[derive(Clone)]
+struct BtEntry {
+    name: String,
+}
+
+#[derive(Clone)]
+struct AudioEntry {
+    id: String,
+    name: String,
+    is_default: bool,
+}
+
+struct SubState {
+    view: QuickView,
+    wifi_list: Vec<WifiEntry>,
+    bt_list: Vec<BtEntry>,
+    audio_list: Vec<AudioEntry>,
+    scroll: i32,
+}
+
+impl SubState {
+    fn new() -> Self {
+        Self {
+            view: QuickView::Main,
+            wifi_list: Vec::new(),
+            bt_list: Vec::new(),
+            audio_list: Vec::new(),
+            scroll: 0,
+        }
+    }
+}
+
+thread_local! {
+    static SUB: std::cell::RefCell<SubState> = std::cell::RefCell::new(SubState::new());
+}
+
+fn current_view() -> QuickView {
+    SUB.with(|s| s.borrow().view)
+}
 
 static AIRPLANE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -163,7 +222,13 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_MOUSEWHEEL => {
             let delta = (((wparam >> 16) & 0xFFFF) as u16 as i16) as i32;
-            try_with_state(|st| step_volume(st, delta));
+            try_with_state(|st| {
+                if current_view() == QuickView::Main {
+                    step_volume(st, delta);
+                } else {
+                    scroll_sub(st, delta);
+                }
+            });
             0
         }
         WM_LBUTTONUP => {
@@ -190,7 +255,13 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_KEYDOWN => {
             if wparam as u16 == VK_ESCAPE {
-                try_with_state(|st| hide(st));
+                try_with_state(|st| {
+                    if current_view() != QuickView::Main {
+                        enter_view(st, QuickView::Main);
+                    } else {
+                        hide(st);
+                    }
+                });
             }
             0
         }
@@ -573,6 +644,11 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
     crate::tray::dismiss(st);
     crate::jump::dismiss(st);
     refresh_state(st);
+    SUB.with(|s| {
+        let mut sub = s.borrow_mut();
+        sub.view = QuickView::Main;
+        sub.scroll = 0;
+    });
     st.quick.bar = bar_index;
     st.quick.hover = HOVER_NONE;
     st.quick.drag = DRAG_NONE;
@@ -704,11 +780,157 @@ pub fn refresh_battery(st: &mut AppState) {
     }
 }
 
-pub unsafe fn on_mouse_move(st: &mut AppState, x: i32, y: i32) {
-    let hwnd = st.quick.hwnd;
-    let Some((_, _, lay)) = layout_for(hwnd, st) else {
+unsafe fn resize_for_view(st: &AppState, view: QuickView) {
+    let Some(bar) = st.bars.get(st.quick.bar) else {
         return;
     };
+    let scale = bar.scale.max(0.5);
+    let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
+    let width = px(PANEL_WIDTH);
+    let height = match view {
+        QuickView::Main => panel_height(scale, st.quick.brightness_ok, st.quick.audio_ok),
+        QuickView::Wifi => px(360),
+        QuickView::Bluetooth => px(290),
+        QuickView::Sound => px(320),
+    };
+    let bar_rect = bar.rc_shown;
+    let work = bar.rc_work;
+    let right = work.right - px(12);
+    let mut x = right - width;
+    let min_x = work.left + px(8);
+    let max_x = work.right - width - px(8);
+    if max_x >= min_x {
+        x = x.clamp(min_x, max_x);
+    }
+    let mut y = bar_rect.top - height - px(12);
+    if y < work.top + px(8) {
+        y = work.top + px(8);
+    }
+    let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, px(12) * 2, px(12) * 2);
+    if !region.is_null() {
+        SetWindowRgn(st.quick.hwnd, region, TRUE);
+    }
+    SetWindowPos(
+        st.quick.hwnd,
+        HWND_TOPMOST,
+        x,
+        y,
+        width,
+        height,
+        SWP_SHOWWINDOW | SWP_NOACTIVATE,
+    );
+    InvalidateRect(st.quick.hwnd, null_mut(), FALSE);
+}
+
+unsafe fn enter_view(st: &mut AppState, view: QuickView) {
+    SUB.with(|s| {
+        let mut sub = s.borrow_mut();
+        sub.view = view;
+        sub.scroll = 0;
+        match view {
+            QuickView::Wifi => {
+                sub.wifi_list = scan_wifi();
+            }
+            QuickView::Bluetooth => {
+                sub.bt_list = scan_bluetooth();
+            }
+            QuickView::Sound => {
+                sub.audio_list = scan_audio_outputs();
+            }
+            QuickView::Main => {}
+        }
+    });
+    st.quick.hover = HOVER_NONE;
+    st.quick.drag = DRAG_NONE;
+    resize_for_view(st, view);
+}
+
+unsafe fn scroll_sub(st: &AppState, delta: i32) {
+    let step = if delta > 0 { -1 } else { 1 };
+    let changed = SUB.with(|s| {
+        let mut sub = s.borrow_mut();
+        let count = match sub.view {
+            QuickView::Wifi => sub.wifi_list.len() as i32,
+            QuickView::Bluetooth => sub.bt_list.len() as i32,
+            QuickView::Sound => sub.audio_list.len() as i32,
+            QuickView::Main => 0,
+        };
+        let max_scroll = (count - 4).max(0);
+        let next = (sub.scroll + step).clamp(0, max_scroll);
+        if next != sub.scroll {
+            sub.scroll = next;
+            true
+        } else {
+            false
+        }
+    });
+    if changed {
+        InvalidateRect(st.quick.hwnd, null_mut(), FALSE);
+    }
+}
+
+fn sub_hit(view: QuickView, width: i32, height: i32, scale: f64, x: i32, y: i32) -> i32 {
+    let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
+    let back_rc = RECT {
+        left: px(12),
+        top: px(10),
+        right: px(44),
+        bottom: px(42),
+    };
+    if point_in(&back_rc, x, y) {
+        return HOVER_SUB_BACK;
+    }
+    if view == QuickView::Wifi {
+        let tog_rc = RECT {
+            left: width - px(62),
+            top: px(14),
+            right: width - px(18),
+            bottom: px(38),
+        };
+        if point_in(&tog_rc, x, y) {
+            return HOVER_SUB_WIFI_TOGGLE;
+        }
+    }
+    let footer_top = height - px(44);
+    if y >= footer_top {
+        return HOVER_SUB_MORE;
+    }
+    let list_top = px(56);
+    let list_bot = footer_top - px(6);
+    if y >= list_top && y < list_bot {
+        let row_h = px(48);
+        let (scroll, count) = SUB.with(|s| {
+            let sub = s.borrow();
+            let c = match view {
+                QuickView::Wifi => sub.wifi_list.len(),
+                QuickView::Bluetooth => sub.bt_list.len(),
+                QuickView::Sound => sub.audio_list.len(),
+                QuickView::Main => 0,
+            };
+            (sub.scroll, c)
+        });
+        let idx = ((y - list_top) / row_h) + scroll;
+        if idx >= 0 && (idx as usize) < count {
+            return idx;
+        }
+    }
+    HOVER_NONE
+}
+
+pub unsafe fn on_mouse_move(st: &mut AppState, x: i32, y: i32) {
+    let hwnd = st.quick.hwnd;
+    let Some((width, height, lay)) = layout_for(hwnd, st) else {
+        return;
+    };
+    let view = current_view();
+    if view != QuickView::Main {
+        let h = sub_hit(view, width, height, scale_of(st), x, y);
+        if h != st.quick.hover {
+            st.quick.hover = h;
+            InvalidateRect(hwnd, null_mut(), FALSE);
+        }
+        return;
+    }
     if st.quick.drag != DRAG_NONE {
         let brightness = st.quick.drag == DRAG_BRIGHT;
         if brightness && !st.quick.brightness_ok {
@@ -737,19 +959,78 @@ pub unsafe fn on_mouse_move(st: &mut AppState, x: i32, y: i32) {
 
 pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> QuickAction {
     let hwnd = st.quick.hwnd;
-    let Some((_, _, lay)) = layout_for(hwnd, st) else {
+    let Some((width, height, lay)) = layout_for(hwnd, st) else {
         return QuickAction::None;
     };
+    let view = current_view();
+    if view != QuickView::Main {
+        let h = sub_hit(view, width, height, scale_of(st), x, y);
+        match h {
+            HOVER_SUB_BACK => {
+                enter_view(st, QuickView::Main);
+            }
+            HOVER_SUB_WIFI_TOGGLE => {
+                if st.quick.wifi_available {
+                    let target = !st.quick.wifi_on;
+                    if set_wifi(target) {
+                        st.quick.wifi_on = target;
+                    }
+                    SUB.with(|s| {
+                        s.borrow_mut().wifi_list = scan_wifi();
+                    });
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                }
+            }
+            HOVER_SUB_MORE => {
+                return QuickAction::OpenUri(match view {
+                    QuickView::Wifi => {
+                        if st.quick.wifi_available {
+                            "ms-settings:network-wifi"
+                        } else {
+                            "ms-settings:network-ethernet"
+                        }
+                    }
+                    QuickView::Bluetooth => "ms-settings:bluetooth",
+                    QuickView::Sound => "ms-settings:sound",
+                    QuickView::Main => "ms-settings:",
+                });
+            }
+            idx if idx >= 0 => match view {
+                QuickView::Wifi => {
+                    let ssid = SUB.with(|s| s.borrow().wifi_list.get(idx as usize).map(|w| w.ssid.clone()));
+                    if let Some(name) = ssid {
+                        connect_wifi(&name);
+                    }
+                    enter_view(st, QuickView::Wifi);
+                }
+                QuickView::Bluetooth => {
+                    return QuickAction::OpenUri("ms-settings:bluetooth");
+                }
+                QuickView::Sound => {
+                    let id = SUB.with(|s| s.borrow().audio_list.get(idx as usize).map(|a| a.id.clone()));
+                    if let Some(dev_id) = id {
+                        set_default_audio(&dev_id);
+                        SUB.with(|s| {
+                            s.borrow_mut().audio_list = scan_audio_outputs();
+                        });
+                        refresh_audio(st);
+                        InvalidateRect(hwnd, null_mut(), FALSE);
+                    }
+                }
+                QuickView::Main => {}
+            },
+            _ => {}
+        }
+        return QuickAction::None;
+    }
     let h = hit(&lay, st, x, y);
     match h {
         HOVER_WIFI_MORE => {
-            return QuickAction::OpenUri(if st.quick.wifi_available {
-                "ms-settings:network-wifi"
-            } else {
-                "ms-settings:network-ethernet"
-            });
+            enter_view(st, QuickView::Wifi);
         }
-        HOVER_BT_MORE => return QuickAction::OpenUri("ms-settings:bluetooth"),
+        HOVER_BT_MORE => {
+            enter_view(st, QuickView::Bluetooth);
+        }
         0 => {
             if st.quick.wifi_available {
                 let target = !st.quick.wifi_on;
@@ -758,10 +1039,12 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> QuickAction {
                 }
                 InvalidateRect(hwnd, null_mut(), FALSE);
             } else {
-                return QuickAction::OpenUri("ms-settings:network");
+                enter_view(st, QuickView::Wifi);
             }
         }
-        1 => return QuickAction::OpenUri("ms-settings:bluetooth"),
+        1 => {
+            enter_view(st, QuickView::Bluetooth);
+        }
         2 => return QuickAction::OpenUri("ms-settings:network-airplanemode"),
         3 => return QuickAction::OpenUri("ms-settings:powersleep"),
         4 => return QuickAction::OpenUri("ms-settings:nightlight"),
@@ -779,7 +1062,9 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> QuickAction {
                 InvalidateRect(hwnd, null_mut(), FALSE);
             }
         }
-        HOVER_SOUND_OUT => return QuickAction::OpenUri("ms-settings:sound"),
+        HOVER_SOUND_OUT => {
+            enter_view(st, QuickView::Sound);
+        }
         HOVER_BRIGHT => {
             if st.quick.brightness_ok {
                 st.quick.drag = DRAG_BRIGHT;
@@ -1324,8 +1609,30 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let accent = th.accent;
 
     let label_font = make_font(9, dpi, 400, "Segoe UI");
+    let title_font = make_font(11, dpi, 600, "Segoe UI");
 
     canvas.paint_acrylic_panel(hwnd, &client, px(12), 0.80, 0.86);
+
+    let view = current_view();
+    if view != QuickView::Main {
+        paint_sub_view(
+            &mut canvas,
+            st,
+            view,
+            width,
+            height,
+            scale,
+            title_font,
+            label_font,
+        );
+        BitBlt(hdc, 0, 0, width, height, canvas.dc, 0, 0, SRCCOPY);
+        drop(canvas);
+        DeleteObject(title_font as HGDIOBJ);
+        DeleteObject(label_font as HGDIOBJ);
+        EndPaint(hwnd, &ps);
+        return;
+    }
+    DeleteObject(title_font as HGDIOBJ);
 
     // 3x2 Windows 11 Quick Settings tiles with split buttons & labels underneath.
     let airplane_on = AIRPLANE_ON.load(std::sync::atomic::Ordering::Relaxed);
@@ -1540,4 +1847,620 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
 
     DeleteObject(label_font as HGDIOBJ);
     EndPaint(hwnd, &ps);
+}
+
+// ---------------------------------------------------------------------------
+// Inline sub-views: Wi-Fi networks, Bluetooth devices, Sound output devices.
+// ---------------------------------------------------------------------------
+
+unsafe fn draw_back_arrow(canvas: &mut Canvas, cx: i32, cy: i32, size: i32, color: u32) {
+    let pen = CreatePen(PS_SOLID, (size / 9).max(1), color);
+    let old_p = SelectObject(canvas.dc, pen as HGDIOBJ);
+    let old_b = SelectObject(canvas.dc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
+    let hs = size / 2;
+    let qs = size / 3;
+    MoveToEx(canvas.dc, cx + hs - 1, cy, null_mut());
+    LineTo(canvas.dc, cx - hs + 2, cy);
+    MoveToEx(canvas.dc, cx - hs + 1 + qs, cy - qs, null_mut());
+    LineTo(canvas.dc, cx - hs + 1, cy);
+    LineTo(canvas.dc, cx - hs + 1 + qs, cy + qs);
+    SelectObject(canvas.dc, old_b);
+    SelectObject(canvas.dc, old_p);
+    DeleteObject(pen as HGDIOBJ);
+}
+
+unsafe fn paint_sub_view(
+    canvas: &mut Canvas,
+    st: &AppState,
+    view: QuickView,
+    width: i32,
+    height: i32,
+    scale: f64,
+    title_font: HFONT,
+    label_font: HFONT,
+) {
+    let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
+    let th = crate::theme::current();
+    let accent = th.accent;
+    let dc = canvas.dc;
+    let hover = st.quick.hover;
+
+    // Header bar with Back arrow + title + optional Wi-Fi toggle switch.
+    let back_rc = RECT {
+        left: px(12),
+        top: px(10),
+        right: px(44),
+        bottom: px(42),
+    };
+    if hover == HOVER_SUB_BACK {
+        canvas.blend_round_rect(&back_rc, px(4), rgb(255, 255, 255), if th.light { 0.55 } else { 0.085 });
+    }
+    draw_back_arrow(
+        canvas,
+        (back_rc.left + back_rc.right) / 2,
+        (back_rc.top + back_rc.bottom) / 2,
+        px(14),
+        th.text,
+    );
+
+    let title = match view {
+        QuickView::Wifi => "Wi-Fi",
+        QuickView::Bluetooth => "Bluetooth",
+        QuickView::Sound => "Select a sound output",
+        QuickView::Main => "",
+    };
+    let mut title_rc = RECT {
+        left: px(50),
+        top: px(10),
+        right: width - px(70),
+        bottom: px(42),
+    };
+    draw_text_flags(
+        dc,
+        title,
+        &mut title_rc,
+        title_font,
+        th.text,
+        DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+    );
+
+    if view == QuickView::Wifi {
+        let tog_rc = RECT {
+            left: width - px(62),
+            top: px(14),
+            right: width - px(18),
+            bottom: px(38),
+        };
+        let on = st.quick.wifi_on;
+        let bg = if on {
+            accent
+        } else if th.light {
+            rgb(200, 200, 200)
+        } else {
+            rgb(80, 80, 80)
+        };
+        canvas.blend_round_rect(&tog_rc, px(12), bg, 1.0);
+        if !on {
+            canvas.stroke_round_rect_aa(&tog_rc, px(12), rgb(255, 255, 255), 0.25);
+        }
+        let kr = px(8);
+        let kx = if on { tog_rc.right - px(12) } else { tog_rc.left + px(12) };
+        let ky = (tog_rc.top + tog_rc.bottom) / 2;
+        let knob = RECT {
+            left: kx - kr,
+            top: ky - kr,
+            right: kx + kr,
+            bottom: ky + kr,
+        };
+        canvas.blend_round_rect(
+            &knob,
+            kr,
+            if on { th.accent_contrast } else { rgb(230, 230, 230) },
+            1.0,
+        );
+    }
+
+    canvas.blend_hline(0, width, px(50), rgb(255, 255, 255), if th.light { 0.14 } else { 0.07 });
+
+    // Scrollable list area.
+    let footer_top = height - px(44);
+    let list_top = px(56);
+    let row_h = px(48);
+    let max_vis = ((footer_top - px(6) - list_top) / row_h).max(1) as usize;
+
+    let (scroll, rows): (usize, Vec<(String, String, bool, u8)>) = SUB.with(|s| {
+        let sub = s.borrow();
+        let r = match view {
+            QuickView::Wifi => sub
+                .wifi_list
+                .iter()
+                .map(|w| {
+                    let subtxt = if w.connected {
+                        format!("Connected · {}%", w.signal)
+                    } else if w.secured {
+                        format!("Secured · {}%", w.signal)
+                    } else {
+                        format!("Open · {}%", w.signal)
+                    };
+                    (w.ssid.clone(), subtxt, w.connected, glyphs::WIFI)
+                })
+                .collect(),
+            QuickView::Bluetooth => sub
+                .bt_list
+                .iter()
+                .map(|b| (b.name.clone(), "Paired".to_string(), false, glyphs::BLUETOOTH))
+                .collect(),
+            QuickView::Sound => sub
+                .audio_list
+                .iter()
+                .map(|a| {
+                    let subtxt = if a.is_default {
+                        "Default output device".to_string()
+                    } else {
+                        "Click to switch output".to_string()
+                    };
+                    (a.name.clone(), subtxt, a.is_default, glyphs::VOLUME)
+                })
+                .collect(),
+            QuickView::Main => Vec::new(),
+        };
+        (sub.scroll.max(0) as usize, r)
+    });
+
+    if rows.is_empty() {
+        let msg = match view {
+            QuickView::Wifi => {
+                if !st.quick.wifi_available {
+                    "No Wi-Fi adapter detected"
+                } else if !st.quick.wifi_on {
+                    "Wi-Fi is turned off"
+                } else {
+                    "No Wi-Fi networks found"
+                }
+            }
+            QuickView::Bluetooth => "No paired Bluetooth devices",
+            QuickView::Sound => "No audio output devices",
+            QuickView::Main => "",
+        };
+        let mut mr = RECT {
+            left: px(20),
+            top: list_top,
+            right: width - px(20),
+            bottom: footer_top - px(8),
+        };
+        draw_text_flags(
+            dc,
+            msg,
+            &mut mr,
+            label_font,
+            th.text_secondary,
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+        );
+    } else {
+        for (slot, (idx, (name, subtxt, active, glyph_id))) in rows
+            .iter()
+            .enumerate()
+            .skip(scroll)
+            .take(max_vis)
+            .enumerate()
+        {
+            let top = list_top + slot as i32 * row_h;
+            let row_rc = RECT {
+                left: px(10),
+                top: top + px(2),
+                right: width - px(10),
+                bottom: top + row_h - px(2),
+            };
+            let is_hot = hover == idx as i32;
+            if is_hot || *active {
+                let alpha = if is_hot {
+                    if th.light { 0.72 } else { 0.11 }
+                } else if th.light {
+                    0.45
+                } else {
+                    0.06
+                };
+                canvas.blend_round_rect(&row_rc, px(6), rgb(255, 255, 255), alpha);
+            }
+            if *active {
+                let bar_rc = RECT {
+                    left: row_rc.left + px(2),
+                    top: row_rc.top + px(11),
+                    right: row_rc.left + px(5),
+                    bottom: row_rc.bottom - px(11),
+                };
+                canvas.blend_round_rect(&bar_rc, px(2), accent, 1.0);
+            }
+            glyphs::paint(
+                canvas,
+                *glyph_id,
+                row_rc.left + px(22),
+                (row_rc.top + row_rc.bottom) / 2,
+                px(16),
+                if *active { accent } else { th.text },
+            );
+            let mut nr = RECT {
+                left: row_rc.left + px(42),
+                top: row_rc.top + px(5),
+                right: row_rc.right - px(10),
+                bottom: row_rc.top + px(23),
+            };
+            draw_text_flags(
+                dc,
+                name,
+                &mut nr,
+                label_font,
+                th.text,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+            );
+            let mut sr = RECT {
+                left: row_rc.left + px(42),
+                top: row_rc.top + px(22),
+                right: row_rc.right - px(10),
+                bottom: row_rc.bottom - px(4),
+            };
+            draw_text_flags(
+                dc,
+                subtxt,
+                &mut sr,
+                label_font,
+                th.text_secondary,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+            );
+        }
+    }
+
+    // Footer divider + "More ... settings" link.
+    canvas.blend_hline(0, width, footer_top, rgb(255, 255, 255), if th.light { 0.14 } else { 0.07 });
+    let link_rc = RECT {
+        left: px(12),
+        top: footer_top + px(6),
+        right: width - px(12),
+        bottom: height - px(6),
+    };
+    if hover == HOVER_SUB_MORE {
+        canvas.blend_round_rect(&link_rc, px(4), rgb(255, 255, 255), if th.light { 0.55 } else { 0.07 });
+    }
+    let more_text = match view {
+        QuickView::Wifi => "More Wi-Fi settings",
+        QuickView::Bluetooth => "More Bluetooth settings",
+        QuickView::Sound => "More volume settings",
+        QuickView::Main => "",
+    };
+    let mut lr = RECT {
+        left: px(20),
+        top: footer_top,
+        right: width - px(20),
+        bottom: height,
+    };
+    draw_text_flags(
+        dc,
+        more_text,
+        &mut lr,
+        label_font,
+        if hover == HOVER_SUB_MORE { th.text } else { th.text_secondary },
+        DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+    );
+}
+
+fn scan_wifi() -> Vec<WifiEntry> {
+    use windows_sys::Win32::NetworkManagement::WiFi::{
+        WlanGetAvailableNetworkList, WLAN_AVAILABLE_NETWORK, WLAN_AVAILABLE_NETWORK_LIST,
+    };
+    unsafe {
+        let mut handle: HANDLE = null_mut();
+        let mut negotiated = 0u32;
+        if WlanOpenHandle(2, std::ptr::null(), &mut negotiated, &mut handle) != 0
+            || handle.is_null()
+        {
+            return Vec::new();
+        }
+        let mut list: *mut WLAN_INTERFACE_INFO_LIST = null_mut();
+        if WlanEnumInterfaces(handle, std::ptr::null(), &mut list) != 0 || list.is_null() {
+            WlanCloseHandle(handle, std::ptr::null());
+            return Vec::new();
+        }
+        if (*list).dwNumberOfItems == 0 {
+            WlanFreeMemory(list as *const _);
+            WlanCloseHandle(handle, std::ptr::null());
+            return Vec::new();
+        }
+        let info_ptr = std::ptr::addr_of!((*list).InterfaceInfo).cast::<WLAN_INTERFACE_INFO>();
+        let guid = (*info_ptr).InterfaceGuid;
+        WlanFreeMemory(list as *const _);
+
+        let mut net_list: *mut WLAN_AVAILABLE_NETWORK_LIST = null_mut();
+        let mut out = Vec::new();
+        if WlanGetAvailableNetworkList(handle, &guid, 0, std::ptr::null(), &mut net_list) == 0
+            && !net_list.is_null()
+        {
+            let count = (*net_list).dwNumberOfItems as usize;
+            let base = std::ptr::addr_of!((*net_list).Network).cast::<WLAN_AVAILABLE_NETWORK>();
+            for i in 0..count {
+                let net = &*base.add(i);
+                let len = (net.dot11Ssid.uSSIDLength as usize).min(32);
+                if len == 0 {
+                    continue;
+                }
+                let ssid = String::from_utf8_lossy(&net.dot11Ssid.ucSSID[..len]).to_string();
+                if ssid.trim().is_empty() || out.iter().any(|w: &WifiEntry| w.ssid == ssid) {
+                    continue;
+                }
+                let connected = (net.dwFlags & 1) != 0; // WLAN_AVAILABLE_NETWORK_CONNECTED
+                out.push(WifiEntry {
+                    ssid,
+                    signal: net.wlanSignalQuality,
+                    secured: net.bSecurityEnabled != 0,
+                    connected,
+                });
+            }
+            WlanFreeMemory(net_list as *const _);
+        }
+        WlanCloseHandle(handle, std::ptr::null());
+        out.sort_by(|a, b| b.connected.cmp(&a.connected).then(b.signal.cmp(&a.signal)));
+        out
+    }
+}
+
+fn connect_wifi(ssid: &str) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = std::process::Command::new("netsh")
+        .args(["wlan", "connect", &format!("name={}", ssid)])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+
+fn scan_bluetooth() -> Vec<BtEntry> {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE,
+        KEY_READ,
+    };
+    let mut out = Vec::new();
+    unsafe {
+        let mut root: HKEY = null_mut();
+        let sub = wide("SYSTEM\\CurrentControlSet\\Services\\BTHPORT\\Parameters\\Devices");
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, sub.as_ptr(), 0, KEY_READ, &mut root) != 0 {
+            return out;
+        }
+        let mut idx = 0u32;
+        loop {
+            let mut key_buf = [0u16; 128];
+            let mut key_len = key_buf.len() as u32;
+            if RegEnumKeyExW(
+                root,
+                idx,
+                key_buf.as_mut_ptr(),
+                &mut key_len,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            ) != 0
+            {
+                break;
+            }
+            idx += 1;
+            let mut dev_key: HKEY = null_mut();
+            if RegOpenKeyExW(root, key_buf.as_ptr(), 0, KEY_READ, &mut dev_key) == 0 {
+                let mut name_buf = [0u8; 256];
+                let mut name_len = name_buf.len() as u32;
+                let val_name = wide("Name");
+                if RegQueryValueExW(
+                    dev_key,
+                    val_name.as_ptr(),
+                    null_mut(),
+                    null_mut(),
+                    name_buf.as_mut_ptr(),
+                    &mut name_len,
+                ) == 0
+                    && name_len > 0
+                {
+                    let slice = &name_buf[..(name_len as usize).min(name_buf.len())];
+                    let trimmed: Vec<u8> = slice.iter().copied().take_while(|&b| b != 0).collect();
+                    let name = String::from_utf8_lossy(&trimmed).trim().to_string();
+                    if !name.is_empty() {
+                        out.push(BtEntry { name });
+                    }
+                }
+                RegCloseKey(dev_key);
+            }
+        }
+        RegCloseKey(root);
+    }
+    out
+}
+
+#[repr(C)]
+struct PropertyKey {
+    fmtid: GUID,
+    pid: u32,
+}
+
+#[repr(C)]
+struct PropVariantRaw {
+    vt: u16,
+    r1: u16,
+    r2: u16,
+    r3: u16,
+    ptr: *mut u16,
+    pad: usize,
+}
+
+const PKEY_DEVICE_FRIENDLY_NAME: PropertyKey = PropertyKey {
+    fmtid: GUID {
+        data1: 0xa45c254e,
+        data2: 0xdf1c,
+        data3: 0x4efd,
+        data4: [0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0],
+    },
+    pid: 14,
+};
+
+unsafe fn pwstr_to_string(p: *mut u16) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    let mut len = 0usize;
+    while *p.add(len) != 0 && len < 512 {
+        len += 1;
+    }
+    String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
+}
+
+unsafe fn scan_audio_outputs() -> Vec<AudioEntry> {
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    COM_READY.with(|ready| {
+        if !ready.get() {
+            ready.set(true);
+            let _ = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+        }
+    });
+    let mut out = Vec::new();
+    let mut enumerator: *mut core::ffi::c_void = null_mut();
+    if CoCreateInstance(
+        &CLSID_MM_DEVICE_ENUMERATOR,
+        null_mut(),
+        CLSCTX_INPROC_SERVER,
+        &IID_IMM_DEVICE_ENUMERATOR,
+        &mut enumerator,
+    ) != 0
+        || enumerator.is_null()
+    {
+        return out;
+    }
+
+    // Read default render endpoint ID.
+    let get_default: GetDefaultEndpointFn = vtable_entry(enumerator, 4);
+    let mut def_dev: *mut core::ffi::c_void = null_mut();
+    let mut default_id = String::new();
+    if get_default(enumerator, 0, 0, &mut def_dev) == 0 && !def_dev.is_null() {
+        let get_id: unsafe extern "system" fn(*mut core::ffi::c_void, *mut *mut u16) -> HRESULT =
+            vtable_entry(def_dev, 5);
+        let mut id_ptr: *mut u16 = null_mut();
+        if get_id(def_dev, &mut id_ptr) == 0 && !id_ptr.is_null() {
+            default_id = pwstr_to_string(id_ptr);
+            CoTaskMemFree(id_ptr as _);
+        }
+        release(def_dev);
+    }
+
+    // EnumAudioEndpoints(eRender = 0, DEVICE_STATE_ACTIVE = 1, &mut collection)
+    let enum_endpoints: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        u32,
+        u32,
+        *mut *mut core::ffi::c_void,
+    ) -> HRESULT = vtable_entry(enumerator, 3);
+    let mut coll: *mut core::ffi::c_void = null_mut();
+    if enum_endpoints(enumerator, 0, 1, &mut coll) == 0 && !coll.is_null() {
+        let get_count: unsafe extern "system" fn(*mut core::ffi::c_void, *mut u32) -> HRESULT =
+            vtable_entry(coll, 3);
+        let item_fn: unsafe extern "system" fn(
+            *mut core::ffi::c_void,
+            u32,
+            *mut *mut core::ffi::c_void,
+        ) -> HRESULT = vtable_entry(coll, 4);
+        let mut count = 0u32;
+        if get_count(coll, &mut count) == 0 {
+            for i in 0..count {
+                let mut dev: *mut core::ffi::c_void = null_mut();
+                if item_fn(coll, i, &mut dev) != 0 || dev.is_null() {
+                    continue;
+                }
+                let get_id: unsafe extern "system" fn(
+                    *mut core::ffi::c_void,
+                    *mut *mut u16,
+                ) -> HRESULT = vtable_entry(dev, 5);
+                let mut id_ptr: *mut u16 = null_mut();
+                let mut id = String::new();
+                if get_id(dev, &mut id_ptr) == 0 && !id_ptr.is_null() {
+                    id = pwstr_to_string(id_ptr);
+                    CoTaskMemFree(id_ptr as _);
+                }
+
+                let open_props: unsafe extern "system" fn(
+                    *mut core::ffi::c_void,
+                    u32,
+                    *mut *mut core::ffi::c_void,
+                ) -> HRESULT = vtable_entry(dev, 4);
+                let mut store: *mut core::ffi::c_void = null_mut();
+                let mut name = String::new();
+                if open_props(dev, 0, &mut store) == 0 && !store.is_null() {
+                    let get_val: unsafe extern "system" fn(
+                        *mut core::ffi::c_void,
+                        *const PropertyKey,
+                        *mut PropVariantRaw,
+                    ) -> HRESULT = vtable_entry(store, 5);
+                    let mut pv = PropVariantRaw {
+                        vt: 0,
+                        r1: 0,
+                        r2: 0,
+                        r3: 0,
+                        ptr: null_mut(),
+                        pad: 0,
+                    };
+                    if get_val(store, &PKEY_DEVICE_FRIENDLY_NAME, &mut pv) == 0
+                        && pv.vt == 31
+                        && !pv.ptr.is_null()
+                    {
+                        name = pwstr_to_string(pv.ptr);
+                        CoTaskMemFree(pv.ptr as _);
+                    }
+                    release(store);
+                }
+                release(dev);
+                if !id.is_empty() && !name.is_empty() {
+                    let is_default = !default_id.is_empty() && id == default_id;
+                    out.push(AudioEntry {
+                        id,
+                        name,
+                        is_default,
+                    });
+                }
+            }
+        }
+        release(coll);
+    }
+    release(enumerator);
+    out.sort_by(|a, b| b.is_default.cmp(&a.is_default).then(a.name.cmp(&b.name)));
+    out
+}
+
+unsafe fn set_default_audio(device_id: &str) {
+    const CLSID_POLICY_CONFIG: GUID = GUID {
+        data1: 0x870af99c,
+        data2: 0x171d,
+        data3: 0x4f9e,
+        data4: [0xaf, 0x0d, 0xe6, 0x3d, 0xf4, 0x0c, 0x2b, 0xc9],
+    };
+    const IID_IPOLICY_CONFIG: GUID = GUID {
+        data1: 0xf8679f50,
+        data2: 0x850a,
+        data3: 0x41cf,
+        data4: [0x9c, 0x72, 0x43, 0x0f, 0x29, 0x02, 0x90, 0xc8],
+    };
+    let mut cfg: *mut core::ffi::c_void = null_mut();
+    if CoCreateInstance(
+        &CLSID_POLICY_CONFIG,
+        null_mut(),
+        CLSCTX_ALL,
+        &IID_IPOLICY_CONFIG,
+        &mut cfg,
+    ) != 0
+        || cfg.is_null()
+    {
+        return;
+    }
+    let set_default: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *const u16,
+        u32,
+    ) -> HRESULT = vtable_entry(cfg, 13);
+    let wid = wide(device_id);
+    // Apply to eConsole (0), eMultimedia (1), and eCommunications (2).
+    for role in 0..3u32 {
+        let _ = set_default(cfg, wid.as_ptr(), role);
+    }
+    release(cfg);
 }
