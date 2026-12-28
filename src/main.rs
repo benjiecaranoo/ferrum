@@ -22,6 +22,7 @@ mod osd;
 mod preview;
 mod quick;
 mod search;
+mod snip;
 mod start;
 mod state;
 mod taskview;
@@ -679,6 +680,10 @@ unsafe extern "system" fn controller_wnd_proc(
                 restore_shell();
             }
             PostQuitMessage(0);
+            0
+        }
+        winkey::WM_WINKEY_SNIP => {
+            snip::start();
             0
         }
         winkey::WM_WINKEY_DESKTOP => {

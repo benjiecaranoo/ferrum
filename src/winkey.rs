@@ -28,6 +28,8 @@ pub const WM_WINKEY_SEARCH: u32 = WM_APP + 0x61;
 pub const WM_WINKEY_EXPLORER: u32 = WM_APP + 0x62;
 /// Posted when Win+D (with no other modifier) is pressed: shows Desktop.
 pub const WM_WINKEY_DESKTOP: u32 = WM_APP + 0x63;
+/// Posted when Win+Shift+S is pressed: opens native Ferrum Snip overlay.
+pub const WM_WINKEY_SNIP: u32 = WM_APP + 0x64;
 
 /// Virtual-key code of the S key, a Win shortcut we claim.
 const VK_S_CODE: u32 = 0x53;
@@ -51,6 +53,15 @@ static WIN_S: AtomicBool = AtomicBool::new(false);
 static WIN_E: AtomicBool = AtomicBool::new(false);
 /// Set while a plain Win+D gesture is in progress.
 static WIN_D: AtomicBool = AtomicBool::new(false);
+/// Set while a Win+Shift+S gesture is in progress.
+static WIN_SNIP: AtomicBool = AtomicBool::new(false);
+
+fn shift_only_held() -> bool {
+    unsafe {
+        let down = |vk: u16| (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0;
+        down(VK_SHIFT) && !down(VK_CONTROL) && !down(VK_MENU)
+    }
+}
 
 fn modifier_held() -> bool {
     unsafe {
@@ -93,6 +104,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 WIN_S.store(false, Ordering::Relaxed);
                 WIN_E.store(false, Ordering::Relaxed);
                 WIN_D.store(false, Ordering::Relaxed);
+                WIN_SNIP.store(false, Ordering::Relaxed);
             }
         } else if is_win && up {
             if WIN_VK.load(Ordering::Relaxed) == vk {
@@ -102,7 +114,15 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 let win_s = WIN_S.swap(false, Ordering::Relaxed);
                 let win_e = WIN_E.swap(false, Ordering::Relaxed);
                 let win_d = WIN_D.swap(false, Ordering::Relaxed);
+                let win_snip = WIN_SNIP.swap(false, Ordering::Relaxed);
                 let target = TARGET.load(Ordering::Relaxed);
+                if win_snip {
+                    release_win_masked(vk, kb.scanCode);
+                    if target != 0 {
+                        PostMessageW(target as HWND, WM_WINKEY_SNIP, 0, 0);
+                    }
+                    return 1;
+                }
                 if win_s {
                     release_win_masked(vk, kb.scanCode);
                     if target != 0 {
@@ -136,6 +156,11 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                     || (vk == VK_E_CODE && WIN_E.load(Ordering::Relaxed))
                     || (vk == VK_D_CODE && WIN_D.load(Ordering::Relaxed))
                 {
+                    return 1;
+                }
+                if vk == VK_S_CODE && !COMBO.load(Ordering::Relaxed) && shift_only_held() {
+                    WIN_SNIP.store(true, Ordering::Relaxed);
+                    COMBO.store(true, Ordering::Relaxed);
                     return 1;
                 }
                 if vk == VK_S_CODE && !COMBO.load(Ordering::Relaxed) && !modifier_held() {
