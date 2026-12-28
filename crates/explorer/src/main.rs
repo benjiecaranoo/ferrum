@@ -1452,7 +1452,7 @@ fn main() {
         };
         RegisterClassExW(&wc);
         let hwnd = CreateWindowExW(
-            0, cls.as_ptr(), wide("File Explorer").as_ptr(),
+            0, cls.as_ptr(), wide("Ferrum Files").as_ptr(),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT, CW_USEDEFAULT, 980, 620,
             null_mut(), null_mut(), hinst, null_mut(),

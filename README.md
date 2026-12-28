@@ -1,41 +1,41 @@
-# winrust-taskbar
+# Ferrum
 
 A tiny, blazing-fast **Windows 11 shell replacement suite** written in pure Rust directly against Win32 (`windows-sys 0.60`, no .NET, no Electron, no WebView2).
 
-## Suite binaries (`1.64 MB` total)
+## Suite binaries (`~1.8 MB` total)
 
-| Binary | Size | What it replaces |
-|---|---:|---|
-| `winrust-taskbar.exe` | `~795 KB` | Taskbar, Start menu, Search (`Win+S` + calculator), Quick Settings (Wi-Fi/BT/Sound/Brightness/DND), Notification Center & Calendar, Hover previews, Jump lists, Volume OSD |
-| `winrust-explorer.exe` | `~311 KB` | Dark-mode File Explorer with Quick Access, address bar, and `+ New Folder` |
-| `winrust-taskmgr.exe` | `~289 KB` | Dark-mode Task Manager with live CPU %, RAM sorting, filter box, and End task |
-| `winrust-cleaner.exe` | `~284 KB` | Disk Cleaner for `%TEMP%`, `C:\Windows\Temp`, Chrome Cache, and Edge Cache |
+| App | Binary | Size | What it replaces |
+|---|---|---:|---|
+| **Ferrum Bar** | `winrust-taskbar.exe` | `~824 KB` | Taskbar, Start menu, Search (`Win+S` + calculator), Quick Settings (Wi-Fi/BT/Sound/Brightness/DND/Energy saver/Night light), Notification Center & Calendar, Hover previews, Jump lists, Volume OSD, `Win+E` interception |
+| **Ferrum Files** | `winrust-explorer.exe` | `~377 KB` | Theme-aware File Explorer with Windows 11 Home view, real Shell icons, multi-tabs, Back/Forward/Up, clickable breadcrumbs, Command bar, sortable columns, Recycle Bin delete, `Ctrl+C/X/V`, `F2` rename, and live folder search |
+| **Ferrum Tasks** | `winrust-taskmgr.exe` | `~344 KB` | Theme-aware Task Manager with 5 live shaded metric cards (CPU, MEM, DISK, NET, GPU 3D), expanded Performance graphs with real hardware names, Startup apps manager, Always-on-top Pin, sortable columns, and right-click menu |
+| **Ferrum Cleaner** | `winrust-cleaner.exe` | `~319 KB` | Theme-aware Disk Cleaner with non-blocking background scan, Recycle Bin support, category checkboxes, dry-run Preview, and confirmation prompt |
 
 ## Live benchmark vs default Windows 11 shell
 
 | Process | Working Set | Private RAM |
 |---|---:|---:|
-| **`winrust-taskbar`** (main + watchdog) | **`~38 MB`** | **`~11 MB`** |
+| **Ferrum Bar** (main + watchdog) | **`~38 MB`** | **`~11 MB`** |
 | `explorer.exe` | `407.7 MB` | `301.1 MB` |
 | `StartMenuExperienceHost.exe` | `219.4 MB` | `138.8 MB` |
 | `SearchHost.exe` | `152.8 MB` | `85.9 MB` |
 | `ShellExperienceHost.exe` | `121.9 MB` | `74.8 MB` |
 
-On startup (and every 30 s while active), `winrust-taskbar` automatically stops idle Windows XAML hosts (`SearchHost`, `StartMenuExperienceHost`, `ShellExperienceHost`), reclaiming **`~412 MB` of RAM** automatically after every reboot.
+On startup (and every 30 s while active), Ferrum Bar automatically stops idle Windows XAML hosts (`SearchHost`, `StartMenuExperienceHost`, `ShellExperienceHost`), reclaiming **`~412 MB` of RAM** automatically after every reboot.
 
 ## Build & Install
 
 ```powershell
 cargo build --workspace --release
-.\scripts\install-suite.ps1
 ```
 
-## CLI Flags
+## CLI Flags (`winrust-taskbar.exe`)
 
-- `winrust-taskbar.exe --reclaim-ram` — stop idle Windows XAML hosts now
-- `winrust-taskbar.exe --install-shell` — opt-in: set `HKCU\...\Winlogon\Shell` to `winrust-taskbar.exe` (backs up original value to `%APPDATA%\winrust-taskbar\shell-backup.txt`)
-- `winrust-taskbar.exe --rollback-shell` — restore original `Winlogon\Shell` and launch `explorer.exe`
-- `.\scripts\install-suite.ps1 -Rollback` — full rollback and remove auto-start entry
+- `--reclaim-ram` — stop idle Windows XAML hosts now
+- `--set-default-explorer` — set Ferrum Files (`winrust-explorer.exe`) as default handler for folders & drives (`HKCU\Software\Classes`)
+- `--reset-default-explorer` — restore default Windows Explorer folder & drive handlers
+- `--install-shell` — opt-in: set `HKCU\...\Winlogon\Shell` to `winrust-taskbar.exe` (backs up original value to `%APPDATA%\winrust-taskbar\shell-backup.txt`)
+- `--rollback-shell` — restore original `Winlogon\Shell` and launch `explorer.exe`
 
 ## License
 

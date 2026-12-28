@@ -549,7 +549,7 @@ fn main() {
         };
         RegisterClassExW(&wc);
         let hwnd = CreateWindowExW(
-            0, cls.as_ptr(), wide("WinRust Disk Cleaner").as_ptr(),
+            0, cls.as_ptr(), wide("Ferrum Cleaner").as_ptr(),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
             CW_USEDEFAULT, CW_USEDEFAULT, 680, 560,
             null_mut(), null_mut(), hinst, null_mut(),

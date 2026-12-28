@@ -670,9 +670,9 @@ pub unsafe fn show_start_menu(bar_index: usize) -> bool {
         AppendMenuW(menu, MF_STRING, id as usize, w.as_ptr());
     };
     add(WX_TERMINAL, "Terminal");
-    add(WX_TASKMGR, "Task Manager (WinRust)");
-    add(WX_RUST_EXPLORER, "WinRust Explorer");
-    add(WX_RUST_CLEANER, "WinRust Disk Cleaner");
+    add(WX_TASKMGR, "Ferrum Tasks");
+    add(WX_RUST_EXPLORER, "Ferrum Files");
+    add(WX_RUST_CLEANER, "Ferrum Cleaner");
     add(WX_SETTINGS, "Settings");
     add(WX_EXPLORER, "File Explorer");
     add(WX_SEARCH, "Search");

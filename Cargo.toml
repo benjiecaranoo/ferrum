@@ -6,7 +6,7 @@ name = "winrust-taskbar"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.70"
-description = "A real Windows taskbar replacement written in Rust against the Win32 API"
+description = "Ferrum — an ultra-fast Windows 11 shell replacement suite written in Rust against the Win32 API"
 license = "MIT"
 repository = "https://github.com/benjiecaranoo/winrust-taskbar"
 

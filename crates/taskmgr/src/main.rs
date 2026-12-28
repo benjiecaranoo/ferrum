@@ -68,7 +68,7 @@ const TBL_HDR_H: i32 = 28;
 const FOOTER_H: i32 = 48;
 
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const DISABLED_KEY: &str = "Software\\WinRust\\DisabledRun";
+const DISABLED_KEY: &str = "Software\\Ferrum\\DisabledRun";
 
 #[derive(Clone, Copy)]
 struct Palette {
@@ -1480,7 +1480,7 @@ fn main() {
         };
         RegisterClassExW(&wc);
         let hwnd = CreateWindowExW(
-            0, cls.as_ptr(), wide("WinRust Task Manager").as_ptr(),
+            0, cls.as_ptr(), wide("Ferrum Tasks").as_ptr(),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT, CW_USEDEFAULT, 940, 600,
             null_mut(), null_mut(), hinst, null_mut(),
