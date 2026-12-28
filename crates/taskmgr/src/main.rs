@@ -38,6 +38,8 @@ const COL_BORDER: u32 = 0x00383838;
 const COL_TEXT: u32 = 0x00F4F4F4;
 const COL_DIM: u32 = 0x00A0A0A0;
 const COL_ACCENT: u32 = 0x00FF9A3C; // BGR: crisp Fluent sky-blue (#3C9AFF)
+const COL_NET: u32 = 0x0090D84E;    // BGR: clean emerald green (#4ED890)
+const COL_GPU: u32 = 0x00F080A0;    // BGR: soft violet (#A080F0)
 const COL_DANGER: u32 = 0x004A4AE8; // BGR: clean red (#E84A4A)
 const COL_BAR_BG: u32 = 0x00333333;
 
@@ -65,6 +67,15 @@ struct AppData {
     prev_times: HashMap<u32, u64>,
     prev_wall: u64,
     cpu_hist: VecDeque<f64>,
+    net_hist: VecDeque<f64>,
+    gpu_hist: VecDeque<f64>,
+    prev_net_bytes: u64,
+    net_mbps: f64,
+    net_down_mbps: f64,
+    net_up_mbps: f64,
+    prev_net_in: u64,
+    prev_net_out: u64,
+    gpu_pct: f64,
     total_cpu: f64,
     ram_used_gb: f64,
     ram_total_gb: f64,
@@ -82,7 +93,16 @@ thread_local! {
         procs: Vec::new(),
         prev_times: HashMap::new(),
         prev_wall: 0,
-        cpu_hist: VecDeque::from(vec![0.0; 48]),
+        cpu_hist: VecDeque::from(vec![0.0; 36]),
+        net_hist: VecDeque::from(vec![0.0; 36]),
+        gpu_hist: VecDeque::from(vec![0.0; 36]),
+        prev_net_bytes: 0,
+        net_mbps: 0.0,
+        net_down_mbps: 0.0,
+        net_up_mbps: 0.0,
+        prev_net_in: 0,
+        prev_net_out: 0,
+        gpu_pct: 0.0,
         total_cpu: 0.0,
         ram_used_gb: 0.0,
         ram_total_gb: 0.0,
@@ -94,6 +114,100 @@ thread_local! {
         hover: HIT_NONE,
         selected_pid: 0,
     });
+}
+
+static mut PDH_QUERY: *mut core::ffi::c_void = null_mut();
+static mut PDH_GPU: *mut core::ffi::c_void = null_mut();
+
+unsafe fn read_network_totals() -> (u64, u64) {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        FreeMibTable, GetIfTable2, MIB_IF_TABLE2,
+    };
+    let mut table: *mut MIB_IF_TABLE2 = null_mut();
+    if GetIfTable2(&mut table) != 0 || table.is_null() {
+        return (0, 0);
+    }
+    let count = (*table).NumEntries as usize;
+    let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), count);
+    let mut total_in = 0u64;
+    let mut total_out = 0u64;
+    for r in rows {
+        // Skip loopback (24) and down interfaces (OperStatus != 1).
+        if r.Type == 24 || r.OperStatus != 1 {
+            continue;
+        }
+        total_in = total_in.saturating_add(r.InOctets);
+        total_out = total_out.saturating_add(r.OutOctets);
+    }
+    FreeMibTable(table as *const _);
+    (total_in, total_out)
+}
+
+unsafe fn init_gpu_counter() {
+    use windows_sys::Win32::System::Performance::{
+        PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhOpenQueryW,
+    };
+    let mut q: *mut core::ffi::c_void = null_mut();
+    if PdhOpenQueryW(null_mut(), 0, &mut q) == 0 {
+        let mut c: *mut core::ffi::c_void = null_mut();
+        let path = wide("\\GPU Engine(*engtype_3D)\\Utilization Percentage");
+        if PdhAddEnglishCounterW(q, path.as_ptr(), 0, &mut c) == 0 {
+            let _ = PdhCollectQueryData(q);
+            PDH_QUERY = q;
+            PDH_GPU = c;
+        } else {
+            let _ = PdhCloseQuery(q);
+        }
+    }
+}
+
+unsafe fn read_gpu_pct() -> f64 {
+    use windows_sys::Win32::System::Performance::{
+        PdhCollectQueryData, PdhGetFormattedCounterArrayW, PDH_FMT_COUNTERVALUE_ITEM_W,
+        PDH_FMT_DOUBLE,
+    };
+    if PDH_QUERY.is_null() || PDH_GPU.is_null() {
+        return 0.0;
+    }
+    if PdhCollectQueryData(PDH_QUERY) != 0 {
+        return 0.0;
+    }
+    let mut buf_size = 0u32;
+    let mut item_count = 0u32;
+    let _ = PdhGetFormattedCounterArrayW(
+        PDH_GPU,
+        PDH_FMT_DOUBLE,
+        &mut buf_size,
+        &mut item_count,
+        null_mut(),
+    );
+    if buf_size == 0 || buf_size > 1024 * 1024 {
+        return 0.0;
+    }
+    let words = (buf_size as usize + 7) / 8;
+    let mut buf = vec![0u64; words];
+    let items_ptr = buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
+    if PdhGetFormattedCounterArrayW(
+        PDH_GPU,
+        PDH_FMT_DOUBLE,
+        &mut buf_size,
+        &mut item_count,
+        items_ptr,
+    ) != 0
+    {
+        return 0.0;
+    }
+    let items = std::slice::from_raw_parts(items_ptr, item_count as usize);
+    let mut sum = 0.0f64;
+    for it in items {
+        if it.FmtValue.CStatus == 0 {
+            let v = it.FmtValue.Anonymous.doubleValue;
+            if v.is_finite() && v > 0.0 {
+                sum += v;
+            }
+        }
+    }
+    sum.clamp(0.0, 100.0)
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -228,6 +342,9 @@ unsafe fn refresh_data(hwnd: HWND) {
         (ms.ullTotalPhys.saturating_sub(ms.ullAvailPhys)) as f64 / (1024.0 * 1024.0 * 1024.0);
     let total_cpu = cpu_sum.clamp(0.0, 100.0);
 
+    let (net_in, net_out) = read_network_totals();
+    let gpu_pct = read_gpu_pct();
+
     DATA.with(|d| {
         let mut d = d.borrow_mut();
         d.procs = rows;
@@ -237,11 +354,37 @@ unsafe fn refresh_data(hwnd: HWND) {
         d.ram_used_gb = used_gb;
         d.ram_total_gb = total_gb;
         d.ram_pct = ms.dwMemoryLoad;
+        d.gpu_pct = gpu_pct;
+
         if wall_delta > 0.0 {
+            let secs = wall_delta / 10_000_000.0;
+            if d.prev_net_in > 0 && net_in >= d.prev_net_in {
+                d.net_down_mbps = ((net_in - d.prev_net_in) as f64 * 8.0) / (secs * 1_000_000.0);
+            }
+            if d.prev_net_out > 0 && net_out >= d.prev_net_out {
+                d.net_up_mbps = ((net_out - d.prev_net_out) as f64 * 8.0) / (secs * 1_000_000.0);
+            }
+            d.net_mbps = d.net_down_mbps + d.net_up_mbps;
+            d.prev_net_bytes = net_in.saturating_add(net_out);
+            d.prev_net_in = net_in;
+            d.prev_net_out = net_out;
+
             d.cpu_hist.push_back(total_cpu);
-            while d.cpu_hist.len() > 48 {
+            while d.cpu_hist.len() > 36 {
                 d.cpu_hist.pop_front();
             }
+            let net_mbps = d.net_mbps;
+            d.net_hist.push_back(net_mbps);
+            while d.net_hist.len() > 36 {
+                d.net_hist.pop_front();
+            }
+            d.gpu_hist.push_back(gpu_pct);
+            while d.gpu_hist.len() > 36 {
+                d.gpu_hist.pop_front();
+            }
+        } else {
+            d.prev_net_in = net_in;
+            d.prev_net_out = net_out;
         }
     });
     InvalidateRect(hwnd, null_mut(), FALSE);
@@ -390,106 +533,75 @@ unsafe fn paint(hwnd: HWND) {
     DATA.with(|d| {
         let d = d.borrow();
 
-        // Top metric cards: CPU + sparkline | Memory + progress bar
-        let card_gap = 12;
-        let card_w = (w - 32 - card_gap) / 2;
-        let cpu_card = RECT {
-            left: 16,
+        // Top 4 metric cards: CPU | Memory | Network | GPU
+        let card_gap = 10;
+        let card_w = (w - 32 - card_gap * 3) / 4;
+        let mk_card = |i: i32| RECT {
+            left: 16 + i * (card_w + card_gap),
             top: 12,
-            right: 16 + card_w,
+            right: 16 + i * (card_w + card_gap) + card_w,
             bottom: HDR_H - 10,
         };
-        let ram_card = RECT {
-            left: cpu_card.right + card_gap,
-            top: 12,
-            right: w - 16,
-            bottom: HDR_H - 10,
-        };
-        round_rect_fill(mem, &cpu_card, 8, COL_CARD, Some(COL_BORDER));
-        round_rect_fill(mem, &ram_card, 8, COL_CARD, Some(COL_BORDER));
-
-        // CPU card text
-        draw_text(
-            mem,
-            "CPU USAGE",
-            &RECT { left: cpu_card.left + 14, top: cpu_card.top + 8, right: cpu_card.right - 14, bottom: cpu_card.top + 26 },
-            f_title,
-            COL_DIM,
-            DT_SINGLELINE | DT_LEFT,
-        );
-        draw_text(
-            mem,
-            &format!("{:.1}%", d.total_cpu),
-            &RECT { left: cpu_card.left + 14, top: cpu_card.top + 28, right: cpu_card.left + 120, bottom: cpu_card.bottom - 10 },
-            f_big,
-            COL_TEXT,
-            DT_SINGLELINE | DT_VCENTER | DT_LEFT,
-        );
-        // CPU mini sparkline bars
-        let sp_l = cpu_card.left + 116;
-        let sp_r = cpu_card.right - 14;
-        let sp_b = cpu_card.bottom - 14;
-        let sp_h = 34;
-        let n = d.cpu_hist.len().max(1);
-        let avail = (sp_r - sp_l).max(10);
-        let bw = (avail / n as i32).max(2);
-        for (i, &val) in d.cpu_hist.iter().enumerate() {
-            let x = sp_l + i as i32 * bw;
-            if x + bw > sp_r + 1 {
-                break;
-            }
-            let bh = ((val / 100.0) * sp_h as f64).round() as i32;
-            let bar = RECT {
-                left: x,
-                top: sp_b - bh.max(2),
-                right: x + (bw - 1).max(1),
-                bottom: sp_b,
-            };
-            round_rect_fill(mem, &bar, 1, COL_ACCENT, None);
+        let cpu_card = mk_card(0);
+        let ram_card = mk_card(1);
+        let net_card = mk_card(2);
+        let gpu_card = mk_card(3);
+        for c in [&cpu_card, &ram_card, &net_card, &gpu_card] {
+            round_rect_fill(mem, c, 8, COL_CARD, Some(COL_BORDER));
         }
 
-        // Memory card text + bar
-        draw_text(
-            mem,
-            &format!("MEMORY  ·  {} PROCESSES", d.procs.len()),
-            &RECT { left: ram_card.left + 14, top: ram_card.top + 8, right: ram_card.right - 14, bottom: ram_card.top + 26 },
-            f_title,
-            COL_DIM,
-            DT_SINGLELINE | DT_LEFT,
-        );
-        draw_text(
-            mem,
-            &format!("{}%", d.ram_pct),
-            &RECT { left: ram_card.left + 14, top: ram_card.top + 26, right: ram_card.left + 90, bottom: ram_card.bottom - 18 },
-            f_big,
-            COL_TEXT,
-            DT_SINGLELINE | DT_VCENTER | DT_LEFT,
-        );
-        draw_text(
-            mem,
-            &format!("{:.1} / {:.1} GB used", d.ram_used_gb, d.ram_total_gb),
-            &RECT { left: ram_card.left + 90, top: ram_card.top + 28, right: ram_card.right - 14, bottom: ram_card.bottom - 18 },
-            f_body,
-            COL_DIM,
-            DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
-        );
-        let rtrack = RECT {
-            left: ram_card.left + 14,
-            top: ram_card.bottom - 16,
-            right: ram_card.right - 14,
-            bottom: ram_card.bottom - 10,
+        let draw_spark = |card: &RECT, hist: &VecDeque<f64>, max_val: f64, col: u32| {
+            let sp_l = card.left + 84;
+            let sp_r = card.right - 12;
+            let sp_b = card.bottom - 12;
+            let sp_h = 34;
+            let n = hist.len().max(1);
+            let avail = (sp_r - sp_l).max(8);
+            let bw = (avail / n as i32).max(2);
+            let scale_max = max_val.max(1.0);
+            for (i, &val) in hist.iter().enumerate() {
+                let x = sp_l + i as i32 * bw;
+                if x + bw > sp_r + 1 {
+                    break;
+                }
+                let bh = ((val / scale_max).clamp(0.0, 1.0) * sp_h as f64).round() as i32;
+                let bar = RECT {
+                    left: x,
+                    top: sp_b - bh.max(2),
+                    right: x + (bw - 1).max(1),
+                    bottom: sp_b,
+                };
+                round_rect_fill(mem, &bar, 1, col, None);
+            }
         };
+
+        // 1. CPU card
+        draw_text(mem, "CPU", &RECT { left: cpu_card.left + 12, top: cpu_card.top + 8, right: cpu_card.right - 12, bottom: cpu_card.top + 24 }, f_title, COL_DIM, DT_SINGLELINE | DT_LEFT);
+        draw_text(mem, &format!("{:.1}%", d.total_cpu), &RECT { left: cpu_card.left + 12, top: cpu_card.top + 28, right: cpu_card.left + 86, bottom: cpu_card.bottom - 10 }, f_big, COL_TEXT, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        draw_spark(&cpu_card, &d.cpu_hist, 100.0, COL_ACCENT);
+
+        // 2. Memory card
+        draw_text(mem, &format!("MEM · {}", d.procs.len()), &RECT { left: ram_card.left + 12, top: ram_card.top + 8, right: ram_card.right - 12, bottom: ram_card.top + 24 }, f_title, COL_DIM, DT_SINGLELINE | DT_LEFT);
+        draw_text(mem, &format!("{}%", d.ram_pct), &RECT { left: ram_card.left + 12, top: ram_card.top + 26, right: ram_card.left + 72, bottom: ram_card.bottom - 18 }, f_big, COL_TEXT, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        draw_text(mem, &format!("{:.1}/{:.0}G", d.ram_used_gb, d.ram_total_gb), &RECT { left: ram_card.left + 68, top: ram_card.top + 28, right: ram_card.right - 12, bottom: ram_card.bottom - 18 }, f_body, COL_DIM, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+        let rtrack = RECT { left: ram_card.left + 12, top: ram_card.bottom - 16, right: ram_card.right - 12, bottom: ram_card.bottom - 10 };
         round_rect_fill(mem, &rtrack, 3, COL_BAR_BG, None);
         let fw = ((rtrack.right - rtrack.left) as f32 * (d.ram_pct as f32 / 100.0)).round() as i32;
         if fw > 0 {
-            let fill = RECT {
-                left: rtrack.left,
-                top: rtrack.top,
-                right: (rtrack.left + fw).min(rtrack.right),
-                bottom: rtrack.bottom,
-            };
-            round_rect_fill(mem, &fill, 3, COL_ACCENT, None);
+            round_rect_fill(mem, &RECT { right: (rtrack.left + fw).min(rtrack.right), ..rtrack }, 3, COL_ACCENT, None);
         }
+
+        // 3. Network card
+        let net_max = d.net_hist.iter().copied().fold(1.0f64, f64::max);
+        draw_text(mem, &format!("NET  ↓{:.1} ↑{:.1}", d.net_down_mbps, d.net_up_mbps), &RECT { left: net_card.left + 12, top: net_card.top + 8, right: net_card.right - 8, bottom: net_card.top + 24 }, f_title, COL_DIM, DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS);
+        draw_text(mem, &format!("{:.1}", d.net_mbps), &RECT { left: net_card.left + 12, top: net_card.top + 26, right: net_card.left + 74, bottom: net_card.bottom - 18 }, f_big, COL_TEXT, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        draw_text(mem, "Mbps", &RECT { left: net_card.left + 12, top: net_card.bottom - 20, right: net_card.left + 74, bottom: net_card.bottom - 6 }, f_title, COL_NET, DT_SINGLELINE | DT_LEFT);
+        draw_spark(&net_card, &d.net_hist, net_max, COL_NET);
+
+        // 4. GPU card
+        draw_text(mem, "GPU 3D", &RECT { left: gpu_card.left + 12, top: gpu_card.top + 8, right: gpu_card.right - 12, bottom: gpu_card.top + 24 }, f_title, COL_DIM, DT_SINGLELINE | DT_LEFT);
+        draw_text(mem, &format!("{:.0}%", d.gpu_pct), &RECT { left: gpu_card.left + 12, top: gpu_card.top + 28, right: gpu_card.left + 86, bottom: gpu_card.bottom - 10 }, f_big, COL_TEXT, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        draw_spark(&gpu_card, &d.gpu_hist, 100.0, COL_GPU);
 
         // Table header
         let th_top = HDR_H;
@@ -620,6 +732,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 &dark as *const i32 as *const core::ffi::c_void,
                 std::mem::size_of::<i32>() as u32,
             );
+            init_gpu_counter();
             refresh_data(hwnd);
             SetTimer(hwnd, TIMER_TICK, 1500, None);
             0
@@ -754,6 +867,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_DESTROY => {
             KillTimer(hwnd, TIMER_TICK);
+            if !PDH_QUERY.is_null() {
+                let _ = windows_sys::Win32::System::Performance::PdhCloseQuery(PDH_QUERY);
+                PDH_QUERY = null_mut();
+                PDH_GPU = null_mut();
+            }
             PostQuitMessage(0);
             0
         }
