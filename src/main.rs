@@ -30,7 +30,7 @@ mod util;
 mod widgets;
 mod winkey;
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, InvalidateRect, ScreenToClient, MONITORINFO};
@@ -663,7 +663,17 @@ unsafe extern "system" fn controller_wnd_proc(
             }
             0
         }
+        WM_REFRESH_NOW => {
+            let ran = state::try_with_state(|st| {
+                st.refresh_tasks();
+            });
+            if ran.is_some() {
+                render_bars();
+            }
+            0
+        }
         WM_DESTROY => {
+            uninstall_win_hooks();
             if HIDE_SHELL.load(Ordering::Relaxed) {
                 restore_shell();
             }
@@ -702,6 +712,79 @@ unsafe extern "system" fn controller_wnd_proc(
             0
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+static WINEVENT_HOOK_FOCUS: AtomicUsize = AtomicUsize::new(0);
+static WINEVENT_HOOK_LIFE: AtomicUsize = AtomicUsize::new(0);
+static CONTROLLER_HWND: AtomicUsize = AtomicUsize::new(0);
+const WM_REFRESH_NOW: u32 = WM_APP + 0x70;
+
+unsafe extern "system" fn on_win_event(
+    _hook: windows_sys::Win32::UI::Accessibility::HWINEVENTHOOK,
+    event: u32,
+    _hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    // Only react to top-level window lifecycle/foreground events.
+    if id_object != 0 || id_child != 0 {
+        return;
+    }
+    const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
+    const EVENT_OBJECT_CREATE: u32 = 0x8000;
+    const EVENT_OBJECT_DESTROY: u32 = 0x8001;
+    if matches!(
+        event,
+        EVENT_SYSTEM_FOREGROUND | EVENT_OBJECT_CREATE | EVENT_OBJECT_DESTROY
+    ) {
+        let ctrl = CONTROLLER_HWND.load(Ordering::Relaxed) as HWND;
+        if !ctrl.is_null() {
+            PostMessageW(ctrl, WM_REFRESH_NOW, 0, 0);
+        }
+    }
+}
+
+unsafe fn install_win_hooks(ctrl: HWND) {
+    use windows_sys::Win32::UI::Accessibility::SetWinEventHook;
+    CONTROLLER_HWND.store(ctrl as usize, Ordering::Relaxed);
+    const WINEVENT_OUTOFCONTEXT: u32 = 0;
+    const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
+    const EVENT_OBJECT_CREATE: u32 = 0x8000;
+    const EVENT_OBJECT_DESTROY: u32 = 0x8001;
+    let h1 = SetWinEventHook(
+        EVENT_SYSTEM_FOREGROUND,
+        EVENT_SYSTEM_FOREGROUND,
+        null_mut(),
+        Some(on_win_event),
+        0,
+        0,
+        WINEVENT_OUTOFCONTEXT,
+    );
+    let h2 = SetWinEventHook(
+        EVENT_OBJECT_CREATE,
+        EVENT_OBJECT_DESTROY,
+        null_mut(),
+        Some(on_win_event),
+        0,
+        0,
+        WINEVENT_OUTOFCONTEXT,
+    );
+    WINEVENT_HOOK_FOCUS.store(h1 as usize, Ordering::Relaxed);
+    WINEVENT_HOOK_LIFE.store(h2 as usize, Ordering::Relaxed);
+}
+
+unsafe fn uninstall_win_hooks() {
+    use windows_sys::Win32::UI::Accessibility::{UnhookWinEvent, HWINEVENTHOOK};
+    let h1 = WINEVENT_HOOK_FOCUS.swap(0, Ordering::Relaxed) as HWINEVENTHOOK;
+    let h2 = WINEVENT_HOOK_LIFE.swap(0, Ordering::Relaxed) as HWINEVENTHOOK;
+    if !h1.is_null() {
+        UnhookWinEvent(h1);
+    }
+    if !h2.is_null() {
+        UnhookWinEvent(h2);
     }
 }
 
@@ -1024,6 +1107,7 @@ fn main() {
 
         SetTimer(controller, TIMER_ANIMATE, 33, None);
         SetTimer(controller, TIMER_REFRESH, 1000, None);
+        install_win_hooks(controller);
 
         // A standalone Windows-key press opens our Start menu, not the
         // shell's; Win+<key> shortcuts still reach the shell.

@@ -23,6 +23,7 @@ const ID_FILTER: usize = 100;
 const ID_LIST: usize = 101;
 const ID_REFRESH: usize = 102;
 const ID_END: usize = 103;
+const ID_SORT: usize = 104;
 const TIMER_TICK: usize = 1;
 
 const LB_ADDSTRING: u32 = 0x0180;
@@ -45,6 +46,7 @@ struct AppData {
     procs: Vec<ProcRow>,
     prev_times: HashMap<u32, u64>,
     prev_wall: u64,
+    sort_by_cpu: bool,
 }
 
 thread_local! {
@@ -52,6 +54,7 @@ thread_local! {
         procs: Vec::new(),
         prev_times: HashMap::new(),
         prev_wall: 0,
+        sort_by_cpu: false,
     });
 }
 
@@ -167,7 +170,21 @@ unsafe fn refresh_list() {
         }
         CloseHandle(snap);
     }
-    rows.sort_by(|a, b| b.ram_mb.partial_cmp(&a.ram_mb).unwrap_or(std::cmp::Ordering::Equal));
+    let sort_by_cpu = DATA.with(|d| d.borrow().sort_by_cpu);
+    if sort_by_cpu {
+        rows.sort_by(|a, b| {
+            b.cpu_pct
+                .partial_cmp(&a.cpu_pct)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(
+                    b.ram_mb
+                        .partial_cmp(&a.ram_mb)
+                        .unwrap_or(std::cmp::Ordering::Equal),
+                )
+        });
+    } else {
+        rows.sort_by(|a, b| b.ram_mb.partial_cmp(&a.ram_mb).unwrap_or(std::cmp::Ordering::Equal));
+    }
 
     let mut ms: MEMORYSTATUSEX = std::mem::zeroed();
     ms.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
@@ -259,6 +276,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let btn_end = CreateWindowExW(0, wide("BUTTON").as_ptr(), wide("End task").as_ptr(), WS_CHILD | WS_VISIBLE, 118, 460, 96, 30, hwnd, ID_END as HMENU, hinst, null_mut());
             SendMessageW(btn_end, WM_SETFONT, FONT_UI as WPARAM, 1);
 
+            let btn_sort = CreateWindowExW(0, wide("BUTTON").as_ptr(), wide("Sort: RAM").as_ptr(), WS_CHILD | WS_VISIBLE, 224, 460, 108, 30, hwnd, ID_SORT as HMENU, hinst, null_mut());
+            SendMessageW(btn_sort, WM_SETFONT, FONT_UI as WPARAM, 1);
+
             refresh_list();
             SetTimer(hwnd, TIMER_TICK, 2000, None);
             0
@@ -277,6 +297,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             MoveWindow(LIST_HWND, 12, 42, (w - 24).max(100), (h - 94).max(80), TRUE);
             MoveWindow(GetDlgItem(hwnd, ID_REFRESH as i32), 12, h - 42, 96, 30, TRUE);
             MoveWindow(GetDlgItem(hwnd, ID_END as i32), 118, h - 42, 96, 30, TRUE);
+            MoveWindow(GetDlgItem(hwnd, ID_SORT as i32), 224, h - 42, 108, 30, TRUE);
             0
         }
         WM_TIMER => {
@@ -291,6 +312,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             match id {
                 ID_REFRESH => refresh_list(),
                 ID_END => end_selected(),
+                ID_SORT => {
+                    let cpu = DATA.with(|d| {
+                        let mut d = d.borrow_mut();
+                        d.sort_by_cpu = !d.sort_by_cpu;
+                        d.sort_by_cpu
+                    });
+                    SetWindowTextW(
+                        GetDlgItem(hwnd, ID_SORT as i32),
+                        wide(if cpu { "Sort: CPU" } else { "Sort: RAM" }).as_ptr(),
+                    );
+                    refresh_list();
+                }
                 ID_FILTER if code == EN_CHANGE => refresh_list(),
                 _ => {}
             }
