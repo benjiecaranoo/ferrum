@@ -563,14 +563,26 @@ unsafe fn build_rows(st: &mut AppState) -> Vec<Row> {
         }
     }
 
-    // Matching files.
-    for (name, path) in &st.search.files {
-        rows.push(Row {
-            kind: Kind::File(path.clone()),
-            label: name.clone(),
-            sub: short_path(path),
-            section: 2,
-        });
+    // Matching files from the fast in-memory background index (< 1 ms).
+    let indexed = crate::mft::query(&q, MAX_FILES);
+    if !indexed.is_empty() {
+        for (name, path) in indexed {
+            rows.push(Row {
+                kind: Kind::File(path.clone()),
+                label: name,
+                sub: short_path(&path),
+                section: 2,
+            });
+        }
+    } else {
+        for (name, path) in &st.search.files {
+            rows.push(Row {
+                kind: Kind::File(path.clone()),
+                label: name.clone(),
+                sub: short_path(path),
+                section: 2,
+            });
+        }
     }
 
     // Web search fallback.

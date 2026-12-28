@@ -1,3 +1,6 @@
+[workspace]
+members = [".", "crates/taskmgr", "crates/explorer"]
+
 [package]
 name = "winrust-taskbar"
 version = "0.1.0"

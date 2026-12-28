@@ -16,6 +16,7 @@ mod flyout;
 mod glyphs;
 mod icons;
 mod jump;
+mod mft;
 mod osd;
 mod preview;
 mod quick;
@@ -704,8 +705,140 @@ unsafe extern "system" fn controller_wnd_proc(
     }
 }
 
+fn shell_backup_path() -> std::path::PathBuf {
+    let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
+    std::path::PathBuf::from(base)
+        .join("winrust-taskbar")
+        .join("shell-backup.txt")
+}
+
+unsafe fn install_winlogon_shell() {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+        KEY_READ, KEY_WRITE, REG_SZ,
+    };
+    let exe = match std::env::current_exe() {
+        Ok(p) => p.to_string_lossy().to_string(),
+        Err(_) => return,
+    };
+    let sub = wide("Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon");
+    let val = wide("Shell");
+    let mut hkey: HKEY = null_mut();
+    if RegCreateKeyExW(
+        HKEY_CURRENT_USER,
+        sub.as_ptr(),
+        0,
+        null_mut(),
+        0,
+        KEY_READ | KEY_WRITE,
+        null_mut(),
+        &mut hkey,
+        null_mut(),
+    ) != 0
+    {
+        return;
+    }
+    let mut buf = [0u16; 512];
+    let mut bytes = (buf.len() * 2) as u32;
+    let backup = shell_backup_path();
+    if let Some(dir) = backup.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if !backup.exists() {
+        let prev = if RegQueryValueExW(
+            hkey,
+            val.as_ptr(),
+            null_mut(),
+            null_mut(),
+            buf.as_mut_ptr() as *mut u8,
+            &mut bytes,
+        ) == 0
+        {
+            let chars = (bytes as usize / 2).min(buf.len());
+            String::from_utf16_lossy(&buf[..chars])
+                .trim_end_matches('\0')
+                .to_string()
+        } else {
+            String::new()
+        };
+        let _ = std::fs::write(&backup, prev);
+    }
+    let wexe = wide(&exe);
+    let _ = RegSetValueExW(
+        hkey,
+        val.as_ptr(),
+        0,
+        REG_SZ,
+        wexe.as_ptr() as *const u8,
+        (wexe.len() * 2) as u32,
+    );
+    RegCloseKey(hkey);
+}
+
+unsafe fn rollback_winlogon_shell() {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+        KEY_WRITE, REG_SZ,
+    };
+    let sub = wide("Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon");
+    let val = wide("Shell");
+    let mut hkey: HKEY = null_mut();
+    if RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_WRITE, &mut hkey) == 0 {
+        let backup = shell_backup_path();
+        let prev = std::fs::read_to_string(&backup).unwrap_or_default();
+        if prev.trim().is_empty() {
+            let _ = RegDeleteValueW(hkey, val.as_ptr());
+        } else {
+            let wprev = wide(prev.trim());
+            let _ = RegSetValueExW(
+                hkey,
+                val.as_ptr(),
+                0,
+                REG_SZ,
+                wprev.as_ptr() as *const u8,
+                (wprev.len() * 2) as u32,
+            );
+        }
+        RegCloseKey(hkey);
+        let _ = std::fs::remove_file(&backup);
+    }
+    let _ = std::process::Command::new("explorer.exe").spawn();
+}
+
+fn reclaim_xaml_hosts() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    for host in [
+        "SearchHost.exe",
+        "StartMenuExperienceHost.exe",
+        "ShellExperienceHost.exe",
+    ] {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/IM", host])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.len() == 2 {
+        match args[1].as_str() {
+            "--install-shell" => {
+                unsafe { install_winlogon_shell() };
+                return;
+            }
+            "--rollback-shell" => {
+                unsafe { rollback_winlogon_shell() };
+                return;
+            }
+            "--reclaim-ram" => {
+                reclaim_xaml_hosts();
+                return;
+            }
+            _ => {}
+        }
+    }
     if args.len() >= 3 {
         if let Ok(pid) = args[2].parse::<u32>() {
             if args[1] == WATCHDOG_FLAG {
@@ -911,6 +1044,7 @@ fn main() {
             quick::refresh_audio(st);
             quick::refresh_battery(st);
         });
+        mft::ensure_started();
         let _ = tray::refresh_inline();
         render_bars();
 
