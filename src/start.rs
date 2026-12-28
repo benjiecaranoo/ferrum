@@ -62,6 +62,64 @@ const CAT_NAMES: [&str; 4] = [
     "Utilities & Tools",
 ];
 
+use std::sync::{Mutex, OnceLock};
+
+/// Real recently opened files from `%APPDATA%\Microsoft\Windows\Recent`.
+fn recent_files() -> &'static Mutex<Vec<(String, String)>> {
+    static RECENT: OnceLock<Mutex<Vec<(String, String)>>> = OnceLock::new();
+    RECENT.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn load_recent_files() {
+    let Ok(appdata) = std::env::var("APPDATA") else {
+        return;
+    };
+    let dir = PathBuf::from(appdata).join("Microsoft\\Windows\\Recent");
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut items: Vec<(std::time::SystemTime, String, String)> = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()).map(|s| s.eq_ignore_ascii_case("lnk")) != Some(true) {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let label = stem.trim();
+        if label.is_empty() || label.starts_with('.') {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        if let Some(p) = path.to_str() {
+            items.push((mtime, label.to_string(), p.to_string()));
+        }
+    }
+    items.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for (_, name, path) in items {
+        let key = name.to_lowercase();
+        if seen.insert(key) {
+            out.push((name, path));
+            if out.len() >= 3 {
+                break;
+            }
+        }
+    }
+    if let Ok(mut guard) = recent_files().lock() {
+        *guard = out;
+    }
+}
+
+fn recent_file_at(slot: usize) -> Option<(String, String)> {
+    recent_files().lock().ok().and_then(|g| g.get(slot).cloned())
+}
+
 /// Currently open category filter in `ViewMode::List` (0 = none, 1..=4 = category).
 static SELECTED_CAT: AtomicU8 = AtomicU8::new(0);
 /// True when the user clicked the Start menu search pill or started typing.
@@ -787,7 +845,7 @@ fn hit(lay: &Layout, st: &AppState, x: i32, y: i32) -> i32 {
         if let Some(pos) = item_at(lay, st, x, y, pinned_count) {
             return pos as i32;
         }
-        // Recommended 3x2 section (matches Windows 11 25H2 Start).
+        // Recommended 3x2 section: row 0 = apps (18..21), row 1 = real recent files (0..3).
         if point_in(&lay.rec_content, x, y) {
             let rec_w = (lay.rec_content.right - lay.rec_content.left) / 3;
             let rec_h = (lay.rec_content.bottom - lay.rec_content.top) / 2;
@@ -796,6 +854,9 @@ fn hit(lay: &Layout, st: &AppState, x: i32, y: i32) -> i32 {
                 let row = (y - lay.rec_content.top) / rec_h;
                 if (0..3).contains(&col) && (0..2).contains(&row) {
                     let slot = (row * 3 + col) as usize;
+                    if row == 1 && recent_file_at(col as usize).is_some() {
+                        return HOVER_REC_BASE + 500 + col;
+                    }
                     let idx = 18 + slot;
                     if idx < count {
                         return HOVER_REC_BASE + idx as i32;
@@ -891,6 +952,7 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
         return;
     }
     ensure_loaded(st);
+    load_recent_files();
     crate::search::hide(st);
     st.start.bar = bar_index;
     st.start.query.clear();
@@ -1193,6 +1255,13 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> StartAction {
             // The modal menu pumps messages, so release the state borrow
             // before showing it.
             return StartAction::Power;
+        }
+        p if p >= HOVER_REC_BASE + 500 && p < HOVER_REC_BASE + 600 => {
+            let slot = (p - HOVER_REC_BASE - 500) as usize;
+            if let Some((_, path)) = recent_file_at(slot) {
+                hide(st);
+                return StartAction::Launch(path);
+            }
         }
         p if p >= HOVER_REC_BASE => {
             let idx = (p - HOVER_REC_BASE) as usize;
@@ -2079,38 +2148,53 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         let rec_w = (lay.rec_content.right - lay.rec_content.left) / 3;
         let rec_h = (lay.rec_content.bottom - lay.rec_content.top) / 2;
         for slot in 0..6usize {
-            let idx = 18 + slot;
-            if idx >= st.start.apps.len() {
-                break;
-            }
-            let Some(app_idx) = raw_app_idx(st, idx) else {
-                continue;
-            };
             let col = (slot % 3) as i32;
             let row = (slot / 3) as i32;
+            let recent_opt = if row == 1 {
+                recent_file_at(col as usize)
+            } else {
+                None
+            };
             let cell = RECT {
                 left: lay.rec_content.left + col * rec_w,
                 top: lay.rec_content.top + row * rec_h + px(2),
                 right: lay.rec_content.left + (col + 1) * rec_w - px(8),
                 bottom: lay.rec_content.top + (row + 1) * rec_h - px(2),
             };
-            if st.start.hover == HOVER_REC_BASE + idx as i32 {
-                canvas.blend_round_rect(&cell, px(6), th.bar_hover, 0.09);
-            }
             let icon_size = px(32);
             let icon_x = cell.left + px(8);
             let icon_y = (cell.top + cell.bottom) / 2 - icon_size / 2;
-            let (name, icon) = app_icon_for(st, app_idx);
-            if let Some(icon) = icon {
+            let (name, sub_text, icon_opt, hover_id) = if let Some((rname, rpath)) = recent_opt {
+                (
+                    rname,
+                    "Recently opened",
+                    AppIcon::for_shell_path(&rpath),
+                    HOVER_REC_BASE + 500 + col,
+                )
+            } else {
+                let idx = 18 + slot;
+                if idx >= st.start.apps.len() {
+                    break;
+                }
+                let Some(app_idx) = raw_app_idx(st, idx) else {
+                    continue;
+                };
+                let (aname, aicon) = app_icon_for(st, app_idx);
+                (aname, "Recently added", aicon, HOVER_REC_BASE + idx as i32)
+            };
+            if st.start.hover == hover_id {
+                canvas.blend_round_rect(&cell, px(6), th.bar_hover, 0.09);
+            }
+            if let Some(icon) = icon_opt {
                 let pixels = icon.bitmap(icon_size);
                 canvas.blend_icon(&pixels, icon_size, icon_x, icon_y);
             } else {
                 glyphs::paint(
                     &mut canvas,
-                    glyphs::PLACEHOLDER,
+                    glyphs::DOC,
                     icon_x + icon_size / 2,
                     icon_y + icon_size / 2,
-                    icon_size - px(4),
+                    icon_size - px(6),
                     th.text_dim,
                 );
             }
@@ -2138,7 +2222,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             };
             draw_text_flags(
                 dc,
-                "Recently added",
+                sub_text,
                 &mut tr_sub,
                 font_body,
                 th.text_dim,
