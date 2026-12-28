@@ -28,9 +28,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_DOWN, VK_ESCAPE, VK_F2, VK_MENU, VK_RETURN, VK_SHIFT, VK_UP,
 };
 use windows_sys::Win32::UI::Shell::{
-    SHFileOperationW, SHGetFileInfoW, SHObjectProperties, ShellExecuteW, FOF_ALLOWUNDO,
-    FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE, SHFILEINFOW, SHFILEOPSTRUCTW, SHGFI_ICON,
-    SHGFI_SMALLICON, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SHOP_FILEPATH,
+    ExtractIconExW, SHFileOperationW, SHGetFileInfoW, SHObjectProperties, ShellExecuteW,
+    FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE, SHFILEINFOW, SHFILEOPSTRUCTW,
+    SHGFI_ICON, SHGFI_SMALLICON, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SHOP_FILEPATH,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -173,6 +173,7 @@ enum SortCol { Name, Date, Type, Size }
 enum Location {
     Home,
     Dir(PathBuf),
+    ShellUri(String),
 }
 
 #[derive(Clone)]
@@ -368,6 +369,12 @@ unsafe fn disk_space_gb(root: &Path) -> (f64, f64) {
     }
 }
 
+unsafe fn shell32_small_icon(idx: i32) -> HICON {
+    let mut small: HICON = null_mut();
+    let n = ExtractIconExW(wide("C:\\Windows\\System32\\shell32.dll").as_ptr(), idx, null_mut(), &mut small, 1);
+    if n > 0 && !small.is_null() { small } else { null_mut() }
+}
+
 unsafe fn load_places() -> (Vec<(String, Location)>, Vec<QaInfo>, Vec<DriveInfo>) {
     let mut side = vec![("Home".to_string(), Location::Home)];
     let mut qa = Vec::new();
@@ -378,6 +385,7 @@ unsafe fn load_places() -> (Vec<(String, Location)>, Vec<QaInfo>, Vec<DriveInfo>
             qa.push(QaInfo { label: label.to_string(), items: count_items_fast(&p), path: p });
         }
     }
+    side.push(("This PC".to_string(), Location::Home));
     let mut drives = Vec::new();
     for c in b'C'..=b'Z' {
         let p = PathBuf::from(format!("{}:\\", c as char));
@@ -388,6 +396,9 @@ unsafe fn load_places() -> (Vec<(String, Location)>, Vec<QaInfo>, Vec<DriveInfo>
             drives.push(DriveInfo { label: lbl, path: p, free_gb, total_gb });
         }
     }
+    side.push(("Network".to_string(), Location::ShellUri("shell:NetworkPlacesFolder".to_string())));
+    side.push(("Recycle Bin".to_string(), Location::ShellUri("shell:RecycleBinFolder".to_string())));
+    side.push(("Control Panel".to_string(), Location::ShellUri("control.exe".to_string())));
     (side, qa, drives)
 }
 
@@ -468,10 +479,15 @@ fn loc_title(loc: &Location) -> String {
     match loc {
         Location::Home => "Home".to_string(),
         Location::Dir(p) => p.file_name().map(|n| n.to_string_lossy().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| p.to_string_lossy().to_string()),
+        Location::ShellUri(u) => u.clone(),
     }
 }
 
 unsafe fn navigate_active(loc: Location, push_hist: bool) {
+    if let Location::ShellUri(ref uri) = loc {
+        let _ = ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(uri).as_ptr(), null_mut(), null_mut(), SW_SHOWNORMAL);
+        return;
+    }
     let (sort_col, sort_desc) = STATE.with(|s| { let s = s.borrow(); (s.sort_col, s.sort_desc) });
     let mut entries = match &loc {
         Location::Home => Vec::new(),
@@ -479,6 +495,7 @@ unsafe fn navigate_active(loc: Location, push_hist: bool) {
             if !d.is_dir() { return; }
             read_entries(d)
         }
+        Location::ShellUri(_) => return,
     };
     sort_entries(&mut entries, sort_col, sort_desc);
     STATE.with(|s| {
@@ -502,7 +519,7 @@ unsafe fn navigate_active(loc: Location, push_hist: bool) {
 unsafe fn open_new_tab(loc: Location) {
     let (sort_col, sort_desc) = STATE.with(|s| { let s = s.borrow(); (s.sort_col, s.sort_desc) });
     let mut entries = match &loc {
-        Location::Home => Vec::new(),
+        Location::Home | Location::ShellUri(_) => Vec::new(),
         Location::Dir(d) => read_entries(d),
     };
     sort_entries(&mut entries, sort_col, sort_desc);
@@ -657,7 +674,7 @@ fn crumb_rects(path_r: &RECT, loc: &Location) -> Vec<(RECT, String, Location)> {
     let mut out = Vec::new();
     let mut x = path_r.left + 10;
     match loc {
-        Location::Home => {
+        Location::Home | Location::ShellUri(_) => {
             out.push((RECT { left: x, top: path_r.top + 3, right: x + 64, bottom: path_r.bottom - 3 }, "Home".to_string(), Location::Home));
         }
         Location::Dir(p) => {
@@ -829,6 +846,10 @@ unsafe fn paint(hwnd: HWND) {
 
     let (dir_icon, _) = get_icon_and_type("__DIR__", true);
     let (drv_icon, _) = get_icon_and_type("__DRIVE__", true);
+    let pc_icon = shell32_small_icon(15);
+    let net_icon = shell32_small_icon(17);
+    let bin_icon = shell32_small_icon(31);
+    let cp_icon = shell32_small_icon(21);
 
     let mem = CreateCompatibleDC(hdc);
     let bmp = CreateCompatibleBitmap(hdc, w, h);
@@ -946,15 +967,25 @@ unsafe fn paint(hwnd: HWND) {
         let cur_loc = s.tabs.get(s.active_tab).map(|t| &t.loc);
         for (i, (label, loc)) in s.sidebar.iter().enumerate() {
             let sr = side_rect(i);
-            let act = cur_loc == Some(loc);
+            let act = cur_loc == Some(loc) && label != "This PC";
             let hov = s.hover == HIT_SIDE_BASE - i as i32;
             if act {
                 round_rect_fill(mem, &sr, 5, pal.row_sel, None);
                 round_rect_fill(mem, &RECT { left: sr.left + 2, top: sr.top + 6, right: sr.left + 5, bottom: sr.bottom - 6 }, 2, pal.accent, None);
             } else if hov { round_rect_fill(mem, &sr, 5, pal.row_hov, None); }
-            let ic = match loc {
-                Location::Dir(p) if p.to_string_lossy().len() <= 3 => drv_icon,
-                _ => dir_icon,
+            let ic = if label == "This PC" {
+                pc_icon
+            } else if label == "Network" {
+                net_icon
+            } else if label == "Recycle Bin" {
+                bin_icon
+            } else if label == "Control Panel" {
+                cp_icon
+            } else {
+                match loc {
+                    Location::Dir(p) if p.to_string_lossy().len() <= 3 => drv_icon,
+                    _ => dir_icon,
+                }
             };
             if !ic.is_null() {
                 DrawIconEx(mem, sr.left + 10, sr.top + 5, ic, 16, 16, 0, null_mut(), DI_NORMAL);
@@ -1056,7 +1087,7 @@ unsafe fn paint(hwnd: HWND) {
 
             // Status bar
             let status_txt = match &tab.loc {
-                Location::Home => format!("{} pinned folders  |  {} drives", s.home_qa.len(), s.home_drives.len()),
+                Location::Home | Location::ShellUri(_) => format!("{} pinned folders  |  {} drives", s.home_qa.len(), s.home_drives.len()),
                 Location::Dir(_) => {
                     let sel_info = if tab.selected >= 0 {
                         tab.filtered.get(tab.selected as usize).and_then(|&ei| tab.entries.get(ei)).map(|e| {
@@ -1071,6 +1102,7 @@ unsafe fn paint(hwnd: HWND) {
         }
     });
 
+    for ic in [pc_icon, net_icon, bin_icon, cp_icon] { if !ic.is_null() { let _ = DestroyIcon(ic); } }
     BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
     for f in [f_ui, f_semi, f_hdr, f_small, f_mono] { DeleteObject(f as HGDIOBJ); }
     SelectObject(mem, old_bmp);
@@ -1326,7 +1358,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     STATE.with(|s| {
                         let mut s = s.borrow_mut();
                         if let Some(t) = s.tabs.get(s.active_tab) {
-                            s.input_buf = match &t.loc { Location::Home => String::new(), Location::Dir(p) => p.to_string_lossy().to_string() };
+                            s.input_buf = match &t.loc { Location::Home | Location::ShellUri(_) => String::new(), Location::Dir(p) => p.to_string_lossy().to_string() };
                         }
                         s.focus = FocusMode::Path;
                     });
@@ -1385,7 +1417,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let shift = (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
             if ctrl && vk == b'T' as u16 { open_new_tab(Location::Home); InvalidateRect(hwnd, null_mut(), FALSE); return 0; }
             if ctrl && vk == b'W' as u16 { STATE.with(|s| { let mut s = s.borrow_mut(); if s.tabs.len() > 1 { let i = s.active_tab; s.tabs.remove(i); if s.active_tab >= s.tabs.len() { s.active_tab = s.tabs.len() - 1; } } }); InvalidateRect(hwnd, null_mut(), FALSE); return 0; }
-            if ctrl && vk == b'L' as u16 { STATE.with(|s| { let mut s = s.borrow_mut(); if let Some(t) = s.tabs.get(s.active_tab) { s.input_buf = match &t.loc { Location::Home => String::new(), Location::Dir(p) => p.to_string_lossy().to_string() }; } s.focus = FocusMode::Path; }); InvalidateRect(hwnd, null_mut(), FALSE); return 0; }
+            if ctrl && vk == b'L' as u16 { STATE.with(|s| { let mut s = s.borrow_mut(); if let Some(t) = s.tabs.get(s.active_tab) { s.input_buf = match &t.loc { Location::Home | Location::ShellUri(_) => String::new(), Location::Dir(p) => p.to_string_lossy().to_string() }; } s.focus = FocusMode::Path; }); InvalidateRect(hwnd, null_mut(), FALSE); return 0; }
             if ctrl && shift && vk == b'N' as u16 { create_new_folder(hwnd); return 0; }
             if ctrl && vk == b'C' as u16 { cmd_action(hwnd, HIT_CMD_COPY); return 0; }
             if ctrl && vk == b'X' as u16 { cmd_action(hwnd, HIT_CMD_CUT); return 0; }
