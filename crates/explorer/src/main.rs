@@ -375,8 +375,28 @@ unsafe fn shell32_small_icon(idx: i32) -> HICON {
     if n > 0 && !small.is_null() { small } else { null_mut() }
 }
 
+unsafe fn path_small_icon(path: &Path) -> HICON {
+    let mut sfi: SHFILEINFOW = std::mem::zeroed();
+    if SHGetFileInfoW(
+        wide(&path.to_string_lossy()).as_ptr(),
+        0,
+        &mut sfi,
+        std::mem::size_of::<SHFILEINFOW>() as u32,
+        SHGFI_ICON | SHGFI_SMALLICON,
+    ) != 0
+    {
+        sfi.hIcon
+    } else {
+        null_mut()
+    }
+}
+
 unsafe fn load_places() -> (Vec<(String, Location)>, Vec<QaInfo>, Vec<DriveInfo>) {
     let mut side = vec![("Home".to_string(), Location::Home)];
+    let pics = user_sub("Pictures");
+    if pics.exists() {
+        side.push(("Gallery".to_string(), Location::Dir(pics.clone())));
+    }
     let mut qa = Vec::new();
     for label in ["Desktop", "Downloads", "Documents", "Pictures", "Music", "Videos"] {
         let p = user_sub(label);
@@ -384,6 +404,10 @@ unsafe fn load_places() -> (Vec<(String, Location)>, Vec<QaInfo>, Vec<DriveInfo>
             side.push((label.to_string(), Location::Dir(p.clone())));
             qa.push(QaInfo { label: label.to_string(), items: count_items_fast(&p), path: p });
         }
+    }
+    let shots = pics.join("Screenshots");
+    if shots.exists() {
+        side.push(("Screenshots".to_string(), Location::Dir(shots)));
     }
     side.push(("This PC".to_string(), Location::Home));
     let mut drives = Vec::new();
@@ -706,8 +730,8 @@ fn tab_rects(w: i32, count: usize) -> (Vec<(RECT, RECT)>, RECT) {
 }
 
 fn side_rect(i: usize) -> RECT {
-    let top = TAB_BAR_H + NAV_BAR_H + CMD_BAR_H + 10 + i as i32 * 30;
-    RECT { left: 8, top, right: SIDEBAR_W - 8, bottom: top + 27 }
+    let top = TAB_BAR_H + NAV_BAR_H + CMD_BAR_H + 8 + i as i32 * 27;
+    RECT { left: 8, top, right: SIDEBAR_W - 8, bottom: top + 25 }
 }
 
 fn col_bounds(w: i32) -> (i32, i32, i32) {
@@ -971,17 +995,40 @@ unsafe fn paint(hwnd: HWND) {
         SelectObject(mem, op);
         DeleteObject(dp as HGDIOBJ);
 
-        // Sidebar
+        // Sidebar matching Windows 11 Explorer layout: Home/Gallery | Pinned | Tree (This PC, Drives, Network, Linux, Recycle Bin)
         let cur_loc = s.tabs.get(s.active_tab).map(|t| &t.loc);
+        let div_p2 = CreatePen(PS_SOLID, 1, pal.border);
+        let op2 = SelectObject(mem, div_p2 as HGDIOBJ);
         for (i, (label, loc)) in s.sidebar.iter().enumerate() {
             let sr = side_rect(i);
-            let act = cur_loc == Some(loc) && label != "This PC";
+            if sr.bottom > h - STATUS_H { break; }
+            let is_top_sep = label == "Desktop" || label == "This PC";
+            if is_top_sep {
+                MoveToEx(mem, sr.left + 8, sr.top - 2, null_mut());
+                LineTo(mem, sr.right - 8, sr.top - 2);
+            }
+            let act = cur_loc == Some(loc) && label != "This PC" && label != "Gallery";
             let hov = s.hover == HIT_SIDE_BASE - i as i32;
             if act {
                 round_rect_fill(mem, &sr, 5, pal.row_sel, None);
                 round_rect_fill(mem, &RECT { left: sr.left + 2, top: sr.top + 6, right: sr.left + 5, bottom: sr.bottom - 6 }, 2, pal.accent, None);
             } else if hov { round_rect_fill(mem, &sr, 5, pal.row_hov, None); }
-            let ic = if label == "This PC" {
+
+            let is_drive = matches!(loc, Location::Dir(p) if p.to_string_lossy().len() <= 3);
+            let indent = if is_drive { 14 } else { 0 };
+            if label == "This PC" {
+                draw_text(mem, "⌄", &RECT { left: sr.left + 3, top: sr.top, right: sr.left + 15, bottom: sr.bottom }, f_small, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            } else if is_drive || label == "Network" || label == "Linux" {
+                draw_text(mem, "›", &RECT { left: sr.left + indent + 2, top: sr.top, right: sr.left + indent + 12, bottom: sr.bottom }, f_small, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            }
+
+            let custom_ic = match loc {
+                Location::Dir(p) if !is_drive && label != "Screenshots" => path_small_icon(p),
+                _ => null_mut(),
+            };
+            let ic = if !custom_ic.is_null() {
+                custom_ic
+            } else if label == "This PC" {
                 pc_icon
             } else if label == "Network" {
                 net_icon
@@ -991,17 +1038,22 @@ unsafe fn paint(hwnd: HWND) {
                 bin_icon
             } else if label == "Control Panel" {
                 cp_icon
+            } else if is_drive {
+                drv_icon
             } else {
-                match loc {
-                    Location::Dir(p) if p.to_string_lossy().len() <= 3 => drv_icon,
-                    _ => dir_icon,
-                }
+                dir_icon
             };
+            let ic_x = sr.left + indent + if label == "This PC" || is_drive || label == "Network" || label == "Linux" { 14 } else { 10 };
             if !ic.is_null() {
-                DrawIconEx(mem, sr.left + 10, sr.top + 5, ic, 16, 16, 0, null_mut(), DI_NORMAL);
+                DrawIconEx(mem, ic_x, sr.top + 5, ic, 16, 16, 0, null_mut(), DI_NORMAL);
             }
-            draw_text(mem, label, &RECT { left: sr.left + 32, top: sr.top, right: sr.right - 8, bottom: sr.bottom }, if act { f_semi } else { f_ui }, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+            if !custom_ic.is_null() {
+                let _ = DestroyIcon(custom_ic);
+            }
+            draw_text(mem, label, &RECT { left: ic_x + 22, top: sr.top, right: sr.right - 8, bottom: sr.bottom }, if act { f_semi } else { f_ui }, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
         }
+        SelectObject(mem, op2);
+        DeleteObject(div_p2 as HGDIOBJ);
 
         // Main pane
         if let Some(tab) = s.tabs.get(s.active_tab) {
@@ -1528,7 +1580,7 @@ fn main() {
         let hwnd = CreateWindowExW(
             0, cls.as_ptr(), wide("Ferrum Files").as_ptr(),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-            CW_USEDEFAULT, CW_USEDEFAULT, 980, 620,
+            CW_USEDEFAULT, CW_USEDEFAULT, 980, 660,
             null_mut(), null_mut(), hinst, null_mut(),
         );
         if hwnd.is_null() { return; }
