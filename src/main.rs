@@ -523,7 +523,13 @@ pub unsafe extern "system" fn flyout_wnd_proc(
         }
         WM_MOUSEWHEEL => {
             let delta = (((wparam >> 16) & 0xFFFF) as u16 as i16) as i32;
-            let _ = state::try_with_state(|st| flyout::on_wheel(st, delta));
+            let _ = state::try_with_state(|st| {
+                if bar::is_hovering_quick(st, hwnd) {
+                    quick::step_volume(st, delta);
+                } else {
+                    flyout::on_wheel(st, delta);
+                }
+            });
             0
         }
         WM_KEYDOWN => {
@@ -589,6 +595,7 @@ unsafe extern "system" fn controller_wnd_proc(
                         }
                         st.wifi = util::network_is_wifi();
                         st.refresh_tasks();
+                        quick::refresh_audio(st);
                         if st.quick.visible {
                             quick::refresh_battery(st);
                         }
@@ -866,6 +873,7 @@ fn main() {
         // Pick up the system palette and any icons the shell currently
         // promotes to its tray.
         theme::refresh();
+        state::with_state(|st| quick::refresh_audio(st));
         let _ = tray::refresh_inline();
         render_bars();
 

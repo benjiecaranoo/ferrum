@@ -43,6 +43,11 @@ pub const DOC: u8 = 25;
 pub const DOWNLOAD: u8 = 26;
 pub const GLOBE: u8 = 27;
 pub const USER_FOLDER: u8 = 28;
+pub const VOLUME_MUTE: u8 = 29;
+pub const BLUETOOTH: u8 = 30;
+pub const AIRPLANE: u8 = 31;
+pub const LEAF: u8 = 32;
+pub const CHEVRON_RIGHT: u8 = 33;
 
 const SUPERSAMPLE: i32 = 8;
 
@@ -124,6 +129,11 @@ unsafe fn rasterize(id: u8, size: i32, color: u32, opacity: u8) -> Vec<u8> {
         DOWNLOAD => draw_download(tmp.dc, white, c, c, big),
         GLOBE => draw_globe(tmp.dc, white, c, c, big),
         USER_FOLDER => draw_user_folder(tmp.dc, white, c, c, big),
+        VOLUME_MUTE => draw_volume_mute(tmp.dc, white, c, c, big),
+        BLUETOOTH => draw_bluetooth(tmp.dc, white, c, c, big),
+        AIRPLANE => draw_airplane(tmp.dc, white, c, c, big),
+        LEAF => draw_leaf(tmp.dc, white, c, c, big),
+        CHEVRON_RIGHT => draw_chevron_right(tmp.dc, white, c, c, big),
         _ => draw_placeholder(tmp.dc, white, c, c, big),
     }
 
@@ -1007,6 +1017,157 @@ unsafe fn draw_user_folder(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
     let hr = 0.08 * f;
     let hcy = cyf + 0.04 * f;
     Ellipse(hdc, fx(cxf - hr), fx(hcy - hr), fx(cxf + hr), fx(hcy + hr));
+
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen as HGDIOBJ);
+}
+
+/// Fluent outline muted speaker (speaker cone + small X on the right).
+unsafe fn draw_volume_mute(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
+    let f = s as f32;
+    let cxf = cx as f32;
+    let cyf = cy as f32;
+
+    let pts = [
+        POINT { x: fx(cxf - 0.469 * f), y: fx(cyf - 0.156 * f) },
+        POINT { x: fx(cxf - 0.219 * f), y: fx(cyf - 0.156 * f) },
+        POINT { x: fx(cxf - 0.094 * f), y: fx(cyf - 0.344 * f) },
+        POINT { x: fx(cxf - 0.094 * f), y: fx(cyf + 0.344 * f) },
+        POINT { x: fx(cxf - 0.219 * f), y: fx(cyf + 0.156 * f) },
+        POINT { x: fx(cxf - 0.469 * f), y: fx(cyf + 0.156 * f) },
+    ];
+    let pen = CreatePen(PS_SOLID, ((f * 0.068).round() as i32).max(2), color);
+    let old_pen = SelectObject(hdc, pen as HGDIOBJ);
+    let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
+    Polygon(hdc, pts.as_ptr(), pts.len() as i32);
+
+    // X mark right of the speaker cone.
+    let x1 = cxf + 0.08 * f;
+    let x2 = cxf + 0.38 * f;
+    let y1 = cyf - 0.15 * f;
+    let y2 = cyf + 0.15 * f;
+    MoveToEx(hdc, fx(x1), fx(y1), std::ptr::null_mut());
+    LineTo(hdc, fx(x2), fx(y2));
+    MoveToEx(hdc, fx(x2), fx(y1), std::ptr::null_mut());
+    LineTo(hdc, fx(x1), fx(y2));
+
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen as HGDIOBJ);
+}
+
+/// Crisp Fluent Bluetooth rune.
+unsafe fn draw_bluetooth(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
+    let f = s as f32;
+    let cxf = cx as f32;
+    let cyf = cy as f32;
+    let pen = CreatePen(PS_SOLID, ((f * 0.075).round() as i32).max(2), color);
+    let old_pen = SelectObject(hdc, pen as HGDIOBJ);
+    let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
+
+    let top = cyf - 0.36 * f;
+    let bot = cyf + 0.36 * f;
+    let lx = cxf - 0.22 * f;
+    let rx = cxf + 0.22 * f;
+    let mid_up = cyf - 0.18 * f;
+    let mid_dn = cyf + 0.18 * f;
+
+    MoveToEx(hdc, fx(lx), fx(mid_up), std::ptr::null_mut());
+    LineTo(hdc, fx(rx), fx(mid_dn));
+    LineTo(hdc, fx(cxf), fx(bot));
+    LineTo(hdc, fx(cxf), fx(top));
+    LineTo(hdc, fx(rx), fx(mid_up));
+    LineTo(hdc, fx(lx), fx(mid_dn));
+
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen as HGDIOBJ);
+}
+
+/// Crisp Fluent airplane silhouette.
+unsafe fn draw_airplane(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
+    let f = s as f32;
+    let cxf = cx as f32;
+    let cyf = cy as f32;
+    let pen = CreatePen(PS_SOLID, ((f * 0.068).round() as i32).max(2), color);
+    let old_pen = SelectObject(hdc, pen as HGDIOBJ);
+    let brush = CreateSolidBrush(color);
+    let old_brush = SelectObject(hdc, brush as HGDIOBJ);
+
+    let pts = [
+        // Nose
+        POINT { x: fx(cxf + 0.00 * f), y: fx(cyf - 0.38 * f) },
+        // Right upper fuselage
+        POINT { x: fx(cxf + 0.07 * f), y: fx(cyf - 0.12 * f) },
+        // Right wing tip
+        POINT { x: fx(cxf + 0.38 * f), y: fx(cyf + 0.06 * f) },
+        POINT { x: fx(cxf + 0.38 * f), y: fx(cyf + 0.14 * f) },
+        POINT { x: fx(cxf + 0.07 * f), y: fx(cyf + 0.04 * f) },
+        // Right lower fuselage
+        POINT { x: fx(cxf + 0.06 * f), y: fx(cyf + 0.24 * f) },
+        // Right tail
+        POINT { x: fx(cxf + 0.19 * f), y: fx(cyf + 0.33 * f) },
+        POINT { x: fx(cxf + 0.19 * f), y: fx(cyf + 0.39 * f) },
+        POINT { x: fx(cxf + 0.00 * f), y: fx(cyf + 0.33 * f) },
+        // Left tail
+        POINT { x: fx(cxf - 0.19 * f), y: fx(cyf + 0.39 * f) },
+        POINT { x: fx(cxf - 0.19 * f), y: fx(cyf + 0.33 * f) },
+        POINT { x: fx(cxf - 0.06 * f), y: fx(cyf + 0.24 * f) },
+        // Left lower fuselage
+        POINT { x: fx(cxf - 0.07 * f), y: fx(cyf + 0.04 * f) },
+        // Left wing tip
+        POINT { x: fx(cxf - 0.38 * f), y: fx(cyf + 0.14 * f) },
+        POINT { x: fx(cxf - 0.38 * f), y: fx(cyf + 0.06 * f) },
+        POINT { x: fx(cxf - 0.07 * f), y: fx(cyf - 0.12 * f) },
+    ];
+    Polygon(hdc, pts.as_ptr(), pts.len() as i32);
+
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    DeleteObject(brush as HGDIOBJ);
+    DeleteObject(pen as HGDIOBJ);
+}
+
+/// Fluent outline energy-saver leaf.
+unsafe fn draw_leaf(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
+    let f = s as f32;
+    let cxf = cx as f32;
+    let cyf = cy as f32;
+    let pen = CreatePen(PS_SOLID, ((f * 0.072).round() as i32).max(2), color);
+    let old_pen = SelectObject(hdc, pen as HGDIOBJ);
+    let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
+
+    let pts = [
+        POINT { x: fx(cxf - 0.26 * f), y: fx(cyf + 0.26 * f) },
+        POINT { x: fx(cxf - 0.30 * f), y: fx(cyf - 0.06 * f) },
+        POINT { x: fx(cxf - 0.08 * f), y: fx(cyf - 0.28 * f) },
+        POINT { x: fx(cxf + 0.30 * f), y: fx(cyf - 0.30 * f) },
+        POINT { x: fx(cxf + 0.26 * f), y: fx(cyf + 0.08 * f) },
+        POINT { x: fx(cxf + 0.02 * f), y: fx(cyf + 0.28 * f) },
+    ];
+    Polygon(hdc, pts.as_ptr(), pts.len() as i32);
+    // Mid-vein.
+    MoveToEx(hdc, fx(cxf - 0.32 * f), fx(cyf + 0.32 * f), std::ptr::null_mut());
+    LineTo(hdc, fx(cxf + 0.14 * f), fx(cyf - 0.14 * f));
+
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen as HGDIOBJ);
+}
+
+/// Small right-pointing chevron (›) for Quick Settings rows.
+unsafe fn draw_chevron_right(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
+    let f = s as f32;
+    let cxf = cx as f32;
+    let cyf = cy as f32;
+    let pen = CreatePen(PS_SOLID, ((f * 0.085).round() as i32).max(2), color);
+    let old_pen = SelectObject(hdc, pen as HGDIOBJ);
+    let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
+
+    MoveToEx(hdc, fx(cxf - 0.12 * f), fx(cyf - 0.26 * f), std::ptr::null_mut());
+    LineTo(hdc, fx(cxf + 0.14 * f), fx(cyf));
+    LineTo(hdc, fx(cxf - 0.12 * f), fx(cyf + 0.26 * f));
 
     SelectObject(hdc, old_brush);
     SelectObject(hdc, old_pen);

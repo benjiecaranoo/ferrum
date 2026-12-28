@@ -38,22 +38,31 @@ const HOVER_NONE: i32 = -1;
 const HOVER_BRIGHT: i32 = -2;
 const HOVER_VOLUME: i32 = -3;
 const HOVER_SETTINGS: i32 = -4;
+const HOVER_MUTE: i32 = -5;
+const HOVER_SOUND_OUT: i32 = -6;
 
 const DRAG_NONE: i32 = 0;
 const DRAG_BRIGHT: i32 = 1;
 const DRAG_VOLUME: i32 = 2;
 
+const TILE_COUNT: usize = 6;
+
 pub enum QuickAction {
     None,
     Settings,
+    OpenUri(&'static str),
 }
 
 struct Layout {
-    tiles: [RECT; 3],
+    tiles: [RECT; TILE_COUNT],
+    tile_labels: [RECT; TILE_COUNT],
     bright: RECT,
     bright_track: RECT,
     volume: RECT,
+    volume_mute: RECT,
     volume_track: RECT,
+    sound_out: RECT,
+    divider_y: i32,
     settings: RECT,
     footer_text: RECT,
 }
@@ -126,9 +135,16 @@ unsafe extern "system" fn wnd_proc(
         WM_LBUTTONDOWN => {
             let (x, y) = point(lparam);
             let action = try_with_state(|st| on_left_down(st, x, y));
-            if let Some(QuickAction::Settings) = action {
-                try_with_state(|st| hide(st));
-                open_uri("ms-settings:");
+            match action {
+                Some(QuickAction::Settings) => {
+                    try_with_state(|st| hide(st));
+                    open_uri("ms-settings:");
+                }
+                Some(QuickAction::OpenUri(uri)) => {
+                    try_with_state(|st| hide(st));
+                    open_uri(uri);
+                }
+                _ => {}
             }
             0
         }
@@ -200,98 +216,141 @@ fn scale_of(st: &AppState) -> f64 {
         .max(0.5)
 }
 
+fn empty_rect() -> RECT {
+    RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    }
+}
+
 fn panel_height(scale: f64, show_bright: bool, show_volume: bool) -> i32 {
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
-    let mut h = 12 + 56;
+    // Top pad + 2 rows of (48 tile + 22 label) + row gap + sliders + footer
+    let mut h = 20 + 70 + 12 + 70 + 16;
     if show_bright {
-        h += 8 + 40;
+        h += 40 + 10;
     }
     if show_volume {
-        h += 8 + 40;
+        h += 40 + 14;
     }
-    h += 8 + 36 + 12;
+    // 1 px divider + 48 px footer bar
+    h += 1 + 48;
     px(h)
 }
 
-fn track_of(scale: f64, pill: &RECT) -> RECT {
+fn track_of(scale: f64, row: &RECT, right_reserve: i32) -> RECT {
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
-    let cy = (pill.top + pill.bottom) / 2;
+    let cy = (row.top + row.bottom) / 2;
     RECT {
-        left: pill.left + px(44),
+        left: row.left + px(42),
         top: cy - px(2),
-        right: pill.right - px(16),
+        right: row.right - px(right_reserve),
         bottom: cy + px(2),
     }
 }
 
 fn compute_layout(width: i32, scale: f64, show_bright: bool, show_volume: bool) -> Layout {
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
-    let height = panel_height(scale, show_bright, show_volume);
-    let margin = px(12);
-    let gap = px(8);
-    let tile_h = px(56);
-    let tile_w = ((width - margin * 2 - gap * 2) / 3).max(px(40));
-    let top = px(12);
-    let mut tiles: [RECT; 3] = [
-        RECT { left: 0, top: 0, right: 0, bottom: 0 },
-        RECT { left: 0, top: 0, right: 0, bottom: 0 },
-        RECT { left: 0, top: 0, right: 0, bottom: 0 },
-    ];
-    for i in 0..3 {
-        let left = margin + i as i32 * (tile_w + gap);
+    let margin = px(20);
+    let col_gap = px(12);
+    let row_gap = px(12);
+    let tile_h = px(48);
+    let label_h = px(22);
+    let tile_w = ((width - margin * 2 - col_gap * 2) / 3).max(px(64));
+
+    let mut tiles = [empty_rect(); TILE_COUNT];
+    let mut tile_labels = [empty_rect(); TILE_COUNT];
+    for i in 0..TILE_COUNT {
+        let col = (i % 3) as i32;
+        let row = (i / 3) as i32;
+        let left = margin + col * (tile_w + col_gap);
+        let top = px(20) + row * (tile_h + label_h + row_gap);
         tiles[i] = RECT {
             left,
             top,
             right: left + tile_w,
             bottom: top + tile_h,
         };
+        tile_labels[i] = RECT {
+            left: left - px(4),
+            top: top + tile_h + px(2),
+            right: left + tile_w + px(4),
+            bottom: top + tile_h + label_h,
+        };
     }
-    let mut y = top + tile_h + gap;
-    let pill_h = px(40);
-    let mut bright = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    let mut bright_track = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+
+    let mut y = px(20) + (tile_h + label_h) * 2 + row_gap + px(16);
+    let row_h = px(40);
+
+    let mut bright = empty_rect();
+    let mut bright_track = empty_rect();
     if show_bright {
         bright = RECT {
             left: margin,
             top: y,
             right: width - margin,
-            bottom: y + pill_h,
+            bottom: y + row_h,
         };
-        bright_track = track_of(scale, &bright);
-        y += pill_h + gap;
+        bright_track = track_of(scale, &bright, 10);
+        y += row_h + px(10);
     }
-    let mut volume = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    let mut volume_track = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+
+    let mut volume = empty_rect();
+    let mut volume_mute = empty_rect();
+    let mut volume_track = empty_rect();
+    let mut sound_out = empty_rect();
     if show_volume {
         volume = RECT {
             left: margin,
             top: y,
             right: width - margin,
-            bottom: y + pill_h,
+            bottom: y + row_h,
         };
-        volume_track = track_of(scale, &volume);
-        y += pill_h + gap;
+        volume_mute = RECT {
+            left: volume.left,
+            top: volume.top + px(4),
+            right: volume.left + px(32),
+            bottom: volume.bottom - px(4),
+        };
+        sound_out = RECT {
+            left: volume.right - px(32),
+            top: volume.top + px(4),
+            right: volume.right,
+            bottom: volume.bottom - px(4),
+        };
+        volume_track = track_of(scale, &volume, 42);
+        y += row_h + px(14);
     }
-    let btn = px(36);
+
+    let divider_y = y;
+    let footer_top = divider_y + 1;
+    let footer_h = px(48);
+    let btn = px(32);
     let settings = RECT {
         left: width - margin - btn,
-        top: y,
+        top: footer_top + (footer_h - btn) / 2,
         right: width - margin,
-        bottom: y + btn,
+        bottom: footer_top + (footer_h + btn) / 2,
     };
     let footer_text = RECT {
-        left: margin + px(4),
-        top: y,
+        left: margin + px(2),
+        top: footer_top,
         right: settings.left - px(8),
-        bottom: y + btn,
+        bottom: footer_top + footer_h,
     };
-    let _ = height;
+
     Layout {
         tiles,
+        tile_labels,
         bright,
         bright_track,
         volume,
+        volume_mute,
         volume_track,
+        sound_out,
+        divider_y,
         settings,
         footer_text,
     }
@@ -313,7 +372,7 @@ unsafe fn layout_for(hwnd: HWND, st: &AppState) -> Option<(i32, i32, Layout)> {
 }
 
 fn hit(lay: &Layout, st: &AppState, x: i32, y: i32) -> i32 {
-    for i in 0..3 {
+    for i in 0..TILE_COUNT {
         if point_in(&lay.tiles[i], x, y) {
             return i as i32;
         }
@@ -321,8 +380,16 @@ fn hit(lay: &Layout, st: &AppState, x: i32, y: i32) -> i32 {
     if st.quick.brightness_ok && point_in(&lay.bright, x, y) {
         return HOVER_BRIGHT;
     }
-    if st.quick.audio_ok && point_in(&lay.volume, x, y) {
-        return HOVER_VOLUME;
+    if st.quick.audio_ok {
+        if point_in(&lay.volume_mute, x, y) {
+            return HOVER_MUTE;
+        }
+        if point_in(&lay.sound_out, x, y) {
+            return HOVER_SOUND_OUT;
+        }
+        if point_in(&lay.volume, x, y) {
+            return HOVER_VOLUME;
+        }
     }
     if point_in(&lay.settings, x, y) {
         return HOVER_SETTINGS;
@@ -333,6 +400,14 @@ fn hit(lay: &Layout, st: &AppState, x: i32, y: i32) -> i32 {
 fn slider_value(track: &RECT, x: i32) -> f32 {
     let w = (track.right - track.left).max(1);
     ((x - track.left) as f32 / w as f32).clamp(0.0, 1.0)
+}
+
+unsafe fn repaint_bars(st: &AppState) {
+    for bar in &st.bars {
+        if !bar.hwnd.is_null() {
+            InvalidateRect(bar.hwnd, null_mut(), FALSE);
+        }
+    }
 }
 
 unsafe fn apply_slider(st: &mut AppState, brightness: bool, v: f32) {
@@ -346,8 +421,32 @@ unsafe fn apply_slider(st: &mut AppState, brightness: bool, v: f32) {
             st.quick.muted = false;
         }
         set_audio_volume(v);
+        repaint_bars(st);
     }
     InvalidateRect(st.quick.hwnd, null_mut(), FALSE);
+}
+
+/// Adjust master volume in 4% steps from a taskbar mouse-wheel scroll.
+pub unsafe fn step_volume(st: &mut AppState, delta: i32) {
+    let (vol, muted, ok) = read_audio();
+    if !ok {
+        return;
+    }
+    let dir = if delta > 0 { 1.0f32 } else { -1.0f32 };
+    let next = (vol + dir * 0.04).clamp(0.0, 1.0);
+    st.quick.audio_ok = true;
+    st.quick.volume = next;
+    if muted && delta > 0 {
+        set_audio_mute(false);
+        st.quick.muted = false;
+    } else {
+        st.quick.muted = muted;
+    }
+    set_audio_volume(next);
+    if st.quick.visible && !st.quick.hwnd.is_null() {
+        InvalidateRect(st.quick.hwnd, null_mut(), FALSE);
+    }
+    repaint_bars(st);
 }
 
 pub fn toggle(st: &mut AppState, bar_index: usize) {
@@ -393,6 +492,10 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
     }
     crate::widgets::hide(st);
     crate::search::hide(st);
+    crate::start::hide(st);
+    crate::flyout::hide(st);
+    crate::tray::dismiss(st);
+    crate::jump::dismiss(st);
     refresh_state(st);
     st.quick.bar = bar_index;
     st.quick.hover = HOVER_NONE;
@@ -413,12 +516,12 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
     if max_x >= min_x {
         x = x.clamp(min_x, max_x);
     }
-    let mut y = bar_rect.top - height - px(8);
+    let mut y = bar_rect.top - height - px(12);
     if y < work.top + px(8) {
         y = work.top + px(8);
     }
 
-    let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, px(8) * 2, px(8) * 2);
+    let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, px(12) * 2, px(12) * 2);
     if !region.is_null() {
         SetWindowRgn(st.quick.hwnd, region, TRUE);
     }
@@ -427,6 +530,29 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
     SetForegroundWindow(st.quick.hwnd);
     SetFocus(st.quick.hwnd);
     InvalidateRect(st.quick.hwnd, null_mut(), FALSE);
+}
+
+pub fn refresh_audio(st: &mut AppState) {
+    let old_vol = st.quick.volume;
+    let old_muted = st.quick.muted;
+    let (vol, muted, audio_ok) = unsafe { read_audio() };
+    st.quick.audio_ok = audio_ok;
+    if audio_ok {
+        st.quick.volume = vol;
+        st.quick.muted = muted;
+        let icon_changed = (old_muted != muted)
+            || ((old_vol <= 0.001) != (vol <= 0.001));
+        if icon_changed {
+            unsafe {
+                repaint_bars(st);
+            }
+        }
+        if st.quick.visible && ((old_vol - vol).abs() > 0.005 || old_muted != muted) {
+            unsafe {
+                InvalidateRect(st.quick.hwnd, null_mut(), FALSE);
+            }
+        }
+    }
 }
 
 pub fn refresh_state(st: &mut AppState) {
@@ -521,21 +647,29 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> QuickAction {
                     st.quick.wifi_on = target;
                 }
                 InvalidateRect(hwnd, null_mut(), FALSE);
+            } else {
+                return QuickAction::OpenUri("ms-settings:network");
             }
         }
-        1 => {
-            if st.quick.audio_ok {
-                let mute = !st.quick.muted;
-                set_audio_mute(mute);
-                st.quick.muted = mute;
-                InvalidateRect(hwnd, null_mut(), FALSE);
-            }
-        }
-        2 => {
+        1 => return QuickAction::OpenUri("ms-settings:bluetooth"),
+        2 => return QuickAction::OpenUri("ms-settings:network-airplanemode"),
+        3 => return QuickAction::OpenUri("ms-settings:powersleep"),
+        4 => return QuickAction::OpenUri("ms-settings:nightlight"),
+        5 => {
             st.flyout.dnd = !st.flyout.dnd;
             st.save_settings();
             InvalidateRect(hwnd, null_mut(), FALSE);
         }
+        HOVER_MUTE => {
+            if st.quick.audio_ok {
+                let mute = !st.quick.muted;
+                set_audio_mute(mute);
+                st.quick.muted = mute;
+                repaint_bars(st);
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            }
+        }
+        HOVER_SOUND_OUT => return QuickAction::OpenUri("ms-settings:sound"),
         HOVER_BRIGHT => {
             if st.quick.brightness_ok {
                 st.quick.drag = DRAG_BRIGHT;
@@ -898,16 +1032,6 @@ unsafe fn draw_text_flags(
     SetTextColor(dc, old_color);
 }
 
-unsafe fn fill_ellipse(dc: HDC, rect: &RECT, color: u32) {
-    let brush = CreateSolidBrush(color);
-    let old_b = SelectObject(dc, brush as HGDIOBJ);
-    let old_p = SelectObject(dc, GetStockObject(NULL_PEN) as HGDIOBJ);
-    Ellipse(dc, rect.left, rect.top, rect.right, rect.bottom);
-    SelectObject(dc, old_p);
-    SelectObject(dc, old_b);
-    DeleteObject(brush as HGDIOBJ);
-}
-
 unsafe fn make_font(pt: i32, dpi: i32, weight: i32, face: &str) -> HFONT {
     let face_w = wide(face);
     CreateFontW(
@@ -929,43 +1053,100 @@ unsafe fn make_font(pt: i32, dpi: i32, weight: i32, face: &str) -> HFONT {
 }
 
 unsafe fn draw_slider(
-    dc: HDC,
     canvas: &mut Canvas,
-    pill: &RECT,
+    row: &RECT,
     track: &RECT,
+    icon_rect: Option<&RECT>,
+    out_rect: Option<&RECT>,
     value: f32,
     glyph_id: u8,
-    hot: bool,
+    hover: i32,
+    slider_hover: i32,
     accent: u32,
     scale: f64,
 ) {
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
     let th = crate::theme::current();
-    let base = if hot {
-        mix(th.slider_pill, th.text, 0.06)
+    let cy = (row.top + row.bottom) / 2;
+
+    if let Some(ir) = icon_rect {
+        if hover == HOVER_MUTE {
+            canvas.blend_round_rect(
+                ir,
+                px(4),
+                rgb(255, 255, 255),
+                if th.light { 0.55 } else { 0.085 },
+            );
+        }
+        glyphs::paint(
+            canvas,
+            glyph_id,
+            (ir.left + ir.right) / 2,
+            (ir.top + ir.bottom) / 2,
+            px(18),
+            th.text,
+        );
     } else {
-        th.slider_pill
-    };
-    fill_round_rect(dc, pill, px(18), base);
-    let cy = (pill.top + pill.bottom) / 2;
-    glyphs::paint(canvas, glyph_id, pill.left + px(20), cy, px(16), th.text);
-    fill_round_rect(dc, track, px(2), th.slider_track);
+        glyphs::paint(canvas, glyph_id, row.left + px(16), cy, px(18), th.text);
+    }
+
+    if let Some(orr) = out_rect {
+        if hover == HOVER_SOUND_OUT {
+            canvas.blend_round_rect(
+                orr,
+                px(4),
+                rgb(255, 255, 255),
+                if th.light { 0.55 } else { 0.085 },
+            );
+        }
+        glyphs::paint(
+            canvas,
+            glyphs::CHEVRON_RIGHT,
+            (orr.left + orr.right) / 2,
+            (orr.top + orr.bottom) / 2,
+            px(14),
+            if hover == HOVER_SOUND_OUT { th.text } else { th.text_secondary },
+        );
+    }
+
+    // Thin Fluent 2 track
+    canvas.blend_round_rect(
+        track,
+        px(2),
+        if th.light { rgb(120, 120, 120) } else { rgb(255, 255, 255) },
+        if th.light { 0.35 } else { 0.24 },
+    );
     let knob_x = track.left as f32 + value.clamp(0.0, 1.0) * (track.right - track.left) as f32;
-    let fill_rect = RECT {
-        left: track.left,
-        top: track.top,
-        right: (knob_x.round() as i32).max(track.left + px(4)),
-        bottom: track.bottom,
-    };
-    fill_round_rect(dc, &fill_rect, px(2), accent);
-    let r = px(8);
-    let knob = RECT {
-        left: knob_x.round() as i32 - r,
+    if value > 0.005 {
+        let fill_rect = RECT {
+            left: track.left,
+            top: track.top,
+            right: (knob_x.round() as i32).max(track.left + px(4)),
+            bottom: track.bottom,
+        };
+        canvas.blend_round_rect(&fill_rect, px(2), accent, 1.0);
+    }
+
+    // Fluent 2 anti-aliased double-ring slider thumb
+    let r = px(10);
+    let kx = knob_x.round() as i32;
+    let outer = RECT {
+        left: kx - r,
         top: cy - r,
-        right: knob_x.round() as i32 + r,
+        right: kx + r,
         bottom: cy + r,
     };
-    fill_ellipse(dc, &knob, th.slider_knob);
+    let thumb_bg = if th.light { rgb(255, 255, 255) } else { rgb(69, 69, 69) };
+    canvas.blend_round_rect(&outer, r, thumb_bg, 1.0);
+    canvas.stroke_round_rect_aa(&outer, r, rgb(0, 0, 0), if th.light { 0.14 } else { 0.35 });
+    let ir = if hover == slider_hover { px(6) } else { px(5) };
+    let inner = RECT {
+        left: kx - ir,
+        top: cy - ir,
+        right: kx + ir,
+        bottom: cy + ir,
+    };
+    canvas.blend_round_rect(&inner, ir, accent, 1.0);
 }
 
 pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
@@ -996,47 +1177,66 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let th = crate::theme::current();
     let accent = th.accent;
 
-    let font = make_font(9, dpi, 400, "Segoe UI");
+    let label_font = make_font(9, dpi, 400, "Segoe UI");
 
-    canvas.paint_acrylic_panel(hwnd, &client, px(8), 0.78, 0.84);
+    canvas.paint_acrylic_panel(hwnd, &client, px(12), 0.80, 0.86);
 
-    // Quick tiles: Wi-Fi, Mute, Focus.
-    for i in 0..3 {
+    // 3x2 Windows 11 Quick Settings tiles with labels underneath.
+    for i in 0..TILE_COUNT {
         let rect = lay.tiles[i];
         let (active, enabled, label, glyph_id) = match i {
             0 => (
-                st.quick.wifi_on,
-                st.quick.wifi_available,
-                if st.quick.wifi_on { "Wi-Fi" } else { "Wi-Fi off" }.to_string(),
-                glyphs::WIFI,
-            ),
-            1 => (
-                st.quick.muted,
-                st.quick.audio_ok,
-                if st.quick.muted { "Muted" } else { "Mute" }.to_string(),
-                glyphs::VOLUME,
-            ),
-            _ => (
-                st.flyout.dnd,
+                st.quick.wifi_on || (!st.quick.wifi_available && !st.wifi),
                 true,
-                "Focus".to_string(),
-                glyphs::MOON,
+                if st.quick.wifi_available {
+                    "Wi-Fi"
+                } else {
+                    "Ethernet"
+                },
+                if st.quick.wifi_available {
+                    glyphs::WIFI
+                } else {
+                    glyphs::ETHERNET
+                },
             ),
+            1 => (false, true, "Bluetooth", glyphs::BLUETOOTH),
+            2 => (false, true, "Airplane mode", glyphs::AIRPLANE),
+            3 => (false, true, "Energy saver", glyphs::LEAF),
+            4 => (false, true, "Night light", glyphs::SUN),
+            _ => (st.flyout.dnd, true, "Do not disturb", glyphs::MOON),
         };
         let hovered = st.quick.hover == i as i32 && enabled;
-        let base = if !enabled {
-            th.panel_tile_disabled
-        } else if active {
-            accent
+        if active {
+            let fill = if hovered {
+                mix(accent, rgb(255, 255, 255), 0.10)
+            } else {
+                accent
+            };
+            canvas.blend_round_rect(&rect, px(6), fill, 1.0);
+            canvas.stroke_round_rect_aa(&rect, px(6), rgb(255, 255, 255), 0.12);
         } else {
-            th.panel_tile
-        };
-        let fill = if hovered {
-            mix(base, th.text, 0.16)
-        } else {
-            base
-        };
-        fill_round_rect(dc, &rect, px(8), fill);
+            let fill_alpha = if !enabled {
+                0.03
+            } else if hovered {
+                if th.light { 0.82 } else { 0.11 }
+            } else if th.light {
+                0.55
+            } else {
+                0.06
+            };
+            canvas.blend_round_rect(
+                &rect,
+                px(6),
+                if th.light { rgb(255, 255, 255) } else { rgb(255, 255, 255) },
+                fill_alpha,
+            );
+            canvas.stroke_round_rect_aa(
+                &rect,
+                px(6),
+                rgb(255, 255, 255),
+                if th.light { 0.55 } else { 0.08 },
+            );
+        }
         let fg = if !enabled {
             th.text_dim
         } else if active {
@@ -1044,96 +1244,109 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         } else {
             th.text
         };
+        let cx = (rect.left + rect.right) / 2;
         let cy = (rect.top + rect.bottom) / 2;
-        let gx = rect.left + px(20);
-        glyphs::paint(&mut canvas, glyph_id, gx, cy, px(20), fg);
-        let mut lr = RECT {
-            left: rect.left + px(36),
-            top: rect.top,
-            right: rect.right - px(6),
-            bottom: rect.bottom,
-        };
+        glyphs::paint(&mut canvas, glyph_id, cx, cy, px(18), fg);
+
+        let mut lr = lay.tile_labels[i];
         draw_text_flags(
             dc,
-            &label,
+            label,
             &mut lr,
-            font,
-            fg,
-            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+            label_font,
+            th.text,
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS,
         );
     }
 
-    // Sliders: brightness above volume, as in Windows 11.
+    // Sliders: brightness above volume, matching Windows 11.
     if st.quick.brightness_ok {
-        let hot = st.quick.hover == HOVER_BRIGHT || st.quick.drag == DRAG_BRIGHT;
         draw_slider(
-            dc,
             &mut canvas,
             &lay.bright,
             &lay.bright_track,
+            None,
+            None,
             st.quick.brightness,
             glyphs::SUN,
-            hot,
+            st.quick.hover,
+            HOVER_BRIGHT,
             accent,
             scale,
         );
     }
     if st.quick.audio_ok {
-        let hot = st.quick.hover == HOVER_VOLUME || st.quick.drag == DRAG_VOLUME;
+        let vol_glyph = if st.quick.muted || st.quick.volume <= 0.001 {
+            glyphs::VOLUME_MUTE
+        } else {
+            glyphs::VOLUME
+        };
         draw_slider(
-            dc,
             &mut canvas,
             &lay.volume,
             &lay.volume_track,
-            st.quick.volume,
-            glyphs::VOLUME,
-            hot,
+            Some(&lay.volume_mute),
+            Some(&lay.sound_out),
+            if st.quick.muted { 0.0 } else { st.quick.volume },
+            vol_glyph,
+            st.quick.hover,
+            HOVER_VOLUME,
             accent,
             scale,
         );
     }
 
-    // Footer: battery text and the Settings button.
-    let battery = if st.quick.battery_percent >= 0 {
+    // 1 px footer separator line.
+    canvas.blend_hline(
+        0,
+        width,
+        lay.divider_y,
+        rgb(255, 255, 255),
+        if th.light { 0.14 } else { 0.07 },
+    );
+
+    // Footer: battery readout (or live network status) and Settings gear.
+    let status = if st.quick.battery_percent >= 0 {
         if st.quick.battery_charging {
-            format!("Battery {}% - charging", st.quick.battery_percent)
+            format!("{}% · Charging", st.quick.battery_percent)
         } else {
-            format!("Battery {}%", st.quick.battery_percent)
+            format!("{}%", st.quick.battery_percent)
         }
+    } else if st.wifi {
+        "Wi-Fi".to_string()
     } else {
-        String::new()
+        "Ethernet".to_string()
     };
     let mut tr = lay.footer_text;
     draw_text_flags(
         dc,
-        &battery,
+        &status,
         &mut tr,
-        font,
+        label_font,
         th.text_secondary,
         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
     );
     let gear_hover = st.quick.hover == HOVER_SETTINGS;
     if gear_hover {
-        let r = RECT {
-            left: lay.settings.left + px(2),
-            top: lay.settings.top + px(2),
-            right: lay.settings.right - px(2),
-            bottom: lay.settings.bottom - px(2),
-        };
-        fill_round_rect(dc, &r, px(14), mix(th.panel_bg, th.text, 0.08));
+        canvas.blend_round_rect(
+            &lay.settings,
+            px(4),
+            rgb(255, 255, 255),
+            if th.light { 0.55 } else { 0.085 },
+        );
     }
     glyphs::paint(
         &mut canvas,
         glyphs::GEAR,
         (lay.settings.left + lay.settings.right) / 2,
         (lay.settings.top + lay.settings.bottom) / 2,
-        px(18),
+        px(16),
         if gear_hover { th.text } else { th.text_secondary },
     );
 
     BitBlt(hdc, 0, 0, width, height, dc, 0, 0, SRCCOPY);
     drop(canvas);
 
-    DeleteObject(font as HGDIOBJ);
+    DeleteObject(label_font as HGDIOBJ);
     EndPaint(hwnd, &ps);
 }

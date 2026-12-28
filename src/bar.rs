@@ -101,7 +101,17 @@ fn hover_tip_text(st: &AppState, h: Hover) -> String {
         Hover::TaskView => "Task View".to_string(),
         Hover::Widgets => "Widgets".to_string(),
         Hover::Chevron => "Show hidden icons".to_string(),
-        Hover::Quick => if st.wifi { "Wi-Fi & volume" } else { "Network & volume" }.to_string(),
+        Hover::Quick => {
+            let net = if st.wifi { "Wi-Fi" } else { "Ethernet" };
+            let vol = if !st.quick.audio_ok {
+                "Speakers".to_string()
+            } else if st.quick.muted || st.quick.volume <= 0.001 {
+                "Speakers: Muted".to_string()
+            } else {
+                format!("Speakers: {}%", (st.quick.volume * 100.0).round() as i32)
+            };
+            format!("{} · {}", net, vol)
+        }
         Hover::Clock => unsafe {
             let mut now: SYSTEMTIME = std::mem::zeroed();
             GetLocalTime(&mut now);
@@ -747,6 +757,12 @@ pub unsafe fn show_clock_menu(bar_index: usize) -> bool {
         }
         _ => false,
     }
+}
+
+pub fn is_hovering_quick(st: &AppState, hwnd: HWND) -> bool {
+    st.bars
+        .iter()
+        .any(|b| b.hwnd == hwnd && matches!(b.hover, Hover::Quick))
 }
 
 /// Right-click menu for Quick Settings (Network & Volume).
@@ -1422,9 +1438,14 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 th.text,
             );
         }
+        let vol_glyph = if st.quick.muted || (st.quick.audio_ok && st.quick.volume <= 0.001) {
+            glyphs::VOLUME_MUTE
+        } else {
+            glyphs::VOLUME
+        };
         glyphs::paint(
             &mut canvas,
-            glyphs::VOLUME,
+            vol_glyph,
             cx + gap,
             height / 2,
             px(16),
