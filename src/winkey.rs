@@ -118,9 +118,6 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 let target = TARGET.load(Ordering::Relaxed);
                 if win_snip {
                     release_win_masked(vk, kb.scanCode);
-                    if target != 0 {
-                        PostMessageW(target as HWND, WM_WINKEY_SNIP, 0, 0);
-                    }
                     return 1;
                 }
                 if win_s {
@@ -152,15 +149,23 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
             }
         } else if down {
             if WIN_VK.load(Ordering::Relaxed) != 0 {
-                if (vk == VK_S_CODE && WIN_S.load(Ordering::Relaxed))
+                if (vk == VK_S_CODE && (WIN_S.load(Ordering::Relaxed) || WIN_SNIP.load(Ordering::Relaxed)))
                     || (vk == VK_E_CODE && WIN_E.load(Ordering::Relaxed))
                     || (vk == VK_D_CODE && WIN_D.load(Ordering::Relaxed))
                 {
                     return 1;
                 }
+                // Let Shift stay neutral so Win+Shift+S isn't poisoned before S arrives.
+                if vk == VK_LSHIFT as u32 || vk == VK_RSHIFT as u32 || vk == VK_SHIFT as u32 {
+                    return CallNextHookEx(null_mut(), code, wparam, lparam);
+                }
                 if vk == VK_S_CODE && !COMBO.load(Ordering::Relaxed) && shift_only_held() {
                     WIN_SNIP.store(true, Ordering::Relaxed);
                     COMBO.store(true, Ordering::Relaxed);
+                    let target = TARGET.load(Ordering::Relaxed);
+                    if target != 0 {
+                        PostMessageW(target as HWND, WM_WINKEY_SNIP, 0, 0);
+                    }
                     return 1;
                 }
                 if vk == VK_S_CODE && !COMBO.load(Ordering::Relaxed) && !modifier_held() {
@@ -181,7 +186,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 COMBO.store(true, Ordering::Relaxed);
             }
         } else if up {
-            if ((vk == VK_S_CODE && WIN_S.load(Ordering::Relaxed))
+            if ((vk == VK_S_CODE && (WIN_S.load(Ordering::Relaxed) || WIN_SNIP.load(Ordering::Relaxed)))
                 || (vk == VK_E_CODE && WIN_E.load(Ordering::Relaxed))
                 || (vk == VK_D_CODE && WIN_D.load(Ordering::Relaxed)))
                 && WIN_VK.load(Ordering::Relaxed) != 0
