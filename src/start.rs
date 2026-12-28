@@ -467,11 +467,27 @@ unsafe fn layout_for(hwnd: HWND, st: &AppState) -> Option<(i32, i32, Layout)> {
     Some((width, height, lay))
 }
 
+fn rec_all_btn(lay: &Layout, scale: f64) -> RECT {
+    let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
+    RECT {
+        left: lay.rec_heading.right - px(92),
+        top: lay.rec_heading.top - px(2),
+        right: lay.rec_heading.right,
+        bottom: lay.rec_heading.bottom + px(2),
+    }
+}
+
 fn hit(lay: &Layout, st: &AppState, x: i32, y: i32) -> i32 {
     if point_in(&lay.search, x, y) {
         return HOVER_SEARCH;
     }
     if st.start.query.is_empty() && point_in(&lay.all_btn, x, y) {
+        return HOVER_ALL;
+    }
+    if view_mode(st) == ViewMode::Grid
+        && st.start.query.is_empty()
+        && point_in(&rec_all_btn(lay, scale_of(st)), x, y)
+    {
         return HOVER_ALL;
     }
     if point_in(&lay.docs, x, y) {
@@ -1268,20 +1284,25 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     if st.start.query.is_empty() {
         let r = lay.all_btn;
         if st.start.hover == HOVER_ALL {
-            canvas.blend_round_rect(&r, px(5), th.bar_hover, 0.10);
+            canvas.blend_round_rect(&r, px(5), th.bar_hover, 0.12);
         }
         let label = if st.start.all_apps {
             "\u{2039}  Back"
         } else {
             "Show all  \u{2304}"
         };
-        let mut br = r;
+        let mut br = RECT {
+            left: r.left + px(4),
+            top: r.top,
+            right: r.right - px(8),
+            bottom: r.bottom,
+        };
         draw_text_flags(
             dc,
             label,
             &mut br,
             font_body,
-            th.text_dim,
+            if st.start.hover == HOVER_ALL { th.text } else { th.text_dim },
             DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
         );
     }
@@ -1441,18 +1462,17 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             th.text,
             DT_SINGLELINE | DT_VCENTER | DT_LEFT,
         );
-        let mut r_all = RECT {
-            left: lay.rec_heading.right - px(90),
-            top: lay.rec_heading.top,
-            right: lay.rec_heading.right,
-            bottom: lay.rec_heading.bottom,
-        };
+        let mut r_all = rec_all_btn(&lay, scale);
+        if st.start.hover == HOVER_ALL {
+            canvas.blend_round_rect(&r_all, px(5), th.bar_hover, 0.12);
+        }
+        r_all.right -= px(8);
         draw_text_flags(
             dc,
             "Show all  \u{203a}",
             &mut r_all,
             font_body,
-            th.text_dim,
+            if st.start.hover == HOVER_ALL { th.text } else { th.text_dim },
             DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
         );
         let rec_w = (lay.rec_content.right - lay.rec_content.left) / 3;
