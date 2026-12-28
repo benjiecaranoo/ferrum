@@ -48,6 +48,7 @@ const HOVER_DOCS: i32 = -6;
 const HOVER_DOWNLOADS: i32 = -7;
 const HOVER_NETWORK: i32 = -10;
 const HOVER_PERSONAL: i32 = -11;
+const HOVER_PROFILE: i32 = -12;
 const HOVER_EXPLORER: i32 = -8;
 const HOVER_OPEN_MATCH: i32 = -9;
 const HOVER_REC_BASE: i32 = 10000;
@@ -179,6 +180,7 @@ pub enum StartAction {
     None,
     Launch(String),
     Power,
+    Profile,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -284,6 +286,7 @@ unsafe extern "system" fn wnd_proc(
             match action {
                 Some(StartAction::Launch(p)) => launch(&p),
                 Some(StartAction::Power) => power_menu(hwnd),
+                Some(StartAction::Profile) => profile_menu(hwnd),
                 Some(StartAction::None) | None => {}
             }
             0
@@ -753,6 +756,9 @@ fn hit(lay: &Layout, st: &AppState, x: i32, y: i32) -> i32 {
     {
         return HOVER_ALL;
     }
+    if point_in(&lay.avatar, x, y) || point_in(&lay.name_rect, x, y) {
+        return HOVER_PROFILE;
+    }
     if point_in(&lay.docs, x, y) {
         return HOVER_DOCS;
     }
@@ -1180,6 +1186,9 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> StartAction {
             hide(st);
             open_uri("ms-settings:");
         }
+        HOVER_PROFILE => {
+            return StartAction::Profile;
+        }
         HOVER_POWER => {
             // The modal menu pumps messages, so release the state borrow
             // before showing it.
@@ -1301,6 +1310,53 @@ unsafe fn open_explorer(target: &str) {
         std::ptr::null(),
         SW_SHOWNORMAL,
     );
+}
+
+/// Popup menu anchored above the Start menu user profile button, matching
+/// real Windows 11 (Change account settings, Lock, Sign out).
+unsafe fn profile_menu(hwnd: HWND) {
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+    let w_acct = wide("Change account settings");
+    let w_lock = wide("Lock");
+    let w_signout = wide("Sign out");
+    AppendMenuW(menu, MF_STRING, 1, w_acct.as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+    AppendMenuW(menu, MF_STRING, 2, w_lock.as_ptr());
+    AppendMenuW(menu, MF_STRING, 3, w_signout.as_ptr());
+
+    let mut pt: POINT = std::mem::zeroed();
+    GetCursorPos(&mut pt);
+    SetForegroundWindow(hwnd);
+    let cmd = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_LEFTALIGN | TPM_RIGHTBUTTON,
+        pt.x,
+        pt.y,
+        0,
+        hwnd,
+        null_mut(),
+    );
+    PostMessageW(hwnd, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+
+    match cmd {
+        1 => {
+            try_with_state(|st| hide(st));
+            open_uri("ms-settings:yourinfo");
+        }
+        2 => {
+            try_with_state(|st| hide(st));
+            LockWorkStation();
+        }
+        3 => {
+            try_with_state(|st| hide(st));
+            ExitWindowsEx(EWX_LOGOFF | EWX_FORCEIFHUNG, shutdown_reason());
+        }
+        _ => {}
+    }
 }
 
 fn shutdown_reason() -> u32 {
@@ -2229,6 +2285,16 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     canvas.blend_round_rect(&lay.footer, 0, rgb(0, 0, 0), if th.light { 0.04 } else { 0.16 });
     canvas.blend_hline(0, width, lay.footer.top, th.bar_top_border, if th.light { 0.08 } else { 0.09 });
 
+    if st.start.hover == HOVER_PROFILE {
+        let prof_r = RECT {
+            left: lay.avatar.left - px(6),
+            top: lay.avatar.top - px(6),
+            right: (lay.name_rect.right).min(lay.docs.left - px(8)),
+            bottom: lay.avatar.bottom + px(6),
+        };
+        canvas.blend_round_rect(&prof_r, px(6), th.bar_hover, 0.10);
+        canvas.stroke_round_rect_aa(&prof_r, px(6), th.bar_top_border, 0.10);
+    }
     fill_ellipse(dc, &lay.avatar, th.accent);
     let initial = st
         .start
