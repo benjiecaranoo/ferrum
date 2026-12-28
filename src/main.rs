@@ -917,6 +917,55 @@ unsafe fn reset_default_explorer() {
     }
 }
 
+/// When Ferrum replaces `explorer.exe` as `Winlogon\Shell`, Windows no longer
+/// launches `HKCU\...\Run` entries automatically — run them once on login (skipping
+/// Ferrum itself to avoid recursion).
+unsafe fn launch_hkcu_run_entries() {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY_CURRENT_USER, KEY_READ,
+    };
+    let mut hkey = null_mut();
+    let sub = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+    if RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+        return;
+    }
+    let mut idx = 0u32;
+    loop {
+        let mut nbuf = [0u16; 256];
+        let mut nlen = nbuf.len() as u32;
+        let mut vbuf = [0u16; 1024];
+        let mut vbytes = (vbuf.len() * 2) as u32;
+        let mut ty = 0u32;
+        let rc = RegEnumValueW(
+            hkey,
+            idx,
+            nbuf.as_mut_ptr(),
+            &mut nlen,
+            null_mut(),
+            &mut ty,
+            vbuf.as_mut_ptr() as *mut u8,
+            &mut vbytes,
+        );
+        if rc != 0 {
+            break;
+        }
+        idx += 1;
+        let name = String::from_utf16_lossy(&nbuf[..nlen as usize]).to_lowercase();
+        let vlen = (vbytes as usize / 2).min(vbuf.len());
+        let cmd = String::from_utf16_lossy(&vbuf[..vlen])
+            .trim_end_matches('\0')
+            .trim()
+            .to_string();
+        if name.contains("winrust") || name.contains("ferrum") || cmd.to_lowercase().contains("winrust-taskbar") || cmd.is_empty() {
+            continue;
+        }
+        let _ = std::process::Command::new("cmd.exe")
+            .args(["/c", "start", "", &cmd])
+            .spawn();
+    }
+    RegCloseKey(hkey);
+}
+
 unsafe fn rollback_winlogon_shell() {
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
@@ -1187,7 +1236,13 @@ fn main() {
         // Every launch makes this bar the main taskbar; the bar's right-click
         // menu can hand the desktop back to the Windows taskbar.
         apply_replace(true);
-        desktop::start();
+        let is_primary_shell = desktop::start();
+        if is_primary_shell {
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                launch_hkcu_run_entries();
+            });
+        }
 
         // Pick up the system palette and any icons the shell currently
         // promotes to its tray.
