@@ -49,6 +49,7 @@ pub enum StartAction {
     None,
     Launch(String),
     Power,
+    Search(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -149,6 +150,12 @@ unsafe extern "system" fn wnd_proc(
             match action {
                 Some(StartAction::Launch(p)) => launch(&p),
                 Some(StartAction::Power) => power_menu(hwnd),
+                Some(StartAction::Search(bar)) => {
+                    try_with_state(|st| {
+                        st.search.hidden_at = 0;
+                        crate::search::show(st, bar);
+                    });
+                }
                 Some(StartAction::None) | None => {}
             }
             0
@@ -764,11 +771,11 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> StartAction {
     let h = hit(&lay, st, x, y);
     match h {
         HOVER_SEARCH => {
-            // Clicking the top search pill opens the full Search panel (apps,
-            // settings, files, and web).
+            // Release the state borrow before showing the Search panel so
+            // synchronous WM_ACTIVATE / WM_PAINT messages never drop.
             let bar = st.start.bar;
             hide(st);
-            crate::search::toggle(st, bar);
+            return StartAction::Search(bar);
         }
         HOVER_ALL | HOVER_CAT_BASE => {
             st.start.all_apps = !st.start.all_apps;
