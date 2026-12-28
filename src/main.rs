@@ -12,6 +12,7 @@
 
 mod bar;
 mod canvas;
+mod desktop;
 mod flyout;
 mod glyphs;
 mod icons;
@@ -1186,6 +1187,7 @@ fn main() {
         // Every launch makes this bar the main taskbar; the bar's right-click
         // menu can hand the desktop back to the Windows taskbar.
         apply_replace(true);
+        desktop::start();
 
         // Pick up the system palette and any icons the shell currently
         // promotes to its tray.
