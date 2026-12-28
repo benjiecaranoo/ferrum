@@ -28,8 +28,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use crate::util::wide;
 
 const WM_DESK_CHANGED: u32 = WM_APP + 0x71;
-const GRID_PAD_X: i32 = 18;
-const GRID_PAD_Y: i32 = 18;
+const GRID_PAD_X: i32 = 8;
+const GRID_PAD_Y: i32 = 8;
 
 const CMD_OPEN: usize = 1;
 const CMD_OPEN_LOC: usize = 2;
@@ -63,7 +63,7 @@ impl IconSize {
         match self { IconSize::Small => 24, IconSize::Medium => 32, IconSize::Large => 48 }
     }
     fn cell(self) -> (i32, i32) {
-        match self { IconSize::Small => (92, 90), IconSize::Medium => (108, 110), IconSize::Large => (128, 130) }
+        match self { IconSize::Small => (74, 72), IconSize::Medium => (84, 94), IconSize::Large => (98, 106) }
     }
 }
 
@@ -343,7 +343,7 @@ fn cell_pos(h: i32, icon_size: IconSize, items: &[DesktopItem], idx: usize) -> (
 fn item_rect(h: i32, icon_size: IconSize, items: &[DesktopItem], idx: usize) -> RECT {
     let (cw, ch) = icon_size.cell();
     let (left, top) = cell_pos(h, icon_size, items, idx);
-    RECT { left, top, right: left + cw - 10, bottom: top + ch - 8 }
+    RECT { left, top, right: left + cw - 4, bottom: top + ch - 4 }
 }
 
 fn hit_item(h: i32, x: i32, y: i32) -> Option<usize> {
@@ -489,10 +489,10 @@ unsafe fn paint(hwnd: HWND) {
                 }
                 if !item.icon.is_null() {
                     let ix = r.left + (r.right - r.left - ipx) / 2;
-                    let iy = r.top + 10;
+                    let iy = r.top + 6;
                     DrawIconEx(mem, ix, iy, item.icon, ipx, ipx, 0, null_mut(), DI_NORMAL);
                 }
-                let text_top = r.top + ipx + 16;
+                let text_top = r.top + ipx + 10;
                 if d.renaming == Some(i) {
                     let edit_r = RECT { left: r.left + 2, top: text_top, right: r.right - 2, bottom: (text_top + 24).min(r.bottom) };
                     let br = CreateSolidBrush(0x001E1E1E);
@@ -508,10 +508,10 @@ unsafe fn paint(hwnd: HWND) {
                     DrawTextW(mem, buf.as_ptr(), buf.len() as i32 - 1, &mut tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
                 } else {
                     let lbl = wide(&item.name);
-                    let mut sh_r = RECT { left: r.left + 6, top: text_top + 1, right: r.right - 4, bottom: r.bottom - 3 };
+                    let mut sh_r = RECT { left: r.left + 3, top: text_top + 1, right: r.right - 1, bottom: r.bottom - 1 };
                     SetTextColor(mem, 0x00000000);
                     DrawTextW(mem, lbl.as_ptr(), lbl.len() as i32 - 1, &mut sh_r, DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
-                    let mut tx_r = RECT { left: r.left + 5, top: text_top, right: r.right - 5, bottom: r.bottom - 4 };
+                    let mut tx_r = RECT { left: r.left + 2, top: text_top, right: r.right - 2, bottom: r.bottom - 2 };
                     SetTextColor(mem, 0x00FFFFFF);
                     DrawTextW(mem, lbl.as_ptr(), lbl.len() as i32 - 1, &mut tx_r, DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
                 }
