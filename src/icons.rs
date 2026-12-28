@@ -101,12 +101,30 @@ impl AppIcon {
             let mut resolved = None;
             if path.to_lowercase().ends_with(".lnk") {
                 if let Some(lnk) = resolve_lnk(path) {
-                    if !lnk.target.is_empty() {
-                        resolved = load_shell(&lnk.target);
-                    }
-                    if resolved.is_none() && !lnk.icon_path.is_empty() {
+                    // Prefer the shortcut's explicit icon resource (often 256 px
+                    // inside the exe/dll/ico) so Start menu icons are razor-sharp
+                    // and free of the shell's shortcut-arrow overlay.
+                    if !lnk.icon_path.is_empty() {
                         let icon_path = expand_env(&lnk.icon_path);
-                        resolved = AppIcon::for_icon_resource(&icon_path, lnk.icon_index);
+                        let low_icon = icon_path.to_lowercase();
+                        if low_icon.ends_with(".exe") || low_icon.ends_with(".dll") {
+                            resolved = AppIcon::for_icon_resource(&icon_path, lnk.icon_index)
+                                .or_else(|| load_exe(&icon_path));
+                        } else {
+                            resolved = AppIcon::for_icon_resource(&icon_path, lnk.icon_index)
+                                .or_else(|| load_shell(&icon_path));
+                        }
+                    }
+                    // Next, extract the target executable's largest native icon
+                    // (up to 256 px) instead of SHGetFileInfoW's 32 px icon.
+                    if resolved.is_none() && !lnk.target.is_empty() {
+                        let low_tgt = lnk.target.to_lowercase();
+                        if low_tgt.ends_with(".exe") {
+                            resolved = load_exe(&lnk.target);
+                        }
+                        if resolved.is_none() {
+                            resolved = load_shell(&lnk.target);
+                        }
                     }
                 }
             }

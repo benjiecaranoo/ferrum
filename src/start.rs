@@ -1407,13 +1407,13 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         let pill_r = px(18);
         let hovered = st.start.hover == HOVER_SEARCH;
         let fill_a = if th.light {
-            0.88 + if hovered { 0.06 } else { 0.0 }
+            0.90 + if hovered { 0.05 } else { 0.0 }
         } else {
-            0.10 + if hovered { 0.05 } else { 0.0 }
+            0.11 + if hovered { 0.05 } else { 0.0 }
         };
         let pill_col = if th.light { rgb(255, 255, 255) } else { th.bar_hover };
         canvas.blend_round_rect(&lay.search, pill_r, pill_col, fill_a);
-        canvas.stroke_round_rect_aa(&lay.search, pill_r, th.bar_top_border, if hovered { 0.18 } else { 0.12 });
+        canvas.stroke_round_rect_aa(&lay.search, pill_r, th.bar_top_border, if hovered { 0.22 } else { 0.16 });
         let scx = lay.search.left + px(20);
         let scy = (lay.search.top + lay.search.bottom) / 2;
         glyphs::paint(&mut canvas, glyphs::MAGNIFY, scx, scy, px(15), th.accent);
@@ -1563,9 +1563,9 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                             canvas.blend_round_rect(&tr, px(6), th.bar_hover, 0.09);
                             canvas.stroke_round_rect_aa(&tr, px(6), th.bar_top_border, 0.08);
                         }
-                        let icon_size = px(32);
+                        let icon_size = px(36);
                         let icon_x = (left + right) / 2 - icon_size / 2;
-                        let icon_y = top + px(8);
+                        let icon_y = top + px(5);
                         let (name, icon) = app_icon_for(st, app_idx);
                         if let Some(icon) = icon {
                             let pixels = icon.bitmap(icon_size);
@@ -1585,10 +1585,10 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                             &name,
                             left + px(2),
                             right - px(2),
-                            icon_y + icon_size + px(5),
-                            px(17),
+                            icon_y + icon_size + px(4),
+                            px(16),
                             font_body,
-                            th.text_item,
+                            th.text,
                         );
                     }
                 }
@@ -1710,7 +1710,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             if st.start.hover == HOVER_REC_BASE + idx as i32 {
                 canvas.blend_round_rect(&cell, px(6), th.bar_hover, 0.09);
             }
-            let icon_size = px(28);
+            let icon_size = px(32);
             let icon_x = cell.left + px(8);
             let icon_y = (cell.top + cell.bottom) / 2 - icon_size / 2;
             let (name, icon) = app_icon_for(st, app_idx);
@@ -1739,8 +1739,8 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 dc,
                 &name,
                 &mut tr_title,
-                font_body,
-                th.text_item,
+                font_semi,
+                th.text,
                 DT_SINGLELINE | DT_BOTTOM | DT_LEFT | DT_END_ELLIPSIS,
             );
             let mut tr_sub = RECT {
@@ -1802,8 +1802,9 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 bottom: lay.cat_content.top + card_h,
             };
             let card_hov = st.start.hover == HOVER_CAT_BASE + c_idx;
-            let bg_a = if th.light { 0.56 } else { 0.065 } + if card_hov { 0.055 } else { 0.0 };
+            let bg_a = if th.light { 0.62 } else { 0.075 } + if card_hov { 0.055 } else { 0.0 };
             canvas.blend_round_rect(&card, px(12), th.bar_hover, bg_a);
+            canvas.stroke_round_rect_aa(&card, px(12), th.bar_top_border, if card_hov { 0.14 } else { 0.06 });
 
             // Real 2x2 miniature app icons belonging to THIS category.
             let cat_apps: Vec<usize> = st
@@ -1815,7 +1816,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 .map(|(i, _)| i)
                 .take(4)
                 .collect();
-            let mini = px(26);
+            let mini = px(28);
             let cell_cw = (card.right - card.left) / 2;
             let cell_ch = (card.bottom - card.top) / 2;
             for (sub, &app_idx) in cat_apps.iter().enumerate() {
