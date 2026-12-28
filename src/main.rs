@@ -457,13 +457,18 @@ pub unsafe extern "system" fn preview_wnd_proc(
             with_state(|st| preview::paint(hwnd, st));
             0
         }
+        WM_MOUSEMOVE => {
+            let (x, y) = point(lparam);
+            let _ = state::try_with_state(|st| preview::on_mouse_move(st, x, y));
+            0
+        }
+        WM_MOUSELEAVE => {
+            let _ = state::try_with_state(|st| preview::on_mouse_leave(st));
+            0
+        }
         WM_LBUTTONDOWN => {
             let (x, y) = point(lparam);
-            let mut client: RECT = std::mem::zeroed();
-            GetClientRect(hwnd, &mut client);
-            if x > client.right - 44 && y < 32 {
-                with_state(|st| preview::hide(st));
-            }
+            with_state(|st| preview::on_left_down(st, x, y));
             0
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
