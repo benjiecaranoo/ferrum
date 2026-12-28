@@ -76,11 +76,11 @@ impl Canvas {
             let i = p * 4;
             let x = (p % w) as u32;
             let y = (p / w) as u32;
-            // Fast deterministic integer hash for subtle acrylic grain (-2..=+2).
+            // Fast deterministic integer hash for silky acrylic grain (-1..=+1).
             let mut h = x.wrapping_mul(374761393).wrapping_add(y.wrapping_mul(668265263));
             h = (h ^ (h >> 13)).wrapping_mul(1274126177);
             h = h ^ (h >> 16);
-            let grain = ((h & 0x7) as i32) - 3;
+            let grain = ((h & 0x3) as i32) - 1;
 
             let b = (src[i] as f32 * inv + tb * strength) as i32 + grain;
             let g = (src[i + 1] as f32 * inv + tg * strength) as i32 + grain;

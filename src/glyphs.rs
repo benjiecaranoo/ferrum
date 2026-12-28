@@ -169,6 +169,20 @@ fn pixel_style(id: u8, ox: i32, oy: i32, size: i32, base: u32) -> (u32, f32) {
             let t = (0.35 * u + 0.65 * v).clamp(0.0, 1.0);
             (mix(rgb(127, 222, 255), rgb(12, 157, 255), t), 1.0)
         }
+        WIDGETS => {
+            // Windows 11 Fluent Widgets dashboard: bright cyan left pane
+            // transitioning to cobalt blue across the stacked right panes.
+            let denom = (f - 1.0).max(1.0);
+            let u = ox as f32 / denom;
+            let v = oy as f32 / denom;
+            if u < 0.48 {
+                let t = (0.25 * u + 0.75 * v).clamp(0.0, 1.0);
+                (mix(rgb(125, 228, 255), rgb(38, 168, 255), t), 1.0)
+            } else {
+                let t = (0.3 * (u - 0.48) + 0.7 * v).clamp(0.0, 1.0);
+                (mix(rgb(76, 194, 255), rgb(0, 120, 212), t), 1.0)
+            }
+        }
         SEARCH => {
             // The ring is accent blue, warming to teal and green across the
             // upper-right arc; the diagonal handle stays accent blue.
@@ -801,61 +815,59 @@ unsafe fn draw_widgets(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
     DeleteObject(brush as HGDIOBJ);
 }
 
-/// Notification bell: dome, flared rim and clapper, with a small crown knob.
+/// Windows 11 Fluent outline notification bell: clean stroked dome, flared
+/// bottom rim and small clapper arc matching the tray icon stroke weight.
 unsafe fn draw_bell(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
     let f = s as f32;
     let cxf = cx as f32;
     let cyf = cy as f32;
-    let brush = CreateSolidBrush(color);
-    let old_b = SelectObject(hdc, brush as HGDIOBJ);
-    let old_p = SelectObject(hdc, GetStockObject(NULL_PEN) as HGDIOBJ);
+    let pw = stroke(s);
+    let pen = CreatePen(PS_SOLID, pw, color);
+    let old_pen = SelectObject(hdc, pen as HGDIOBJ);
+    let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
 
-    // Crown knob.
-    Ellipse(
+    // Bell dome upper arc.
+    let rx = 0.27 * f;
+    let ry = 0.27 * f;
+    let dcy = cyf - 0.11 * f;
+    Arc(
         hdc,
-        fx(cxf - 0.09 * f),
-        fx(cyf - 0.52 * f),
-        fx(cxf + 0.09 * f),
-        fx(cyf - 0.32 * f),
+        fx(cxf - rx),
+        fx(dcy - ry),
+        fx(cxf + rx),
+        fx(dcy + ry),
+        fx(cxf + rx),
+        fx(dcy),
+        fx(cxf - rx),
+        fx(dcy),
     );
-    // Dome.
-    Ellipse(
+    // Slightly flared sides down to the rim.
+    MoveToEx(hdc, fx(cxf - rx), fx(dcy), std::ptr::null_mut());
+    LineTo(hdc, fx(cxf - rx), fx(cyf + 0.12 * f));
+    LineTo(hdc, fx(cxf - 0.37 * f), fx(cyf + 0.25 * f));
+    MoveToEx(hdc, fx(cxf + rx), fx(dcy), std::ptr::null_mut());
+    LineTo(hdc, fx(cxf + rx), fx(cyf + 0.12 * f));
+    LineTo(hdc, fx(cxf + 0.37 * f), fx(cyf + 0.25 * f));
+    // Bottom rim bar.
+    MoveToEx(hdc, fx(cxf - 0.37 * f), fx(cyf + 0.25 * f), std::ptr::null_mut());
+    LineTo(hdc, fx(cxf + 0.37 * f), fx(cyf + 0.25 * f));
+    // Clapper lower arc.
+    let cr = 0.10 * f;
+    Arc(
         hdc,
-        fx(cxf - 0.29 * f),
-        fx(cyf - 0.44 * f),
-        fx(cxf + 0.29 * f),
-        fx(cyf + 0.16 * f),
-    );
-    // Straight skirt down to the rim.
-    Rectangle(
-        hdc,
-        fx(cxf - 0.29 * f),
-        fx(cyf - 0.10 * f),
-        fx(cxf + 0.29 * f),
-        fx(cyf + 0.24 * f),
-    );
-    // Flared rim.
-    RoundRect(
-        hdc,
-        fx(cxf - 0.40 * f),
-        fx(cyf + 0.20 * f),
-        fx(cxf + 0.40 * f),
-        fx(cyf + 0.32 * f),
-        fx(0.10 * f),
-        fx(0.10 * f),
-    );
-    // Clapper.
-    Ellipse(
-        hdc,
-        fx(cxf - 0.11 * f),
-        fx(cyf + 0.34 * f),
-        fx(cxf + 0.11 * f),
-        fx(cyf + 0.54 * f),
+        fx(cxf - cr),
+        fx(cyf + 0.25 * f - cr * 0.4),
+        fx(cxf + cr),
+        fx(cyf + 0.25 * f + cr * 1.6),
+        fx(cxf - cr),
+        fx(cyf + 0.25 * f),
+        fx(cxf + cr),
+        fx(cyf + 0.25 * f),
     );
 
-    SelectObject(hdc, old_p);
-    SelectObject(hdc, old_b);
-    DeleteObject(brush as HGDIOBJ);
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen as HGDIOBJ);
 }
 
 /// Solid dot, used for the bell's unread indicator.

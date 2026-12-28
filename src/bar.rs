@@ -17,16 +17,16 @@ use crate::util::*;
 pub const BAR_HEIGHT: i32 = 48;
 const START_BUTTON: i32 = 44;
 const SEARCH_BUTTON: i32 = 44;
-const SEARCH_BOX_WIDTH: i32 = 196;
+const SEARCH_BOX_WIDTH: i32 = 220;
 const TASK_VIEW: i32 = 44;
 const WIDGET_BUTTON: i32 = 44;
 const ENTRY_WIDTH: i32 = 44;
 const CHEVRON: i32 = 32;
 const INLINE_ICON: i32 = 32;
-const QUICK_SETTINGS: i32 = 60;
-const QUICK_GAP: i32 = 14;
+const QUICK_SETTINGS: i32 = 64;
+const QUICK_GAP: i32 = 15;
 const CLOCK_WIDTH: i32 = 96;
-const BELL_WIDTH: i32 = 32;
+const BELL_WIDTH: i32 = 34;
 const SHOW_DESKTOP: i32 = 4;
 
 const HIDE_DELAY_MS: u64 = 350;
@@ -827,7 +827,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         }
         let r = tile(rect, want_w);
         let fill_a = (strength * (tile_fill_alpha / 0.11)).clamp(0.0, 0.22);
-        let rim_a = (fill_a * 0.85).clamp(0.0, 0.14);
+        let rim_a = (fill_a * 0.65).clamp(0.0, 0.11);
         canvas.blend_round_rect(&r, tile_rad, th.bar_hover, fill_a);
         canvas.stroke_round_rect_aa(&r, tile_rad, th.bar_top_border, rim_a);
     };
@@ -949,7 +949,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     // Search: rounded Windows 11 Search box pill, icon only, or hidden.
     if search_mode == 1 && bar.search_rect.right > bar.search_rect.left {
         let alpha = hover_alpha(&bar, Hover::Search);
-        let pad_x = px(4);
+        let pad_x = px(6);
         let pill_h = px(30);
         let cy = height / 2;
         let pill = RECT {
@@ -959,42 +959,34 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             bottom: cy - pill_h / 2 + pill_h,
         };
         let pill_rad = pill_h / 2;
-        let base_a = if th.light { 0.62 } else { 0.085 };
+        let base_a = if th.light { 0.72 } else { 0.12 };
         let fill_a = base_a + alpha * 0.055 + if search_open { 0.05 } else { 0.0 };
         let pill_color = if th.light {
             rgb(255, 255, 255)
         } else {
             th.bar_hover
         };
-        let rim_a = if th.light { 0.10 } else { 0.12 } + alpha * 0.05;
+        let rim_a = if th.light { 0.12 } else { 0.15 } + alpha * 0.05;
         canvas.blend_round_rect(&pill, pill_rad, pill_color, fill_a.clamp(0.0, 0.90));
         canvas.stroke_round_rect_aa(&pill, pill_rad, th.bar_top_border, rim_a);
 
-        let icon_cx = pill.left + px(17);
-        glyphs::paint_alpha(
-            &mut canvas,
-            glyphs::SEARCH_LENS,
-            icon_cx,
-            cy,
-            px(16),
-            th.text,
-            0.14,
-        );
+        // Clean Fluent outline magnifier inside the Search box pill.
+        let icon_cx = pill.left + px(18);
         glyphs::paint(
             &mut canvas,
-            glyphs::SEARCH,
+            glyphs::MAGNIFY,
             icon_cx,
             cy,
-            px(16),
-            rgb(0, 120, 211),
+            px(14),
+            th.text,
         );
         let mut tr = RECT {
-            left: pill.left + px(30),
+            left: pill.left + px(32),
             top: pill.top,
-            right: pill.right - px(12),
+            right: pill.right - px(14),
             bottom: pill.bottom,
         };
-        draw_text(dc, "Search", &mut tr, font, th.text_dim, false);
+        draw_text(dc, "Search", &mut tr, font, th.text_secondary, false);
     } else if search_mode == 0 && bar.search_rect.right > bar.search_rect.left {
         let alpha = hover_alpha(&bar, Hover::Search);
         let a = hover_mix(alpha, search_open);
@@ -1037,7 +1029,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         let a = hover_mix(alpha, widgets_open);
         paint_tile(&mut canvas, &bar.widgets_rect, box_h, a);
         let cx = (bar.widgets_rect.left + bar.widgets_rect.right) / 2;
-        glyphs::paint(&mut canvas, glyphs::WIDGETS, cx, height / 2, px(24), th.text);
+        glyphs::paint(&mut canvas, glyphs::WIDGETS, cx, height / 2, px(22), th.text);
         open_marker(&mut canvas, &bar.widgets_rect, widgets_open);
     }
 
@@ -1157,7 +1149,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         GetLocalTime(&mut now);
         let clock = format_local_time(&now);
         let date = format_local_date(&now);
-        let right = bar.clock_rect.right - px(12);
+        let right = bar.clock_rect.right - px(10);
         let mut r1 = RECT {
             left: bar.clock_rect.left,
             top: px(7),
@@ -1188,9 +1180,9 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             glyphs::paint(
                 &mut canvas,
                 glyphs::DOT,
-                cx + px(6),
-                height / 2 - px(7),
-                px(7),
+                cx + px(5),
+                height / 2 - px(5),
+                px(6),
                 th.accent,
             );
         }
