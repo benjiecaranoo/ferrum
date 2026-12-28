@@ -2,7 +2,7 @@
 #![allow(non_snake_case)]
 
 //! winrust-explorer: ultra-fast native Win32 File Explorer in Rust.
-//! Address bar, Up/Go/Refresh buttons, folder-first listing, double-click to open.
+//! Dark-mode UI, Quick Access sidebar buttons, address bar, Up/Go/Refresh/New Folder.
 
 use std::path::PathBuf;
 use std::ptr::null_mut;
@@ -17,6 +17,11 @@ const ID_PATH: usize = 201;
 const ID_UP: usize = 202;
 const ID_GO: usize = 203;
 const ID_LIST: usize = 204;
+const ID_DESKTOP: usize = 205;
+const ID_DOCS: usize = 206;
+const ID_DOWN: usize = 207;
+const ID_ROOT: usize = 208;
+const ID_NEWDIR: usize = 209;
 
 const LB_ADDSTRING: u32 = 0x0180;
 const LB_RESETCONTENT: u32 = 0x0184;
@@ -24,13 +29,25 @@ const LB_GETCURSEL: u32 = 0x0188;
 const LBS_NOTIFY: u32 = 0x0001;
 const LBS_NOINTEGRALHEIGHT: u32 = 0x0100;
 const LBN_DBLCLK: usize = 2;
+const ES_AUTOHSCROLL: u32 = 0x0080;
 
 static mut PATH_HWND: HWND = null_mut();
 static mut LIST_HWND: HWND = null_mut();
-static mut CURRENT: Option<PathBuf> = None;
-static mut ITEMS: Vec<(bool, PathBuf)> = Vec::new();
 static mut FONT_UI: HFONT = null_mut();
 static mut FONT_MONO: HFONT = null_mut();
+static mut BG_BRUSH: HBRUSH = null_mut();
+
+struct ExData {
+    current: Option<PathBuf>,
+    items: Vec<(bool, PathBuf)>,
+}
+
+thread_local! {
+    static DATA: std::cell::RefCell<ExData> = std::cell::RefCell::new(ExData {
+        current: None,
+        items: Vec::new(),
+    });
+}
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -84,8 +101,11 @@ unsafe fn navigate(dir: PathBuf) {
     }
     SendMessageW(LIST_HWND, WM_SETREDRAW, 1, 0);
     InvalidateRect(LIST_HWND, null_mut(), TRUE);
-    ITEMS = items;
-    CURRENT = Some(dir);
+    DATA.with(|d| {
+        let mut d = d.borrow_mut();
+        d.items = items;
+        d.current = Some(dir);
+    });
 }
 
 unsafe fn open_selected() {
@@ -93,47 +113,64 @@ unsafe fn open_selected() {
     if sel < 0 {
         return;
     }
-    let idx = sel as usize;
-    if idx >= ITEMS.len() {
-        return;
+    let pick = DATA.with(|d| d.borrow().items.get(sel as usize).cloned());
+    if let Some((is_dir, path)) = pick {
+        if is_dir {
+            navigate(path);
+        } else {
+            ShellExecuteW(
+                null_mut(),
+                wide("open").as_ptr(),
+                wide(&path.to_string_lossy()).as_ptr(),
+                null_mut(),
+                null_mut(),
+                SW_SHOWNORMAL,
+            );
+        }
     }
-    let (is_dir, path) = ITEMS[idx].clone();
-    if is_dir {
-        navigate(path);
-    } else {
-        ShellExecuteW(
-            null_mut(),
-            wide("open").as_ptr(),
-            wide(&path.to_string_lossy()).as_ptr(),
-            null_mut(),
-            null_mut(),
-            SW_SHOWNORMAL,
-        );
-    }
+}
+
+fn user_sub(sub: &str) -> PathBuf {
+    std::env::var("USERPROFILE")
+        .map(|p| PathBuf::from(p).join(sub))
+        .unwrap_or_else(|_| PathBuf::from("C:\\"))
 }
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_CREATE => {
             let hinst = GetModuleHandleW(null_mut());
+            BG_BRUSH = CreateSolidBrush(0x00202020);
             FONT_UI = CreateFontW(-14, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, CLEARTYPE_QUALITY as u32, DEFAULT_PITCH as u32, wide("Segoe UI").as_ptr());
             FONT_MONO = CreateFontW(-13, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, CLEARTYPE_QUALITY as u32, FIXED_PITCH as u32, wide("Consolas").as_ptr());
 
             let btn_up = CreateWindowExW(0, wide("BUTTON").as_ptr(), wide("Up").as_ptr(), WS_CHILD | WS_VISIBLE, 10, 10, 48, 28, hwnd, ID_UP as HMENU, hinst, null_mut());
             SendMessageW(btn_up, WM_SETFONT, FONT_UI as WPARAM, 1);
 
-            PATH_HWND = CreateWindowExW(WS_EX_CLIENTEDGE, wide("EDIT").as_ptr(), wide("").as_ptr(), WS_CHILD | WS_VISIBLE | 0x0080, 66, 10, 560, 28, hwnd, ID_PATH as HMENU, hinst, null_mut());
+            PATH_HWND = CreateWindowExW(WS_EX_CLIENTEDGE, wide("EDIT").as_ptr(), wide("").as_ptr(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 66, 10, 560, 28, hwnd, ID_PATH as HMENU, hinst, null_mut());
             SendMessageW(PATH_HWND, WM_SETFONT, FONT_UI as WPARAM, 1);
 
             let btn_go = CreateWindowExW(0, wide("BUTTON").as_ptr(), wide("Go").as_ptr(), WS_CHILD | WS_VISIBLE, 634, 10, 52, 28, hwnd, ID_GO as HMENU, hinst, null_mut());
             SendMessageW(btn_go, WM_SETFONT, FONT_UI as WPARAM, 1);
+
+            // Quick Access sidebar buttons
+            for (id, label, y) in [
+                (ID_DESKTOP, "Desktop", 48),
+                (ID_DOCS, "Documents", 82),
+                (ID_DOWN, "Downloads", 116),
+                (ID_ROOT, "C:\\ Drive", 150),
+                (ID_NEWDIR, "+ New Folder", 198),
+            ] {
+                let b = CreateWindowExW(0, wide("BUTTON").as_ptr(), wide(label).as_ptr(), WS_CHILD | WS_VISIBLE, 10, y, 108, 28, hwnd, id as HMENU, hinst, null_mut());
+                SendMessageW(b, WM_SETFONT, FONT_UI as WPARAM, 1);
+            }
 
             LIST_HWND = CreateWindowExW(
                 WS_EX_CLIENTEDGE,
                 wide("LISTBOX").as_ptr(),
                 wide("").as_ptr(),
                 WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
-                10, 46, 676, 420,
+                128, 48, 560, 420,
                 hwnd, ID_LIST as HMENU, hinst, null_mut(),
             );
             SendMessageW(LIST_HWND, WM_SETFONT, FONT_MONO as WPARAM, 1);
@@ -144,12 +181,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             navigate(start);
             0
         }
+        WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX | WM_CTLCOLOREDIT => {
+            let hdc = wparam as HDC;
+            SetTextColor(hdc, 0x00F2F2F2);
+            SetBkColor(hdc, 0x00202020);
+            BG_BRUSH as LRESULT
+        }
         WM_SIZE => {
             let w = (lparam & 0xFFFF) as i32;
             let h = ((lparam >> 16) & 0xFFFF) as i32;
             MoveWindow(PATH_HWND, 66, 10, (w - 134).max(100), 28, TRUE);
             MoveWindow(GetDlgItem(hwnd, ID_GO as i32), w - 62, 10, 52, 28, TRUE);
-            MoveWindow(LIST_HWND, 10, 46, (w - 20).max(100), (h - 56).max(80), TRUE);
+            MoveWindow(LIST_HWND, 128, 48, (w - 138).max(100), (h - 58).max(80), TRUE);
             0
         }
         WM_COMMAND => {
@@ -157,8 +200,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let code = (wparam >> 16) as usize;
             match id {
                 ID_UP => {
-                    if let Some(parent) = CURRENT.as_ref().and_then(|p| p.parent().map(|pp| pp.to_path_buf())) {
-                        navigate(parent);
+                    let parent = DATA.with(|d| d.borrow().current.as_ref().and_then(|p| p.parent().map(|pp| pp.to_path_buf())));
+                    if let Some(p) = parent {
+                        navigate(p);
                     }
                 }
                 ID_GO => {
@@ -167,6 +211,23 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     if n > 0 {
                         let s = String::from_utf16_lossy(&buf[..n as usize]);
                         navigate(PathBuf::from(s));
+                    }
+                }
+                ID_DESKTOP => navigate(user_sub("Desktop")),
+                ID_DOCS => navigate(user_sub("Documents")),
+                ID_DOWN => navigate(user_sub("Downloads")),
+                ID_ROOT => navigate(PathBuf::from("C:\\")),
+                ID_NEWDIR => {
+                    let cur = DATA.with(|d| d.borrow().current.clone());
+                    if let Some(dir) = cur {
+                        let mut name = "New folder".to_string();
+                        let mut idx = 2;
+                        while dir.join(&name).exists() {
+                            name = format!("New folder ({})", idx);
+                            idx += 1;
+                        }
+                        let _ = std::fs::create_dir(dir.join(&name));
+                        navigate(dir);
                     }
                 }
                 ID_LIST if code == LBN_DBLCLK => open_selected(),
@@ -195,7 +256,7 @@ fn main() {
             hInstance: hinst,
             hIcon: null_mut(),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-            hbrBackground: (COLOR_WINDOW + 1) as HBRUSH,
+            hbrBackground: CreateSolidBrush(0x00181818),
             lpszMenuName: null_mut(),
             lpszClassName: cls.as_ptr(),
             hIconSm: null_mut(),
@@ -206,7 +267,7 @@ fn main() {
             cls.as_ptr(),
             wide("WinRust Explorer").as_ptr(),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-            CW_USEDEFAULT, CW_USEDEFAULT, 710, 520,
+            CW_USEDEFAULT, CW_USEDEFAULT, 720, 520,
             null_mut(), null_mut(), hinst, null_mut(),
         );
         if hwnd.is_null() {

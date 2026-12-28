@@ -687,7 +687,14 @@ pub unsafe fn show_start_menu(bar_index: usize) -> bool {
             true
         }
         WX_TASKMGR => {
-            launch("taskmgr.exe");
+            let local = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join("winrust-taskmgr.exe")));
+            if let Some(p) = local.filter(|p| p.exists()) {
+                launch(&p.to_string_lossy());
+            } else {
+                launch("taskmgr.exe");
+            }
             true
         }
         WX_SETTINGS => {
@@ -1003,7 +1010,14 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
             true
         }
         MENU_TASKMGR => {
-            launch("taskmgr.exe");
+            let local = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join("winrust-taskmgr.exe")));
+            if let Some(p) = local.filter(|p| p.exists()) {
+                launch(&p.to_string_lossy());
+            } else {
+                launch("taskmgr.exe");
+            }
             true
         }
         MENU_TASKBAR_SETTINGS => {

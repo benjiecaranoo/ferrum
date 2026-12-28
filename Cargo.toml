@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/taskmgr", "crates/explorer"]
+members = [".", "crates/taskmgr", "crates/explorer", "crates/cleaner"]
 
 [package]
 name = "winrust-taskbar"

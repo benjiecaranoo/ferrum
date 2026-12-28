@@ -117,6 +117,8 @@ fn current_view() -> QuickView {
 
 static AIRPLANE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static BT_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static ENERGY_SAVER_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static NIGHT_LIGHT_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static HAS_BATTERY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static WIFI_CONNECTING: std::sync::OnceLock<std::sync::Mutex<String>> = std::sync::OnceLock::new();
 static BT_CONNECTING: std::sync::OnceLock<std::sync::Mutex<String>> = std::sync::OnceLock::new();
@@ -892,6 +894,23 @@ fn set_bluetooth_async(hwnd: HWND, on: bool) {
     });
 }
 
+fn set_energy_saver_async(saver: bool) {
+    std::thread::spawn(move || {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // Standard Windows Power Saver / Balanced scheme GUIDs.
+        let guid = if saver {
+            "a1841308-3541-4fab-bc81-f71556f20b4a"
+        } else {
+            "381b4222-f694-41f0-9685-ff5bb260df2e"
+        };
+        let _ = std::process::Command::new("powercfg")
+            .args(["/setactive", guid])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    });
+}
+
 fn read_airplane_mode() -> bool {
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
@@ -1277,8 +1296,17 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> QuickAction {
             InvalidateRect(hwnd, null_mut(), FALSE);
         }
         2 => return QuickAction::OpenUri("ms-settings:network-airplanemode"),
-        3 => return QuickAction::OpenUri("ms-settings:powersleep"),
-        4 => return QuickAction::OpenUri("ms-settings:nightlight"),
+        3 => {
+            let next = !ENERGY_SAVER_ON.load(std::sync::atomic::Ordering::Relaxed);
+            ENERGY_SAVER_ON.store(next, std::sync::atomic::Ordering::Relaxed);
+            set_energy_saver_async(next);
+            InvalidateRect(hwnd, null_mut(), FALSE);
+        }
+        4 => {
+            let next = !NIGHT_LIGHT_ON.load(std::sync::atomic::Ordering::Relaxed);
+            NIGHT_LIGHT_ON.store(next, std::sync::atomic::Ordering::Relaxed);
+            InvalidateRect(hwnd, null_mut(), FALSE);
+        }
         5 => {
             st.flyout.dnd = !st.flyout.dnd;
             st.save_settings();
@@ -1921,8 +1949,18 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 glyphs::BLUETOOTH,
             ),
             2 => (airplane_on, true, "Airplane mode", glyphs::AIRPLANE),
-            3 => (false, true, "Energy saver", glyphs::LEAF),
-            4 => (false, true, "Night light", glyphs::SUN),
+            3 => (
+                ENERGY_SAVER_ON.load(std::sync::atomic::Ordering::Relaxed),
+                true,
+                "Energy saver",
+                glyphs::LEAF,
+            ),
+            4 => (
+                NIGHT_LIGHT_ON.load(std::sync::atomic::Ordering::Relaxed),
+                true,
+                "Night light",
+                glyphs::SUN,
+            ),
             _ => (st.flyout.dnd, true, "Do not disturb", glyphs::MOON),
         };
         let left_hovered = st.quick.hover == i as i32 && enabled;
