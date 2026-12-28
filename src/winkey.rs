@@ -3,13 +3,13 @@
 //! A standalone press of the Windows key toggles our own Start menu instead
 //! of the shell's, and plain Win+S opens our Search panel.
 //!
-//! To cancel Windows' built-in Start menu without ever leaving `VK_LWIN` or
-//! `VK_RWIN` stuck held down:
-//! 1. Clear `WIN_VK` to 0 so the hook lets the synthetic key-up pass through.
-//! 2. Inject a harmless unassigned key (`0xE8`) down+up followed immediately
-//!    by the real `vk` key-up. Windows sees another key before `vk` released
-//!    (so built-in Start does NOT open), and sees `vk` released cleanly (so
-//!    subsequent keys like `E` never turn into `Win+E`).
+//! Physical `VK_LWIN` / `VK_RWIN` keys are **extended** keys on Windows. To
+//! cancel the built-in Start menu without ever leaving the Windows key stuck
+//! held down:
+//! 1. Clear `WIN_VK` to 0 so the hook lets the synthetic release pass through.
+//! 2. Inject a harmless unassigned key (`0xE8`) down+up followed by the
+//!    matching `KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP` release for `vk`
+//!    (using the real hardware scan code).
 //! 3. Swallow the raw `vk` key-up (`return 1`) so it cannot race `0xE8`.
 
 use std::ptr::null_mut;
@@ -47,11 +47,16 @@ fn modifier_held() -> bool {
     }
 }
 
-/// Cancel built-in Start and release the Windows key cleanly.
-unsafe fn release_win_masked(vk: u32) {
+/// Cancel built-in Start and release the extended Windows key cleanly.
+unsafe fn release_win_masked(vk: u32, scan: u32) {
     keybd_event(VK_DUMMY_MASK, 0, 0, 0);
     keybd_event(VK_DUMMY_MASK, 0, KEYEVENTF_KEYUP, 0);
-    keybd_event(vk as u8, 0, KEYEVENTF_KEYUP, 0);
+    keybd_event(
+        vk as u8,
+        scan as u8,
+        KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP,
+        0,
+    );
 }
 
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -69,8 +74,8 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         let is_win = vk == VK_LWIN as u32 || vk == VK_RWIN as u32;
 
         if is_win && down {
-            // A fresh press starts a new gesture; auto-repeat keeps it.
-            if WIN_VK.load(Ordering::Relaxed) == 0 {
+            // Only keep the gesture if the same Win key is auto-repeating.
+            if WIN_VK.load(Ordering::Relaxed) != vk {
                 WIN_VK.store(vk, Ordering::Relaxed);
                 COMBO.store(false, Ordering::Relaxed);
                 WIN_S.store(false, Ordering::Relaxed);
@@ -83,14 +88,14 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 let win_s = WIN_S.swap(false, Ordering::Relaxed);
                 let target = TARGET.load(Ordering::Relaxed);
                 if win_s {
-                    release_win_masked(vk);
+                    release_win_masked(vk, kb.scanCode);
                     if target != 0 {
                         PostMessageW(target as HWND, WM_WINKEY_SEARCH, 0, 0);
                     }
                     return 1;
                 }
                 if !combo && target != 0 {
-                    release_win_masked(vk);
+                    release_win_masked(vk, kb.scanCode);
                     PostMessageW(target as HWND, WM_WINKEY, 0, 0);
                     return 1;
                 }
@@ -140,7 +145,7 @@ pub unsafe fn uninstall() {
     TARGET.store(0, Ordering::Relaxed);
     let held = WIN_VK.swap(0, Ordering::Relaxed);
     if held != 0 {
-        keybd_event(held as u8, 0, KEYEVENTF_KEYUP, 0);
+        keybd_event(held as u8, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0);
     }
     let hook = HOOK.swap(0, Ordering::Relaxed);
     if hook != 0 {
