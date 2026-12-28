@@ -1118,7 +1118,29 @@ unsafe fn overflow_window() -> HWND {
     )
 }
 
+const UIA_TOGGLE_PATTERN: i32 = 10015;
+const IID_UIA_TOGGLE: GUID = GUID {
+    data1: 0x94cf8058,
+    data2: 0x9b8d,
+    data3: 0x4ab9,
+    data4: [0x8b, 0xfd, 0x4c, 0xd0, 0xa3, 0x3c, 0x8c, 0x70],
+};
+
+unsafe fn toggle_element(elem: ComObj) -> bool {
+    let get_pattern: extern "system" fn(ComObj, i32, *const GUID, *mut ComObj) -> HRESULT =
+        vtable_entry(elem, 14);
+    let mut pat: ComObj = null_mut();
+    if get_pattern(elem, UIA_TOGGLE_PATTERN, &IID_UIA_TOGGLE, &mut pat) < 0 || pat.is_null() {
+        return false;
+    }
+    let toggle: extern "system" fn(ComObj) -> HRESULT = vtable_entry(pat, 3);
+    let hr = toggle(pat);
+    release(pat);
+    hr >= 0
+}
+
 /// Invoke Windows 11's native Search button inside `Shell_TrayWnd` via UIA.
+/// `SearchButton` is a `ToggleButton`, so it requires `TogglePattern`.
 pub(crate) unsafe fn invoke_shell_search_button() -> bool {
     let shell = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null_mut());
     if shell.is_null() {
@@ -1136,7 +1158,7 @@ pub(crate) unsafe fn invoke_shell_search_button() -> bool {
     let mut found = false;
     for e in elems {
         if !found && elem_automation_id(e) == "SearchButton" {
-            found = invoke_element(e);
+            found = toggle_element(e) || invoke_element(e);
         }
         release(e);
     }

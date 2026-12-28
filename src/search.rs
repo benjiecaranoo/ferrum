@@ -234,7 +234,7 @@ fn scale_of(st: &AppState) -> f64 {
 }
 
 /// Open the search panel above the Search button, or close it when open.
-pub fn toggle(st: &mut AppState, _bar_index: usize) {
+pub fn toggle(st: &mut AppState, bar_index: usize) {
     unsafe {
         crate::preview::hide(st);
         crate::flyout::hide(st);
@@ -246,9 +246,10 @@ pub fn toggle(st: &mut AppState, _bar_index: usize) {
         crate::tray::dismiss(st);
         hide(st);
         // Open Windows 11's real native Search UI via Shell_TrayWnd's
-        // SearchButton (full Search Home, tabs, Web, Files, Settings, Calc).
+        // SearchButton (TogglePattern). Never send synthetic Win+S here,
+        // because winkey.rs intercepts Win+S and would recurse.
         if !crate::tray::invoke_shell_search_button() {
-            press_keys(&[VK_LWIN, b'S' as u16]);
+            show(st, bar_index);
         }
     }
 }
