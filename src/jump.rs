@@ -1052,7 +1052,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let font = make_font(9, dpi, 400, "Segoe UI");
     let font_header = make_font(10, dpi, 600, "Segoe UI Semibold");
 
-    fill_panel(dc, &client, th.panel_bg);
+    canvas.paint_acrylic_panel(hwnd, &client, px(8), 0.80, 0.86);
 
     // Header: app icon and name.
     let hdr = lay.header;

@@ -998,7 +998,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
 
     let font = make_font(9, dpi, 400, "Segoe UI");
 
-    fill_panel(dc, &client, th.panel_bg);
+    canvas.paint_acrylic_panel(hwnd, &client, px(8), 0.78, 0.84);
 
     // Quick tiles: Wi-Fi, Mute, Focus.
     for i in 0..3 {

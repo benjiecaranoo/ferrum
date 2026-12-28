@@ -277,6 +277,32 @@ impl Canvas {
         }
     }
 
+    /// Paint an authentic Windows 11 Fluent 2 Acrylic surface behind a popup
+    /// panel: blurred screen capture, subtle theme tint + silky grain, and a
+    /// crisp 1 px translucent outer rim border.
+    pub unsafe fn paint_acrylic_panel(
+        &mut self,
+        hwnd: HWND,
+        rect: &RECT,
+        corner: i32,
+        tint_dark: f32,
+        tint_light: f32,
+    ) {
+        let th = crate::theme::current();
+        let mut wr: RECT = std::mem::zeroed();
+        GetWindowRect(hwnd, &mut wr);
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        if let Some(blurred) = capture_blurred(wr.left, wr.top, width, height, 20) {
+            let strength = if th.light { tint_light } else { tint_dark };
+            self.blit_tinted(&blurred, th.bar_tint, strength);
+        } else {
+            crate::util::fill_panel(self.dc, rect, th.panel_bg);
+        }
+        let rim_a = if th.light { 0.11 } else { 0.13 };
+        self.stroke_round_rect_aa(rect, corner, th.bar_top_border, rim_a);
+    }
+
     /// Push the canvas onto the screen at the given window position.
     pub unsafe fn present(&self, hwnd: HWND, x: i32, y: i32, constant_alpha: u8) {
         let screen = GetDC(std::ptr::null_mut());

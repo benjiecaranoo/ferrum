@@ -57,7 +57,6 @@ enum ViewMode {
 }
 
 struct Layout {
-    search: RECT,
     all_btn: RECT,
     heading: RECT,
     content: RECT,
@@ -221,14 +220,6 @@ fn scale_of(st: &AppState) -> f64 {
 fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
     let margin = px(40);
-    // Keep search rect minimal/hidden visually only when not needed; still
-    // accessible by typing or clicking the search area when searching.
-    let search = RECT {
-        left: margin,
-        top: px(16),
-        right: width - margin,
-        bottom: px(16),
-    };
     let footer_h = px(64);
     let footer = RECT {
         left: 0,
@@ -300,7 +291,6 @@ fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
     let row_h = px(40);
 
     Layout {
-        search,
         all_btn,
         heading,
         content,
@@ -1071,15 +1061,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let font_head = make_font(12, dpi, 600, "Segoe UI Semibold");
 
     // Acrylic frosted-glass backdrop matching Windows 11 Start menu.
-    let mut win_rect: RECT = std::mem::zeroed();
-    GetWindowRect(hwnd, &mut win_rect);
-    if let Some(blurred) = crate::canvas::capture_blurred(win_rect.left, win_rect.top, width, height, 24) {
-        let tint_a = if th.light { 0.80 } else { 0.72 };
-        canvas.blit_tinted(&blurred, th.bar_tint, tint_a);
-    } else {
-        fill_panel(dc, &client, th.panel_bg);
-    }
-    canvas.stroke_round_rect_aa(&client, px(8), th.bar_top_border, if th.light { 0.12 } else { 0.14 });
+    canvas.paint_acrylic_panel(hwnd, &client, px(8), 0.72, 0.80);
 
     // Heading and the rounded pill All apps > button.
     let heading = if !st.start.query.is_empty() {

@@ -1123,8 +1123,8 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let font_mid = make_font(11, dpi, 400, "Segoe UI");
     let font_val = make_font(14, dpi, 600, "Segoe UI Semibold");
 
-    // Panel background.
-    fill_panel(dc, &client, th.panel_bg);
+    // Panel background: Windows 11 Acrylic frosted glass + 1 px rim border.
+    canvas.paint_acrylic_panel(hwnd, &client, px(12), 0.76, 0.82);
 
     let now = {
         let mut n: SYSTEMTIME = std::mem::zeroed();

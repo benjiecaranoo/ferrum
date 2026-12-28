@@ -916,8 +916,8 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let font_semi = make_font(10, dpi, 600, "Segoe UI Semibold");
     let font_head = make_font(10, dpi, 600, "Segoe UI Semibold");
 
-    // Panel background.
-    fill_panel(dc, &client, th.panel_bg);
+    // Panel background: Windows 11 Acrylic frosted glass + 1 px rim border.
+    canvas.paint_acrylic_panel(hwnd, &client, px(8), 0.76, 0.82);
 
     // Search field.
     let field = RECT {
