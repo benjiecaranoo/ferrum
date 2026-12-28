@@ -1039,11 +1039,8 @@ unsafe fn rollback_winlogon_shell() {
 fn reclaim_xaml_hosts() {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    for host in [
-        "SearchHost.exe",
-        "StartMenuExperienceHost.exe",
-        "ShellExperienceHost.exe",
-    ] {
+    // Keep ShellExperienceHost alive so Snipping Tool / ms-screenclip overlays work.
+    for host in ["SearchHost.exe", "StartMenuExperienceHost.exe"] {
         let _ = std::process::Command::new("taskkill")
             .args(["/F", "/IM", host])
             .creation_flags(CREATE_NO_WINDOW)
