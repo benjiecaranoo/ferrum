@@ -104,6 +104,7 @@ fn current_view() -> QuickView {
 }
 
 static AIRPLANE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static BT_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 static HAS_BATTERY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn has_battery() -> bool {
@@ -747,7 +748,62 @@ pub fn refresh_state(st: &mut AppState) {
         st.quick.bright_max = bmax;
     }
     AIRPLANE_ON.store(read_airplane_mode(), std::sync::atomic::Ordering::Relaxed);
+    refresh_bluetooth_async(st.quick.hwnd);
     refresh_battery(st);
+}
+
+fn refresh_bluetooth_async(hwnd: HWND) {
+    let hw = hwnd as usize;
+    std::thread::spawn(move || {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let script = "Add-Type -AssemblyName System.Runtime.WindowsRuntime; $m = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]; function Aw($t,$r){ $n=$m.MakeGenericMethod($r).Invoke($null,@($t)); $n.Wait(-1)|Out-Null; $n.Result }; [Windows.Devices.Radios.Radio,Windows.System.Devices,ContentType=WindowsRuntime]|Out-Null; $rs = Aw ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]]); $bt = $rs | Where-Object { $_.Kind -eq 'Bluetooth' } | Select-Object -First 1; if($bt){ Write-Output $bt.State }";
+        if let Ok(out) = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if txt == "On" || txt == "Off" {
+                BT_ON.store(txt == "On", std::sync::atomic::Ordering::Relaxed);
+                unsafe {
+                    let h = hw as HWND;
+                    if !h.is_null() {
+                        InvalidateRect(h, null_mut(), FALSE);
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn set_bluetooth_async(hwnd: HWND, on: bool) {
+    let hw = hwnd as usize;
+    let state = if on { "On" } else { "Off" };
+    std::thread::spawn(move || {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let script = format!(
+            "Add-Type -AssemblyName System.Runtime.WindowsRuntime; $m = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{ $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' }})[0]; function Aw($t,$r){{ $n=$m.MakeGenericMethod($r).Invoke($null,@($t)); $n.Wait(-1)|Out-Null; $n.Result }}; [Windows.Devices.Radios.Radio,Windows.System.Devices,ContentType=WindowsRuntime]|Out-Null; $rs = Aw ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]]); $bt = $rs | Where-Object {{ $_.Kind -eq 'Bluetooth' }} | Select-Object -First 1; if($bt){{ $null = Aw ($bt.SetStateAsync([Windows.Devices.Radios.RadioState]::{})) ([Windows.Devices.Radios.RadioAccessStatus]); Write-Output $bt.State }}",
+            state
+        );
+        if let Ok(out) = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if txt == "On" || txt == "Off" {
+                BT_ON.store(txt == "On", std::sync::atomic::Ordering::Relaxed);
+                unsafe {
+                    let h = hw as HWND;
+                    if !h.is_null() {
+                        InvalidateRect(h, null_mut(), FALSE);
+                    }
+                }
+            }
+        }
+    });
 }
 
 fn read_airplane_mode() -> bool {
@@ -1068,7 +1124,10 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> QuickAction {
             }
         }
         1 => {
-            enter_view(st, QuickView::Bluetooth);
+            let next = !BT_ON.load(std::sync::atomic::Ordering::Relaxed);
+            BT_ON.store(next, std::sync::atomic::Ordering::Relaxed);
+            set_bluetooth_async(hwnd, next);
+            InvalidateRect(hwnd, null_mut(), FALSE);
         }
         2 => return QuickAction::OpenUri("ms-settings:network-airplanemode"),
         3 => return QuickAction::OpenUri("ms-settings:powersleep"),
@@ -1383,7 +1442,7 @@ fn set_wifi(enabled: bool) -> bool {
             WlanCloseHandle(handle, std::ptr::null());
             return false;
         }
-        let mut rs: WLAN_RADIO_STATE = std::ptr::read(data as *const WLAN_RADIO_STATE);
+        let rs: WLAN_RADIO_STATE = std::ptr::read(data as *const WLAN_RADIO_STATE);
         WlanFreeMemory(data as *const _);
         let n = (rs.dwNumberOfPhys as usize).min(64);
         let target = if enabled {
@@ -1391,19 +1450,27 @@ fn set_wifi(enabled: bool) -> bool {
         } else {
             dot11_radio_state_off
         };
+        // Per Microsoft docs, WlanSetInterface(wlan_intf_opcode_radio_state)
+        // expects a single WLAN_PHY_RADIO_STATE (12 bytes), NOT the whole
+        // WLAN_RADIO_STATE array.
+        let mut any_ok = false;
         for i in 0..n {
-            rs.PhyRadioState[i].dot11SoftwareRadioState = target;
+            let mut phy = rs.PhyRadioState[i];
+            phy.dot11SoftwareRadioState = target;
+            let res = WlanSetInterface(
+                handle,
+                &guid,
+                wlan_intf_opcode_radio_state,
+                std::mem::size_of_val(&phy) as u32,
+                &phy as *const _ as *const core::ffi::c_void,
+                std::ptr::null(),
+            );
+            if res == 0 {
+                any_ok = true;
+            }
         }
-        let res = WlanSetInterface(
-            handle,
-            &guid,
-            wlan_intf_opcode_radio_state,
-            std::mem::size_of::<WLAN_RADIO_STATE>() as u32,
-            &rs as *const WLAN_RADIO_STATE as *const core::ffi::c_void,
-            std::ptr::null(),
-        );
         WlanCloseHandle(handle, std::ptr::null());
-        res == 0
+        any_ok
     }
 }
 
@@ -1700,7 +1767,12 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                     glyphs::ETHERNET
                 },
             ),
-            1 => (false, true, "Bluetooth", glyphs::BLUETOOTH),
+            1 => (
+                BT_ON.load(std::sync::atomic::Ordering::Relaxed),
+                true,
+                "Bluetooth",
+                glyphs::BLUETOOTH,
+            ),
             2 => (airplane_on, true, "Airplane mode", glyphs::AIRPLANE),
             3 => (false, true, "Energy saver", glyphs::LEAF),
             4 => (false, true, "Night light", glyphs::SUN),
