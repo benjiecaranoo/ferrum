@@ -47,8 +47,10 @@ const HOVER_SETTINGS: i32 = -5;
 const HOVER_DOCS: i32 = -6;
 const HOVER_DOWNLOADS: i32 = -7;
 const HOVER_EXPLORER: i32 = -8;
+const HOVER_OPEN_MATCH: i32 = -9;
 const HOVER_REC_BASE: i32 = 10000;
 const HOVER_CAT_BASE: i32 = 20000;
+const HOVER_POPUP_BASE: i32 = 30000;
 
 const CAT_NAMES: [&str; 4] = [
     "Productivity",
@@ -486,10 +488,42 @@ fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
 }
 
 fn view_mode(st: &AppState) -> ViewMode {
-    if !st.start.query.is_empty() || st.start.all_apps {
+    if !st.start.query.is_empty() || (st.start.all_apps && SELECTED_CAT.load(Ordering::Relaxed) == 0)
+    {
         ViewMode::List
     } else {
         ViewMode::Grid
+    }
+}
+
+/// Centered floating category popup card rect (matches Windows 11 25H2).
+fn cat_popup_rect(width: i32, height: i32, scale: f64) -> RECT {
+    let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
+    let pw = px(520).min(width - px(48));
+    let ph = px(440).min(height - px(120));
+    let left = (width - pw) / 2;
+    let top = (height - ph) / 2 - px(10);
+    RECT {
+        left,
+        top,
+        right: left + pw,
+        bottom: top + ph,
+    }
+}
+
+/// Rect of the "Open" button inside the right-hand Search preview pane.
+fn search_open_rect(lay: &Layout, scale: f64) -> RECT {
+    let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
+    let split = lay.content.left + ((lay.content.right - lay.content.left) * 52) / 100;
+    let rx = split + px(24);
+    let rw = lay.content.right - px(24) - rx;
+    let btn_w = px(112).min(rw);
+    let btn_x = rx + (rw - btn_w) / 2;
+    RECT {
+        left: btn_x,
+        top: lay.content.top + px(176),
+        right: btn_x + btn_w,
+        bottom: lay.content.top + px(210),
     }
 }
 
@@ -623,8 +657,64 @@ fn rec_all_btn(lay: &Layout, scale: f64) -> RECT {
 }
 
 fn hit(lay: &Layout, st: &AppState, x: i32, y: i32) -> i32 {
+    let scale = scale_of(st);
+    let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
+    let active_cat = SELECTED_CAT.load(Ordering::Relaxed);
+
+    // Floating Category Popup intercepts hits while open.
+    if active_cat > 0 && st.start.query.is_empty() {
+        let mut client_w = 0;
+        let mut client_h = 0;
+        unsafe {
+            let mut rc: RECT = std::mem::zeroed();
+            if GetClientRect(st.start.hwnd, &mut rc) != 0 {
+                client_w = rc.right - rc.left;
+                client_h = rc.bottom - rc.top;
+            }
+        }
+        if client_w > 0 && client_h > 0 {
+            let pr = cat_popup_rect(client_w, client_h, scale);
+            if !point_in(&pr, x, y) {
+                return HOVER_NONE;
+            }
+            let grid_l = pr.left + px(24);
+            let grid_r = pr.right - px(24);
+            let grid_t = pr.top + px(68);
+            let cell_w = ((grid_r - grid_l) / 4).max(1);
+            let cell_h = px(92);
+            if x >= grid_l && x < grid_r && y >= grid_t && y < pr.bottom - px(16) {
+                let col = (x - grid_l) / cell_w;
+                let row = (y - grid_t) / cell_h;
+                if (0..4).contains(&col) && row >= 0 {
+                    let pos = (row * 4 + col) as usize;
+                    if pos < match_count(st).min(12) {
+                        return HOVER_POPUP_BASE + pos as i32;
+                    }
+                }
+            }
+            return HOVER_NONE;
+        }
+    }
+
     if point_in(&lay.search, x, y) {
         return HOVER_SEARCH;
+    }
+    if !st.start.query.is_empty() {
+        if point_in(&search_open_rect(lay, scale), x, y) && match_count(st) > 0 {
+            return HOVER_OPEN_MATCH;
+        }
+        let split = lay.content.left + ((lay.content.right - lay.content.left) * 52) / 100;
+        if x >= lay.content.left && x < split && y >= lay.content.top && y < lay.content.bottom {
+            let count = match_count(st);
+            let ry = y - lay.content.top - px(28) + st.start.scroll;
+            if ry >= 0 {
+                let pos = (ry / lay.row_h.max(1)) as usize;
+                if pos < count {
+                    return pos as i32;
+                }
+            }
+        }
+        return HOVER_NONE;
     }
     if st.start.query.is_empty() && point_in(&lay.all_btn, x, y) {
         return HOVER_ALL;
@@ -976,7 +1066,30 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> StartAction {
         return StartAction::None;
     };
     let h = hit(&lay, st, x, y);
+    // Clicking outside the floating Category popup closes just the popup.
+    if SELECTED_CAT.load(Ordering::Relaxed) > 0 && st.start.query.is_empty() && h == HOVER_NONE {
+        SELECTED_CAT.store(0, Ordering::Relaxed);
+        st.start.all_apps = false;
+        st.start.hover = HOVER_NONE;
+        InvalidateRect(hwnd, null_mut(), FALSE);
+        return StartAction::None;
+    }
     match h {
+        HOVER_OPEN_MATCH => {
+            if let Some(app_idx) = match_at(st, 0) {
+                let path = st.start.apps[app_idx].path.clone();
+                hide(st);
+                return StartAction::Launch(path);
+            }
+        }
+        p if (HOVER_POPUP_BASE..HOVER_REC_BASE.max(HOVER_POPUP_BASE + 1000)).contains(&p) => {
+            let pos = (p - HOVER_POPUP_BASE) as usize;
+            if let Some(app_idx) = match_at(st, pos) {
+                let path = st.start.apps[app_idx].path.clone();
+                hide(st);
+                return StartAction::Launch(path);
+            }
+        }
         HOVER_SEARCH => {
             // Focus the inline search pill visually and for keyboard input.
             SEARCH_FOCUSED.store(true, Ordering::Relaxed);
@@ -994,7 +1107,7 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> StartAction {
         c if (HOVER_CAT_BASE..HOVER_CAT_BASE + 4).contains(&c) => {
             let cat_idx = (c - HOVER_CAT_BASE) as u8;
             SELECTED_CAT.store(cat_idx + 1, Ordering::Relaxed);
-            st.start.all_apps = true;
+            st.start.all_apps = false;
             st.start.scroll = 0;
             st.start.hover = HOVER_NONE;
             InvalidateRect(hwnd, null_mut(), FALSE);
@@ -1075,7 +1188,16 @@ pub fn on_wheel(st: &mut AppState, delta: i32) {
 
 pub unsafe fn on_key_down(st: &mut AppState, vk: u16) -> StartAction {
     match vk {
-        VK_ESCAPE => hide(st),
+        VK_ESCAPE => {
+            if SELECTED_CAT.load(Ordering::Relaxed) > 0 {
+                SELECTED_CAT.store(0, Ordering::Relaxed);
+                st.start.all_apps = false;
+                st.start.hover = HOVER_NONE;
+                InvalidateRect(st.start.hwnd, null_mut(), FALSE);
+            } else {
+                hide(st);
+            }
+        }
         VK_RETURN => {
             if !st.start.query.is_empty() {
                 if let Some(app_idx) = match_at(st, 0) {
@@ -1626,6 +1748,119 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                     }
                 }
             }
+            ViewMode::List if !st.start.query.is_empty() => {
+                // Two-pane Windows 11 25H2 Search view: Best match + Apps on the
+                // left, rich icon preview + Open button on the right.
+                let split = lay.content.left + ((lay.content.right - lay.content.left) * 52) / 100;
+                canvas.blend_vline(
+                    split + px(8),
+                    lay.content.top + px(4),
+                    lay.content.bottom - px(4),
+                    th.bar_top_border,
+                    0.09,
+                );
+                let mut bm_hdr = RECT {
+                    left: lay.content.left + px(16),
+                    top: lay.content.top,
+                    right: split - px(8),
+                    bottom: lay.content.top + px(24),
+                };
+                draw_text_flags(dc, "Best match", &mut bm_hdr, font_semi, th.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+
+                let row_h = lay.row_h.max(1);
+                let list_top = lay.content.top + px(28);
+                let max_vis = ((lay.content.bottom - list_top) / row_h).max(1) as usize;
+                let last = count.min(max_vis);
+                for pos in 0..last {
+                    let Some(app_idx) = match_at(st, pos) else {
+                        continue;
+                    };
+                    let left = lay.content.left + px(12);
+                    let right = split - px(6);
+                    let top = list_top + pos as i32 * row_h + px(1);
+                    let bottom = top + row_h - px(2);
+                    let is_best = pos == 0;
+                    let hov = st.start.hover == pos as i32;
+                    if is_best || hov {
+                        let r = RECT { left, top, right, bottom };
+                        canvas.blend_round_rect(&r, px(6), th.bar_hover, if is_best { 0.11 } else { 0.08 });
+                    }
+                    if is_best {
+                        let bar_r = RECT {
+                            left: left + px(2),
+                            top: top + px(8),
+                            right: left + px(5),
+                            bottom: bottom - px(8),
+                        };
+                        canvas.blend_round_rect(&bar_r, px(2), th.accent, 1.0);
+                    }
+                    let icon_size = px(24);
+                    let icon_x = left + px(12);
+                    let icon_y = (top + bottom) / 2 - icon_size / 2;
+                    let (name, icon) = app_icon_for(st, app_idx);
+                    if let Some(icon) = icon {
+                        let pixels = icon.bitmap(icon_size);
+                        canvas.blend_icon_clipped(&pixels, icon_size, icon_x, icon_y, list_top, lay.content.bottom);
+                    }
+                    let mut lr = RECT {
+                        left: icon_x + icon_size + px(12),
+                        top,
+                        right: right - px(10),
+                        bottom,
+                    };
+                    draw_text_flags(
+                        dc,
+                        &name,
+                        &mut lr,
+                        if is_best { font_semi } else { font_med },
+                        th.text,
+                        DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+                    );
+                }
+
+                // Right preview pane for the top match.
+                if let Some(app_idx) = match_at(st, 0) {
+                    let rx = split + px(24);
+                    let rw = lay.content.right - px(24) - rx;
+                    let (name, icon) = app_icon_for(st, app_idx);
+                    let card = RECT {
+                        left: rx,
+                        top: lay.content.top + px(16),
+                        right: rx + rw,
+                        bottom: lay.content.top + px(236),
+                    };
+                    canvas.blend_round_rect(&card, px(10), th.bar_hover, if th.light { 0.55 } else { 0.05 });
+                    canvas.stroke_round_rect_aa(&card, px(10), th.bar_top_border, 0.09);
+
+                    let big = px(56);
+                    let ix = rx + (rw - big) / 2;
+                    let iy = lay.content.top + px(40);
+                    if let Some(icon) = icon {
+                        let pixels = icon.bitmap(big);
+                        canvas.blend_icon(&pixels, big, ix, iy);
+                    }
+                    let mut nr = RECT {
+                        left: rx + px(12),
+                        top: iy + big + px(14),
+                        right: rx + rw - px(12),
+                        bottom: iy + big + px(40),
+                    };
+                    draw_text_flags(dc, &name, &mut nr, font_head, th.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS);
+                    let mut sub = RECT {
+                        left: rx + px(12),
+                        top: nr.bottom - px(2),
+                        right: rx + rw - px(12),
+                        bottom: nr.bottom + px(18),
+                    };
+                    draw_text_flags(dc, "App", &mut sub, font_body, th.text_dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+
+                    let open_r = search_open_rect(&lay, scale);
+                    let ohov = st.start.hover == HOVER_OPEN_MATCH;
+                    canvas.blend_round_rect(&open_r, px(6), th.accent, if ohov { 1.0 } else { 0.90 });
+                    let mut obr = open_r;
+                    draw_text_flags(dc, "Open", &mut obr, font_semi, th.accent_contrast, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                }
+            }
             ViewMode::List => {
                 let row_h = lay.row_h.max(1);
                 let first = ((scroll - lay.pad).max(0) / row_h) as usize;
@@ -1839,7 +2074,8 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             canvas.blend_round_rect(&card, px(12), th.bar_hover, bg_a);
             canvas.stroke_round_rect_aa(&card, px(12), th.bar_top_border, if card_hov { 0.14 } else { 0.06 });
 
-            // Real 2x2 miniature app icons belonging to THIS category.
+            // Real 2x2 icons belonging to THIS category; when > 4 apps exist,
+            // the 4th slot becomes a tiny 2x2 mini-cluster like Windows 11 25H2.
             let cat_apps: Vec<usize> = st
                 .start
                 .apps
@@ -1847,12 +2083,14 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 .enumerate()
                 .filter(|(_, a)| app_category(&a.key) == c_idx as u8)
                 .map(|(i, _)| i)
-                .take(4)
+                .take(7)
                 .collect();
             let mini = px(28);
             let cell_cw = (card.right - card.left) / 2;
             let cell_ch = (card.bottom - card.top) / 2;
-            for (sub, &app_idx) in cat_apps.iter().enumerate() {
+            let has_cluster = cat_apps.len() > 4;
+            let single_count = if has_cluster { 3 } else { cat_apps.len().min(4) };
+            for (sub, &app_idx) in cat_apps.iter().take(single_count).enumerate() {
                 let sc = (sub % 2) as i32;
                 let sr = (sub / 2) as i32;
                 let ix = card.left + sc * cell_cw + (cell_cw - mini) / 2;
@@ -1861,6 +2099,21 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 if let Some(icon) = icon {
                     let pixels = icon.bitmap(mini);
                     canvas.blend_icon(&pixels, mini, ix, iy);
+                }
+            }
+            if has_cluster {
+                let tiny = px(13);
+                let cgap = px(2);
+                let base_x = card.left + cell_cw + (cell_cw - (tiny * 2 + cgap)) / 2;
+                let base_y = card.top + cell_ch + (cell_ch - (tiny * 2 + cgap)) / 2;
+                for (k, &app_idx) in cat_apps.iter().skip(3).take(4).enumerate() {
+                    let kc = (k % 2) as i32;
+                    let kr = (k / 2) as i32;
+                    let (_, icon) = app_icon_for(st, app_idx);
+                    if let Some(icon) = icon {
+                        let pixels = icon.bitmap(tiny);
+                        canvas.blend_icon(&pixels, tiny, base_x + kc * (tiny + cgap), base_y + kr * (tiny + cgap));
+                    }
                 }
             }
             // Subtle category caption under each card.
@@ -1968,6 +2221,61 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             px(16),
             if hov { th.text } else { th.text_secondary },
         );
+    }
+
+    // Floating Category Popup overlay (matches Windows 11 25H2).
+    if active_cat > 0 && st.start.query.is_empty() && (active_cat as usize) <= CAT_NAMES.len() {
+        canvas.blend_round_rect(&client, px(10), rgb(0, 0, 0), 0.45);
+        let pr = cat_popup_rect(width, height, scale);
+        canvas.blend_round_rect(&pr, px(12), th.panel_bg, 0.96);
+        canvas.stroke_round_rect_aa(&pr, px(12), th.bar_top_border, 0.14);
+
+        let mut phr = RECT {
+            left: pr.left + px(24),
+            top: pr.top + px(18),
+            right: pr.right - px(24),
+            bottom: pr.top + px(54),
+        };
+        draw_text_flags(
+            dc,
+            CAT_NAMES[(active_cat - 1) as usize],
+            &mut phr,
+            font_head,
+            th.text,
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+        );
+
+        let grid_l = pr.left + px(24);
+        let grid_r = pr.right - px(24);
+        let grid_t = pr.top + px(68);
+        let cell_w = ((grid_r - grid_l) / 4).max(1);
+        let cell_h = px(92);
+        let pop_count = count.min(12);
+        for pos in 0..pop_count {
+            let Some(app_idx) = match_at(st, pos) else {
+                continue;
+            };
+            let col = (pos % 4) as i32;
+            let row = (pos / 4) as i32;
+            let left = grid_l + col * cell_w + px(4);
+            let right = left + cell_w - px(8);
+            let top = grid_t + row * cell_h + px(4);
+            let bottom = top + cell_h - px(8);
+            if st.start.hover == HOVER_POPUP_BASE + pos as i32 {
+                let hr = RECT { left, top, right, bottom };
+                canvas.blend_round_rect(&hr, px(8), th.bar_hover, 0.10);
+                canvas.stroke_round_rect_aa(&hr, px(8), th.bar_top_border, 0.08);
+            }
+            let icon_size = px(36);
+            let ix = (left + right) / 2 - icon_size / 2;
+            let iy = top + px(8);
+            let (name, icon) = app_icon_for(st, app_idx);
+            if let Some(icon) = icon {
+                let pixels = icon.bitmap(icon_size);
+                canvas.blend_icon(&pixels, icon_size, ix, iy);
+            }
+            draw_grid_label(dc, &name, left + px(2), right - px(2), iy + icon_size + px(4), px(16), font_body, th.text);
+        }
     }
 
     BitBlt(hdc, 0, 0, width, height, dc, 0, 0, SRCCOPY);
