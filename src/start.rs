@@ -564,21 +564,25 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
     let work = bar.rc_work;
 
     let width = px(PANEL_WIDTH);
-    let avail = (bar_rect.top - work.top - px(10)).max(px(260));
+    let avail = (bar_rect.top - work.top - px(12)).max(px(260));
     let height = px(PANEL_MAX_HEIGHT).min(avail);
-    let center = bar_rect.left + (bar.start_rect.left + bar.start_rect.right) / 2;
-    let mut x = center - width / 2;
+    let mut x = if st.align_left {
+        work.left + px(12)
+    } else {
+        // Real Windows 11 centers the Start menu on the monitor when centered.
+        work.left + (work.right - work.left - width) / 2
+    };
     let min_x = work.left + px(8);
     let max_x = work.right - width - px(8);
     if max_x >= min_x {
         x = x.clamp(min_x, max_x);
     }
-    let mut y = bar_rect.top - height - px(8);
+    let mut y = bar_rect.top - height - px(12);
     if y < work.top + px(8) {
         y = work.top + px(8);
     }
 
-    let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, px(8) * 2, px(8) * 2);
+    let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, px(10) * 2, px(10) * 2);
     if !region.is_null() {
         SetWindowRgn(st.start.hwnd, region, TRUE);
     }
@@ -640,6 +644,20 @@ unsafe fn ensure_loaded(st: &mut AppState) {
     let mut rest: Vec<StartApp> = Vec::new();
     for (name, path) in raw {
         let key = name.to_lowercase();
+        // Skip noisy shortcut items (manuals, uninstallers, readme, help docs)
+        // so Pinned, Recommended and All stay clean like Windows 11.
+        if key.contains("uninstall")
+            || key.contains("manual")
+            || key.contains("readme")
+            || key.contains("release notes")
+            || key.contains("documentation")
+            || key.ends_with(" help")
+            || key == "help"
+            || key.contains("website")
+            || key.contains("changelog")
+        {
+            continue;
+        }
         if !seen.insert(key.clone()) {
             continue;
         }
@@ -1119,13 +1137,18 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     // Top search pill: "Search for apps, settings, and documents".
     {
         let pill_r = px(18);
-        let fill_a = if th.light { 0.88 } else { 0.12 };
+        let hovered = st.start.hover == HOVER_SEARCH;
+        let fill_a = if th.light {
+            0.88 + if hovered { 0.06 } else { 0.0 }
+        } else {
+            0.10 + if hovered { 0.05 } else { 0.0 }
+        };
         let pill_col = if th.light { rgb(255, 255, 255) } else { th.bar_hover };
         canvas.blend_round_rect(&lay.search, pill_r, pill_col, fill_a);
-        canvas.stroke_round_rect_aa(&lay.search, pill_r, th.bar_top_border, 0.12);
+        canvas.stroke_round_rect_aa(&lay.search, pill_r, th.bar_top_border, if hovered { 0.18 } else { 0.12 });
         let scx = lay.search.left + px(20);
         let scy = (lay.search.top + lay.search.bottom) / 2;
-        glyphs::paint(&mut canvas, glyphs::MAGNIFY, scx, scy, px(16), th.accent);
+        glyphs::paint(&mut canvas, glyphs::MAGNIFY, scx, scy, px(15), th.accent);
         let mut tr = RECT {
             left: lay.search.left + px(40),
             top: lay.search.top,
@@ -1459,9 +1482,10 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             th.text_dim,
             DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
         );
+        let card_labels = ["Productivity", "Utilities", "More"];
         let card_gap = px(12);
         let card_w = ((lay.cat_content.right - lay.cat_content.left - card_gap * 2) / 3).max(px(60));
-        let card_h = (lay.cat_content.bottom - lay.cat_content.top).max(px(60));
+        let card_h = (lay.cat_content.bottom - lay.cat_content.top - px(18)).max(px(54));
         for c_idx in 0..3i32 {
             let card = RECT {
                 left: lay.cat_content.left + c_idx * (card_w + card_gap),
@@ -1475,7 +1499,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             canvas.stroke_round_rect_aa(&card, px(10), th.bar_top_border, 0.09);
 
             // 2x2 miniature app icons inside each category card.
-            let mini = px(26);
+            let mini = px(24);
             let cell_cw = (card.right - card.left) / 2;
             let cell_ch = (card.bottom - card.top) / 2;
             for sub in 0..4usize {
@@ -1493,6 +1517,21 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                     canvas.blend_icon(&pixels, mini, ix, iy);
                 }
             }
+            // Subtle category caption under each card.
+            let mut lr = RECT {
+                left: card.left,
+                top: card.bottom + px(2),
+                right: card.right,
+                bottom: card.bottom + px(18),
+            };
+            draw_text_flags(
+                dc,
+                card_labels[c_idx as usize],
+                &mut lr,
+                font_body,
+                th.text_dim,
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+            );
         }
     }
 
