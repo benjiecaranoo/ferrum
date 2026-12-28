@@ -55,6 +55,8 @@ const WX_DESKTOP: u32 = 107;
 const WX_LOCK: u32 = 108;
 const WX_RESTART: u32 = 109;
 const WX_SHUTDOWN: u32 = 110;
+const WX_RUST_EXPLORER: u32 = 111;
+const WX_RUST_CLEANER: u32 = 112;
 
 // Clock & Quick Settings right-click menu IDs.
 const CLK_DATE_SETTINGS: u32 = 201;
@@ -668,7 +670,9 @@ pub unsafe fn show_start_menu(bar_index: usize) -> bool {
         AppendMenuW(menu, MF_STRING, id as usize, w.as_ptr());
     };
     add(WX_TERMINAL, "Terminal");
-    add(WX_TASKMGR, "Task Manager");
+    add(WX_TASKMGR, "Task Manager (WinRust)");
+    add(WX_RUST_EXPLORER, "WinRust Explorer");
+    add(WX_RUST_CLEANER, "WinRust Disk Cleaner");
     add(WX_SETTINGS, "Settings");
     add(WX_EXPLORER, "File Explorer");
     add(WX_SEARCH, "Search");
@@ -694,6 +698,26 @@ pub unsafe fn show_start_menu(bar_index: usize) -> bool {
                 launch(&p.to_string_lossy());
             } else {
                 launch("taskmgr.exe");
+            }
+            true
+        }
+        WX_RUST_EXPLORER => {
+            if let Some(p) = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join("winrust-explorer.exe")))
+                .filter(|p| p.exists())
+            {
+                launch(&p.to_string_lossy());
+            }
+            true
+        }
+        WX_RUST_CLEANER => {
+            if let Some(p) = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join("winrust-cleaner.exe")))
+                .filter(|p| p.exists())
+            {
+                launch(&p.to_string_lossy());
             }
             true
         }

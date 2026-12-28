@@ -171,6 +171,13 @@ unsafe fn clean() {
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_CREATE => {
+            let dark: i32 = 1;
+            let _ = windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+                hwnd,
+                20,
+                &dark as *const i32 as *const core::ffi::c_void,
+                std::mem::size_of::<i32>() as u32,
+            );
             let hinst = GetModuleHandleW(null_mut());
             BG_BRUSH = CreateSolidBrush(0x00202020);
             FONT_UI = CreateFontW(-14, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, CLEARTYPE_QUALITY as u32, DEFAULT_PITCH as u32, wide("Segoe UI").as_ptr());

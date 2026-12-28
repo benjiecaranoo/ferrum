@@ -1048,12 +1048,15 @@ fn main() {
         let _ = tray::refresh_inline();
         render_bars();
 
-        // Quietly stop idle Windows XAML hosts on startup so ~400 MB of RAM is
-        // reclaimed automatically after every reboot without slowing launch.
+        // Quietly stop idle Windows XAML hosts on startup and every 30 s so
+        // ~400 MB of RAM stays reclaimed even if Windows respawns them.
         std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_millis(2000));
-            if HIDE_SHELL.load(Ordering::Relaxed) {
-                reclaim_xaml_hosts();
+            loop {
+                if HIDE_SHELL.load(Ordering::Relaxed) {
+                    reclaim_xaml_hosts();
+                }
+                std::thread::sleep(std::time::Duration::from_secs(30));
             }
         });
 
