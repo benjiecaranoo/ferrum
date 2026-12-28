@@ -51,9 +51,72 @@ const HOVER_PERSONAL: i32 = -11;
 const HOVER_PROFILE: i32 = -12;
 const HOVER_EXPLORER: i32 = -8;
 const HOVER_OPEN_MATCH: i32 = -9;
+const HOVER_WEB_SEARCH: i32 = -13;
 const HOVER_REC_BASE: i32 = 10000;
 const HOVER_CAT_BASE: i32 = 20000;
 const HOVER_POPUP_BASE: i32 = 30000;
+const HOVER_SETTING_BASE: i32 = 40000;
+
+const SEARCH_SETTINGS: &[(&str, &str, &str)] = &[
+    ("display", "Display settings", "ms-settings:display"),
+    ("sound", "Sound settings", "ms-settings:sound"),
+    ("volume", "Volume mixer", "ms-settings:apps-volume"),
+    ("bluetooth", "Bluetooth & devices", "ms-settings:bluetooth"),
+    ("wifi", "Wi-Fi settings", "ms-settings:network-wifi"),
+    ("network", "Network & internet", "ms-settings:network"),
+    ("update", "Windows Update", "ms-settings:windowsupdate"),
+    ("apps", "Installed apps", "ms-settings:appsfeatures"),
+    ("personalization", "Personalization", "ms-settings:personalization"),
+    ("theme", "Themes", "ms-settings:themes"),
+    ("taskbar", "Taskbar settings", "ms-settings:taskbar"),
+    ("power", "Power & battery", "ms-settings:powersleep"),
+    ("storage", "Storage", "ms-settings:storagesense"),
+    ("account", "Your info", "ms-settings:yourinfo"),
+    ("time", "Date & time", "ms-settings:dateandtime"),
+    ("privacy", "Privacy & security", "ms-settings:privacy"),
+    ("night light", "Night light", "ms-settings:nightlight"),
+    ("notifications", "Notifications", "ms-settings:notifications"),
+];
+
+fn matching_settings(query: &str) -> Vec<(&'static str, &'static str)> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    SEARCH_SETTINGS
+        .iter()
+        .filter(|(kw, title, _)| kw.contains(&q) || title.to_lowercase().contains(&q))
+        .take(3)
+        .map(|(_, title, uri)| (*title, *uri))
+        .collect()
+}
+
+fn web_search_rect(lay: &Layout, scale: f64) -> RECT {
+    let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
+    let split = lay.content.left + ((lay.content.right - lay.content.left) * 52) / 100;
+    let rx = split + px(24);
+    let right = lay.content.right - px(24);
+    RECT {
+        left: rx,
+        top: lay.content.bottom - px(52),
+        right,
+        bottom: lay.content.bottom - px(16),
+    }
+}
+
+fn setting_rect_at(lay: &Layout, scale: f64, idx: usize) -> RECT {
+    let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
+    let split = lay.content.left + ((lay.content.right - lay.content.left) * 52) / 100;
+    let rx = split + px(24);
+    let right = lay.content.right - px(24);
+    let top = lay.content.top + px(252) + idx as i32 * px(38);
+    RECT {
+        left: rx,
+        top,
+        right,
+        bottom: top + px(34),
+    }
+}
 
 const CAT_NAMES: [&str; 4] = [
     "Productivity",
@@ -804,6 +867,15 @@ fn hit(lay: &Layout, st: &AppState, x: i32, y: i32) -> i32 {
         if point_in(&search_open_rect(lay, scale), x, y) && match_count(st) > 0 {
             return HOVER_OPEN_MATCH;
         }
+        let s_matches = matching_settings(&st.start.query);
+        for i in 0..s_matches.len() {
+            if point_in(&setting_rect_at(lay, scale, i), x, y) {
+                return HOVER_SETTING_BASE + i as i32;
+            }
+        }
+        if point_in(&web_search_rect(lay, scale), x, y) {
+            return HOVER_WEB_SEARCH;
+        }
         let split = lay.content.left + ((lay.content.right - lay.content.left) * 52) / 100;
         if x >= lay.content.left && x < split && y >= lay.content.top && y < lay.content.bottom {
             let count = match_count(st);
@@ -1190,10 +1262,28 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> StartAction {
     }
     match h {
         HOVER_OPEN_MATCH => {
-            if let Some(app_idx) = match_at(st, 0) {
+            let count = match_count(st);
+            let sel = (SELECTED_MATCH.load(Ordering::Relaxed).max(0) as usize)
+                .min(count.saturating_sub(1));
+            if let Some(app_idx) = match_at(st, sel) {
                 let path = st.start.apps[app_idx].path.clone();
                 hide(st);
                 return StartAction::Launch(path);
+            }
+        }
+        HOVER_WEB_SEARCH => {
+            let q = st.start.query.trim().replace(' ', "+");
+            hide(st);
+            if !q.is_empty() {
+                open_uri(&format!("https://www.bing.com/search?q={}", q));
+            }
+        }
+        p if (HOVER_SETTING_BASE..HOVER_SETTING_BASE + 100).contains(&p) => {
+            let idx = (p - HOVER_SETTING_BASE) as usize;
+            let s_matches = matching_settings(&st.start.query);
+            if let Some((_, uri)) = s_matches.get(idx) {
+                hide(st);
+                open_uri(uri);
             }
         }
         p if (HOVER_POPUP_BASE..HOVER_REC_BASE.max(HOVER_POPUP_BASE + 1000)).contains(&p) => {
@@ -2293,6 +2383,76 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                     canvas.blend_round_rect(&open_r, px(6), th.accent, if ohov { 1.0 } else { 0.90 });
                     let mut obr = open_r;
                     draw_text_flags(dc, "Open", &mut obr, font_semi, th.accent_contrast, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                }
+
+                // Matching Windows Settings pages inside Start search.
+                let s_matches = matching_settings(&st.start.query);
+                for (i, (title, _)) in s_matches.iter().enumerate() {
+                    let sr = setting_rect_at(&lay, scale, i);
+                    let shov = st.start.hover == HOVER_SETTING_BASE + i as i32;
+                    canvas.blend_round_rect(
+                        &sr,
+                        px(6),
+                        th.bar_hover,
+                        if shov { 0.14 } else { 0.06 },
+                    );
+                    glyphs::paint(
+                        &mut canvas,
+                        glyphs::GEAR,
+                        sr.left + px(18),
+                        (sr.top + sr.bottom) / 2,
+                        px(14),
+                        th.text_secondary,
+                    );
+                    let mut tr = RECT {
+                        left: sr.left + px(34),
+                        top: sr.top,
+                        right: sr.right - px(10),
+                        bottom: sr.bottom,
+                    };
+                    draw_text_flags(
+                        dc,
+                        title,
+                        &mut tr,
+                        font_med,
+                        th.text,
+                        DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+                    );
+                }
+
+                // "Search the web" action row at the bottom of the right pane.
+                if !st.start.query.trim().is_empty() {
+                    let wr = web_search_rect(&lay, scale);
+                    let whov = st.start.hover == HOVER_WEB_SEARCH;
+                    canvas.blend_round_rect(
+                        &wr,
+                        px(6),
+                        th.bar_hover,
+                        if whov { 0.14 } else { 0.06 },
+                    );
+                    glyphs::paint(
+                        &mut canvas,
+                        glyphs::GLOBE,
+                        wr.left + px(18),
+                        (wr.top + wr.bottom) / 2,
+                        px(14),
+                        th.accent,
+                    );
+                    let label = format!("Search the web for \"{}\"", st.start.query.trim());
+                    let mut tr = RECT {
+                        left: wr.left + px(34),
+                        top: wr.top,
+                        right: wr.right - px(10),
+                        bottom: wr.bottom,
+                    };
+                    draw_text_flags(
+                        dc,
+                        &label,
+                        &mut tr,
+                        font_med,
+                        th.text,
+                        DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+                    );
                 }
             }
             ViewMode::List => {

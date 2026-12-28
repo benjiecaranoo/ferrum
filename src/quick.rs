@@ -103,6 +103,11 @@ fn current_view() -> QuickView {
 }
 
 static AIRPLANE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HAS_BATTERY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn has_battery() -> bool {
+    HAS_BATTERY.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 const DRAG_NONE: i32 = 0;
 const DRAG_BRIGHT: i32 = 1;
@@ -592,6 +597,8 @@ pub unsafe fn step_volume(st: &mut AppState, delta: i32) {
     set_audio_volume(next);
     if st.quick.visible && !st.quick.hwnd.is_null() {
         InvalidateRect(st.quick.hwnd, null_mut(), FALSE);
+    } else if let Some(bar) = st.bars.first() {
+        crate::osd::show(st.quick.volume, st.quick.muted, &bar.rc_shown, bar.scale);
     }
     repaint_bars(st);
 }
@@ -699,9 +706,16 @@ pub fn refresh_audio(st: &mut AppState) {
                 repaint_bars(st);
             }
         }
-        if st.quick.visible && ((old_vol - vol).abs() > 0.005 || old_muted != muted) {
+        let vol_changed = (old_vol - vol).abs() > 0.005 || old_muted != muted;
+        if st.quick.visible && vol_changed {
             unsafe {
                 InvalidateRect(st.quick.hwnd, null_mut(), FALSE);
+            }
+        } else if !st.quick.visible && vol_changed && old_vol > 0.0 {
+            if let Some(bar) = st.bars.first() {
+                unsafe {
+                    crate::osd::show(vol, muted, &bar.rc_shown, bar.scale);
+                }
             }
         }
     }
@@ -763,13 +777,16 @@ pub fn refresh_battery(st: &mut AppState) {
         if sps.BatteryFlag & 128 != 0 || sps.BatteryLifePercent == 255 {
             st.quick.battery_percent = -1;
             st.quick.battery_charging = false;
+            HAS_BATTERY.store(false, std::sync::atomic::Ordering::Relaxed);
         } else {
             st.quick.battery_percent = sps.BatteryLifePercent as i32;
             st.quick.battery_charging = sps.BatteryFlag & 8 != 0;
+            HAS_BATTERY.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     } else {
         st.quick.battery_percent = -1;
         st.quick.battery_charging = false;
+        HAS_BATTERY.store(false, std::sync::atomic::Ordering::Relaxed);
     }
     if (old_pct != st.quick.battery_percent || old_ch != st.quick.battery_charging)
         && !st.quick.hwnd.is_null()

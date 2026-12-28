@@ -410,7 +410,11 @@ pub fn layout(
         bottom: height,
     };
 
-    let quick_w = px(QUICK_SETTINGS);
+    let quick_w = if crate::quick::has_battery() {
+        px(QUICK_SETTINGS + 24)
+    } else {
+        px(QUICK_SETTINGS)
+    };
     bar.quick_rect = RECT {
         left: bar.clock_rect.left - quick_w,
         top: 0,
@@ -1436,17 +1440,21 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
 
     // Quick settings: network and volume in one hoverable group, as on Windows 11.
     {
+        let has_bat = st.quick.battery_percent >= 0;
         let alpha = hover_alpha(&bar, Hover::Quick);
         let a = hover_mix(alpha, quick_open);
-        paint_tile(&mut canvas, &bar.quick_rect, px(52), a);
+        let tile_w = (bar.quick_rect.right - bar.quick_rect.left) - px(4);
+        paint_tile(&mut canvas, &bar.quick_rect, tile_w, a);
         open_marker(&mut canvas, &bar.quick_rect, quick_open);
         let cx = (bar.quick_rect.left + bar.quick_rect.right) / 2;
         let gap = px(QUICK_GAP);
+        let net_x = if has_bat { cx - gap - px(10) } else { cx - gap };
+        let vol_x = if has_bat { cx - px(2) } else { cx + gap };
         if st.wifi {
             glyphs::paint(
                 &mut canvas,
                 glyphs::WIFI,
-                cx - gap,
+                net_x,
                 height / 2,
                 px(17),
                 th.text,
@@ -1455,7 +1463,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             glyphs::paint(
                 &mut canvas,
                 glyphs::ETHERNET,
-                cx - gap,
+                net_x,
                 height / 2,
                 px(16),
                 th.text,
@@ -1469,11 +1477,46 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         glyphs::paint(
             &mut canvas,
             vol_glyph,
-            cx + gap,
+            vol_x,
             height / 2,
             px(16),
             th.text,
         );
+        if has_bat {
+            // Compact Windows 11 battery outline + live charge level.
+            let bx = cx + px(12);
+            let by = height / 2;
+            let body = RECT {
+                left: bx,
+                top: by - px(5),
+                right: bx + px(18),
+                bottom: by + px(5),
+            };
+            canvas.stroke_round_rect_aa(&body, px(2), th.text, 0.85);
+            let nub = RECT {
+                left: body.right,
+                top: by - px(2),
+                right: body.right + px(2),
+                bottom: by + px(2),
+            };
+            canvas.blend_round_rect(&nub, px(1), th.text, 0.85);
+            let pct = st.quick.battery_percent.clamp(0, 100) as f32 / 100.0;
+            let fill_w = ((px(14) as f32) * pct).round().max(1.0) as i32;
+            let fill = RECT {
+                left: body.left + px(2),
+                top: body.top + px(2),
+                right: body.left + px(2) + fill_w,
+                bottom: body.bottom - px(2),
+            };
+            let fill_col = if st.quick.battery_charging {
+                rgb(0x4C, 0xAF, 0x50)
+            } else if st.quick.battery_percent <= 15 {
+                rgb(0xE8, 0x45, 0x45)
+            } else {
+                th.text
+            };
+            canvas.blend_round_rect(&fill, px(1), fill_col, 0.92);
+        }
     }
 
     // Clock and date, formatted with the user's locale settings.
@@ -1673,6 +1716,67 @@ pub unsafe fn on_mouse_move(st: &mut AppState, bar_index: usize, x: i32, y: i32)
             }
         }
     }
+}
+
+/// Open files dropped onto a taskbar app button using that app's executable.
+pub unsafe fn on_drop_files(
+    st: &AppState,
+    bar_index: usize,
+    hdrop: windows_sys::Win32::UI::Shell::HDROP,
+) {
+    use windows_sys::Win32::UI::Shell::{DragFinish, DragQueryFileW, DragQueryPoint, ShellExecuteW};
+    let mut pt = POINT { x: 0, y: 0 };
+    DragQueryPoint(hdrop, &mut pt);
+    let count = DragQueryFileW(hdrop, u32::MAX, null_mut(), 0);
+    let mut files = Vec::new();
+    for i in 0..count {
+        let len = DragQueryFileW(hdrop, i, null_mut(), 0);
+        if len > 0 {
+            let mut buf = vec![0u16; (len + 1) as usize];
+            DragQueryFileW(hdrop, i, buf.as_mut_ptr(), len + 1);
+            files.push(String::from_utf16_lossy(&buf[..len as usize]));
+        }
+    }
+    DragFinish(hdrop);
+    if files.is_empty() {
+        return;
+    }
+    let Some(bar) = st.bars.get(bar_index) else {
+        return;
+    };
+    let Hover::Entry(slot) = hit_test(bar, pt.x, pt.y) else {
+        return;
+    };
+    let Some(entry) = bar.entries.get(slot) else {
+        return;
+    };
+    let app_path = entry
+        .pin
+        .and_then(|pi| st.pins.get(pi))
+        .map(|p| p.path.clone())
+        .or_else(|| {
+            entry
+                .tasks
+                .first()
+                .and_then(|&ti| st.tasks.get(ti))
+                .map(|t| t.path.clone())
+        });
+    let Some(exe) = app_path.filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let args = files
+        .iter()
+        .map(|f| format!("\"{}\"", f))
+        .collect::<Vec<_>>()
+        .join(" ");
+    ShellExecuteW(
+        null_mut(),
+        wide("open").as_ptr(),
+        wide(&exe).as_ptr(),
+        wide(&args).as_ptr(),
+        std::ptr::null(),
+        SW_SHOWNORMAL,
+    );
 }
 
 pub unsafe fn on_middle_down(st: &mut AppState, bar_index: usize, x: i32, y: i32) {

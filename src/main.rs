@@ -16,6 +16,7 @@ mod flyout;
 mod glyphs;
 mod icons;
 mod jump;
+mod osd;
 mod preview;
 mod quick;
 mod search;
@@ -395,6 +396,15 @@ unsafe extern "system" fn bar_wnd_proc(
                 }
             });
             render_bars();
+            0
+        }
+        WM_DROPFILES => {
+            let hdrop = wparam as windows_sys::Win32::UI::Shell::HDROP;
+            with_state(|st| {
+                if let Some(i) = st.bar_index_of(hwnd) {
+                    bar::on_drop_files(st, i, hdrop);
+                }
+            });
             0
         }
         WM_MBUTTONDOWN => {
@@ -794,6 +804,7 @@ fn main() {
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
 
+            windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, TRUE);
             with_state(|st| {
                 st.bars.push(Bar {
                     hwnd,
@@ -841,6 +852,7 @@ fn main() {
         let taskview_hwnd = taskview::create(hinstance);
         let widgets_hwnd = widgets::create(hinstance);
         let search_hwnd = search::create(hinstance);
+        let _osd_hwnd = osd::create(hinstance);
         with_state(|st| {
             st.preview.hwnd = preview_hwnd;
             st.flyout.hwnd = flyout_hwnd;
@@ -873,7 +885,10 @@ fn main() {
         // Pick up the system palette and any icons the shell currently
         // promotes to its tray.
         theme::refresh();
-        state::with_state(|st| quick::refresh_audio(st));
+        state::with_state(|st| {
+            quick::refresh_audio(st);
+            quick::refresh_battery(st);
+        });
         let _ = tray::refresh_inline();
         render_bars();
 
