@@ -393,11 +393,15 @@ unsafe extern "system" fn bar_wnd_proc(
         }
         WM_LBUTTONUP => {
             let (x, y) = point(lparam);
+            let mut deferred_launch = None;
             with_state(|st| {
                 if let Some(i) = st.bar_index_of(hwnd) {
-                    bar::on_left_up(st, i, x, y);
+                    deferred_launch = bar::on_left_up(st, i, x, y);
                 }
             });
+            if let Some(path) = deferred_launch {
+                util::launch(&path);
+            }
             render_bars();
             0
         }

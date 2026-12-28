@@ -1654,19 +1654,19 @@ pub fn reorder_entries(st: &mut AppState, bar_index: usize, from: usize, to: usi
     }
 }
 
-pub unsafe fn activate_entry(st: &mut AppState, bar_index: usize, slot: usize) {
+pub unsafe fn activate_entry(st: &mut AppState, bar_index: usize, slot: usize) -> Option<String> {
     let Some(entry) = st.bars[bar_index].entries.get(slot) else {
-        return;
+        return None;
     };
     if entry.tasks.is_empty() {
-        // A pinned app that is not running: launch it.
+        // Defer launch until after `with_state` exits so `ShellExecuteW` cannot
+        // re-entrantly panic on an active `RefCell` borrow.
         if let Some(pin_index) = entry.pin {
             if let Some(pin) = st.pins.get(pin_index) {
-                let path = pin.path.clone();
-                launch(&path);
+                return Some(pin.path.clone());
             }
         }
-        return;
+        return None;
     }
 
     if entry.tasks.len() == 1 {
@@ -1681,7 +1681,7 @@ pub unsafe fn activate_entry(st: &mut AppState, bar_index: usize, slot: usize) {
             press_keys(&[VK_MENU]);
             SetForegroundWindow(hwnd);
         }
-        return;
+        return None;
     }
 
     // Several windows: cycle to the next one, like Windows 11 does.
@@ -1698,6 +1698,7 @@ pub unsafe fn activate_entry(st: &mut AppState, bar_index: usize, slot: usize) {
         press_keys(&[VK_MENU]);
         SetForegroundWindow(hwnd);
     }
+    None
 }
 
 pub unsafe fn show_desktop(st: &AppState) {
@@ -1859,15 +1860,16 @@ pub unsafe fn on_middle_down(st: &mut AppState, bar_index: usize, x: i32, y: i32
     }
 }
 
-pub unsafe fn on_left_up(st: &mut AppState, bar_index: usize, x: i32, y: i32) {
+pub unsafe fn on_left_up(st: &mut AppState, bar_index: usize, x: i32, y: i32) -> Option<String> {
     let dragged = st.bars[bar_index].drag.take();
     ReleaseCapture();
+    let mut deferred = None;
     if let Some(drag) = dragged {
         if drag.kind == DragKind::Entry {
             let same = hit_test(&st.bars[bar_index], x, y);
             if let Hover::Entry(slot) = same {
                 if slot == drag.from {
-                    activate_entry(st, bar_index, slot);
+                    deferred = activate_entry(st, bar_index, slot);
                 }
             }
             if drag.to != drag.from {
@@ -1875,4 +1877,5 @@ pub unsafe fn on_left_up(st: &mut AppState, bar_index: usize, x: i32, y: i32) {
             }
         }
     }
+    deferred
 }
