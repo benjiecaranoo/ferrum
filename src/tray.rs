@@ -42,6 +42,7 @@ const PANEL_PAD: i32 = 8;
 const TILE: i32 = 40;
 const ICON_SIZE: i32 = 20;
 const EMPTY_H: i32 = 36;
+#[allow(dead_code)]
 const MAX_COLS: usize = 5;
 
 const HOVER_NONE: i32 = -1;
@@ -76,6 +77,7 @@ const UIA_INVOKE_PATTERN: i32 = 10000;
 struct Layout {
     tiles: Vec<RECT>,
     empty: RECT,
+    #[allow(dead_code)]
     height: i32,
 }
 
@@ -267,6 +269,7 @@ fn scale_of(st: &AppState) -> f64 {
         .max(0.5)
 }
 
+#[allow(dead_code)]
 fn grid_for(n: usize) -> (usize, usize) {
     if n == 0 {
         return (0, 0);
@@ -528,18 +531,108 @@ pub fn dismiss(st: &mut AppState) {
     if st.tray.visible {
         hide(st);
     }
+    unsafe {
+        let ov = overflow_window();
+        if !ov.is_null() && IsWindowVisible(ov) != 0 {
+            ShowWindow(ov, SW_HIDE);
+        }
+    }
 }
 
-/// Open the hidden-icons flyout for a bar. The shell queries run outside any
-/// state borrow because they talk to explorer through UI Automation.
+/// Open Windows 11's real native hidden-icons overflow flyout, positioned
+/// directly above our taskbar's chevron so every icon, tooltip, left-click,
+/// right-click, double-click, and native context menu works identically to
+/// default Windows 11.
 pub unsafe fn toggle(bar_index: usize) {
-    let items: Vec<TrayItem> = harvest_overflow()
-        .into_iter()
-        .map(|(name, icon)| TrayItem { name, icon })
-        .collect();
-    with_state(|st| show(st, bar_index, items));
+    let existing = overflow_window();
+    if !existing.is_null() {
+        restore_overflow_window(existing);
+    }
+    if !existing.is_null() && IsWindowVisible(existing) != 0 {
+        ShowWindow(existing, SW_HIDE);
+        with_state(|st| {
+            st.tray.visible = false;
+        });
+        return;
+    }
+
+    let (chevron_cx, anchor_top, scale, work) = with_state(|st| {
+        crate::preview::hide(st);
+        crate::jump::dismiss(st);
+        crate::widgets::hide(st);
+        crate::search::hide(st);
+        crate::start::hide(st);
+        crate::flyout::hide(st);
+        crate::quick::hide(st);
+        let bar = &st.bars[bar_index];
+        let cx = bar.rc_shown.left + (bar.chevron_rect.left + bar.chevron_rect.right) / 2;
+        (cx, bar.rc_shown.top, bar.scale.max(0.5), bar.rc_work)
+    });
+
+    let Some(uia) = uia_new() else {
+        return;
+    };
+    let btn = find_shell_chevron(uia);
+    let ok = match btn {
+        Some(b) => {
+            let r = invoke_element(b);
+            release(b);
+            r
+        }
+        None => false,
+    };
+    release(uia);
+    if !ok {
+        return;
+    }
+
+    let mut ov = null_mut();
+    for _ in 0..25 {
+        ov = overflow_window();
+        if !ov.is_null() && IsWindowVisible(ov) != 0 {
+            break;
+        }
+        Sleep(15);
+    }
+    if ov.is_null() {
+        return;
+    }
+
+    let mut r: RECT = std::mem::zeroed();
+    if GetWindowRect(ov, &mut r) != 0 {
+        let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
+        let w = r.right - r.left;
+        let h = r.bottom - r.top;
+        let mut x = chevron_cx - w / 2;
+        let min_x = work.left + px(8);
+        let max_x = work.right - w - px(8);
+        if max_x >= min_x {
+            x = x.clamp(min_x, max_x);
+        }
+        let mut y = anchor_top - h - px(8);
+        if y < work.top + px(8) {
+            y = work.top + px(8);
+        }
+        SetWindowPos(
+            ov,
+            HWND_TOPMOST,
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+    }
+    SetForegroundWindow(ov);
 }
 
+/// True when Windows 11's native overflow flyout is currently visible.
+pub unsafe fn is_native_open() -> bool {
+    let ov = overflow_window();
+    !ov.is_null() && IsWindowVisible(ov) != 0
+}
+
+#[allow(dead_code)]
 unsafe fn show(st: &mut AppState, bar_index: usize, items: Vec<TrayItem>) {
     if st.tray.hwnd.is_null() || bar_index >= st.bars.len() {
         return;
@@ -1268,6 +1361,7 @@ fn extract_icon(cap: &Capture, x0: i32, y0: i32, w: i32, h: i32) -> Option<Vec<u
 
 /// Verify the shell's XAML surface has finished painting every real tile
 /// backdrop before trusting the captured frame.
+#[allow(dead_code)]
 fn capture_complete_rects(cap: &Capture, win_rect: &RECT, rects: &[RECT]) -> bool {
     if rects.is_empty() {
         return false;
@@ -1286,6 +1380,7 @@ fn capture_complete_rects(cap: &Capture, win_rect: &RECT, rects: &[RECT]) -> boo
     true
 }
 
+#[allow(dead_code)]
 fn crop_icons_by_rects(
     cap: &Capture,
     win_rect: &RECT,
@@ -1354,6 +1449,7 @@ fn crop_icons_by_rects(
 
 /// Live hidden tray icons: tooltip names plus captured icons cropped directly
 /// from each UIA element's real bounding rectangle.
+#[allow(dead_code)]
 unsafe fn harvest_overflow() -> Vec<(String, Option<Rc<AppIcon>>)> {
     let Some(ov) = show_overflow_offscreen() else {
         return Vec::new();

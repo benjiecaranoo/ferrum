@@ -273,6 +273,7 @@ pub unsafe fn tick_tooltip(st: &AppState) {
         || st.quick.visible
         || st.widgets.visible
         || st.tray.visible
+        || crate::tray::is_native_open()
         || st.jump.visible
         || st.taskview.visible
         || MENU_OPEN.load(Ordering::Relaxed);
