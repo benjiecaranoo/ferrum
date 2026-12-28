@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type @"
@@ -39,7 +39,7 @@ function Save-Zoom([int]$x, [int]$y, [int]$w, [int]$h, [int]$z, [string]$path) {
   $zoom.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
   $zoom.Dispose(); $bmp.Dispose()
 }
-$root = 'C:\Users\Benjie\.minimax\sessions\mvs_07c91e4bcf1b401e996e402ea59dcc73\workspace\winrust-taskbar'
+$root = (Split-Path -Parent $PSScriptRoot)
 $bar = [Z1]::Find('TaskbarRustWindow')[0]
 $r = [Z1]::Rect($bar)
 Write-Output "BAR_RECT=($($r.L),$($r.T))-($($r.R),$($r.B))"

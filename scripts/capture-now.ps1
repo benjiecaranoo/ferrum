@@ -1,4 +1,4 @@
-
+﻿
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
@@ -20,7 +20,7 @@ public class Z2 {
   public static RECT Rect(IntPtr h) { RECT r; GetWindowRect(h, out r); return r; }
 }
 "@
-$root = 'C:\Users\Benjie\.minimax\sessions\mvs_07c91e4bcf1b401e996e402ea59dcc73\workspace\winrust-taskbar'
+$root = (Split-Path -Parent $PSScriptRoot)
 $bar = [Z2]::Find('TaskbarRustWindow')[0]
 $r = [Z2]::Rect($bar)
 Write-Output "BAR_RECT=($($r.L),$($r.T))-($($r.R),$($r.B))"

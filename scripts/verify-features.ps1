@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
 using System;
@@ -43,7 +43,7 @@ function Save-Shot([IntPtr]$h, [string]$path) {
   $bmp.Dispose()
 }
 
-$root = 'C:\Users\Benjie\.minimax\sessions\mvs_07c91e4bcf1b401e996e402ea59dcc73\workspace\winrust-taskbar'
+$root = (Split-Path -Parent $PSScriptRoot)
 $exe = Join-Path $root 'target\release\winrust-taskbar.exe'
 Get-Process winrust-taskbar -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 700
