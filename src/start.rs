@@ -1464,7 +1464,14 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                     let (name, icon) = app_icon_for(st, app_idx);
                     if let Some(icon) = icon {
                         let pixels = icon.bitmap(icon_size);
-                        canvas.blend_icon(&pixels, icon_size, icon_x, icon_y);
+                        canvas.blend_icon_clipped(
+                            &pixels,
+                            icon_size,
+                            icon_x,
+                            icon_y,
+                            lay.content.top,
+                            lay.content.bottom,
+                        );
                     } else {
                         glyphs::paint(
                             &mut canvas,

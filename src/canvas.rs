@@ -215,6 +215,49 @@ impl Canvas {
         self.blend_bitmap(icon, size, size, x, y);
     }
 
+    /// Blend a premultiplied BGRA icon clipped vertically to `clip_top..clip_bottom`
+    /// (since GDI `IntersectClipRect` does not clip direct pixel writes).
+    pub unsafe fn blend_icon_clipped(
+        &mut self,
+        icon: &[u8],
+        size: i32,
+        x: i32,
+        y: i32,
+        clip_top: i32,
+        clip_bottom: i32,
+    ) {
+        if size <= 0 || icon.len() < (size as usize * size as usize * 4) {
+            return;
+        }
+        let w = size as usize;
+        let top = clip_top.max(0);
+        let bottom = clip_bottom.min(self.height);
+        for row in 0..size {
+            let dy = y + row;
+            if dy < top || dy >= bottom {
+                continue;
+            }
+            for col in 0..size {
+                let dx = x + col;
+                if dx < 0 || dx >= self.width {
+                    continue;
+                }
+                let s = (row as usize * w + col as usize) * 4;
+                let a = icon[s + 3] as u32;
+                if a == 0 {
+                    continue;
+                }
+                let d = dy as usize * self.stride as usize + dx as usize * 4;
+                let dst = std::slice::from_raw_parts_mut(self.bits.add(d), 4);
+                let inv = 255 - a;
+                for c in 0..3 {
+                    let v = icon[s + c] as u32 + (dst[c] as u32 * inv + 127) / 255;
+                    dst[c] = v.min(255) as u8;
+                }
+            }
+        }
+    }
+
     /// Blend a premultiplied BGRA bitmap of `width` x `height` pixels over the
     /// canvas with its top-left corner at (x, y). The canvas alpha is fixed
     /// later by `apply_shape`, so only the colour channels are composited.
