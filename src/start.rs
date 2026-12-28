@@ -402,15 +402,16 @@ fn match_at(st: &AppState, pos: usize) -> Option<usize> {
 }
 
 fn max_scroll(lay: &Layout, mode: ViewMode, count: usize) -> i32 {
-    let total = match mode {
-        ViewMode::Grid => {
-            let rows = (count as i32 + lay.grid_cols - 1) / lay.grid_cols;
-            rows * lay.cell_h + lay.pad * 2
+    match mode {
+        // The Grid view shows fixed Pinned (6x3), Recommended (3x2) and All
+        // category sections, so it must never scroll or drift hit-testing.
+        ViewMode::Grid => 0,
+        ViewMode::List => {
+            let total = count as i32 * lay.row_h + lay.pad * 2;
+            let view_h = lay.content.bottom - lay.content.top;
+            (total - view_h).max(0)
         }
-        ViewMode::List => count as i32 * lay.row_h + lay.pad * 2,
-    };
-    let view_h = lay.content.bottom - lay.content.top;
-    (total - view_h).max(0)
+    }
 }
 
 fn item_at(lay: &Layout, st: &AppState, x: i32, y: i32, count: usize) -> Option<usize> {
@@ -422,7 +423,12 @@ fn item_at(lay: &Layout, st: &AppState, x: i32, y: i32, count: usize) -> Option<
     if x < left || x >= right {
         return None;
     }
-    let ry = y - lay.content.top - lay.pad + st.start.scroll;
+    let scroll = if view_mode(st) == ViewMode::List {
+        st.start.scroll
+    } else {
+        0
+    };
+    let ry = y - lay.content.top - lay.pad + scroll;
     if ry < 0 {
         return None;
     }
@@ -880,6 +886,10 @@ pub fn on_wheel(st: &mut AppState, delta: i32) {
             return;
         };
         let mode = view_mode(st);
+        if mode == ViewMode::Grid {
+            st.start.scroll = 0;
+            return;
+        }
         let count = match_count(st);
         let max = max_scroll(&lay, mode, count);
         if max <= 0 {
