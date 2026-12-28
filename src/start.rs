@@ -46,6 +46,8 @@ const HOVER_POWER: i32 = -4;
 const HOVER_SETTINGS: i32 = -5;
 const HOVER_DOCS: i32 = -6;
 const HOVER_DOWNLOADS: i32 = -7;
+const HOVER_NETWORK: i32 = -10;
+const HOVER_PERSONAL: i32 = -11;
 const HOVER_EXPLORER: i32 = -8;
 const HOVER_OPEN_MATCH: i32 = -9;
 const HOVER_REC_BASE: i32 = 10000;
@@ -197,6 +199,8 @@ struct Layout {
     footer: RECT,
     docs: RECT,
     downloads: RECT,
+    network: RECT,
+    personal: RECT,
     explorer: RECT,
     settings: RECT,
     power: RECT,
@@ -440,10 +444,22 @@ fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
         right: settings.left - gap,
         bottom: cy - btn_s / 2 + btn_s,
     };
-    let downloads = RECT {
+    let personal = RECT {
         left: explorer.left - gap - btn_s,
         top: cy - btn_s / 2,
         right: explorer.left - gap,
+        bottom: cy - btn_s / 2 + btn_s,
+    };
+    let network = RECT {
+        left: personal.left - gap - btn_s,
+        top: cy - btn_s / 2,
+        right: personal.left - gap,
+        bottom: cy - btn_s / 2 + btn_s,
+    };
+    let downloads = RECT {
+        left: network.left - gap - btn_s,
+        top: cy - btn_s / 2,
+        right: network.left - gap,
         bottom: cy - btn_s / 2 + btn_s,
     };
     let docs = RECT {
@@ -474,6 +490,8 @@ fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
         footer,
         docs,
         downloads,
+        network,
+        personal,
         explorer,
         settings,
         power,
@@ -740,6 +758,12 @@ fn hit(lay: &Layout, st: &AppState, x: i32, y: i32) -> i32 {
     }
     if point_in(&lay.downloads, x, y) {
         return HOVER_DOWNLOADS;
+    }
+    if point_in(&lay.network, x, y) {
+        return HOVER_NETWORK;
+    }
+    if point_in(&lay.personal, x, y) {
+        return HOVER_PERSONAL;
     }
     if point_in(&lay.explorer, x, y) {
         return HOVER_EXPLORER;
@@ -1129,6 +1153,16 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> StartAction {
         HOVER_DOWNLOADS => {
             hide(st);
             open_uri("shell:Downloads");
+        }
+        HOVER_NETWORK => {
+            hide(st);
+            open_uri("shell:NetworkPlacesFolder");
+        }
+        HOVER_PERSONAL => {
+            hide(st);
+            if let Ok(profile) = std::env::var("USERPROFILE") {
+                launch(&profile);
+            }
         }
         HOVER_EXPLORER => {
             hide(st);
@@ -2204,10 +2238,12 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         th.text,
         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
     );
-    // Footer quick-launch icons matching original Windows 11 25H2 Start.
+    // All 7 footer quick-launch icons matching original Windows 11 25H2 Start.
     for (hover_id, rect, glyph_id) in [
         (HOVER_DOCS, lay.docs, glyphs::DOC),
         (HOVER_DOWNLOADS, lay.downloads, glyphs::DOWNLOAD),
+        (HOVER_NETWORK, lay.network, glyphs::GLOBE),
+        (HOVER_PERSONAL, lay.personal, glyphs::USER_FOLDER),
         (HOVER_EXPLORER, lay.explorer, glyphs::FOLDER),
         (HOVER_SETTINGS, lay.settings, glyphs::GEAR),
         (HOVER_POWER, lay.power, glyphs::POWER),

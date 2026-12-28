@@ -41,6 +41,8 @@ pub const BELL: u8 = 23;
 pub const DOT: u8 = 24;
 pub const DOC: u8 = 25;
 pub const DOWNLOAD: u8 = 26;
+pub const GLOBE: u8 = 27;
+pub const USER_FOLDER: u8 = 28;
 
 const SUPERSAMPLE: i32 = 8;
 
@@ -120,6 +122,8 @@ unsafe fn rasterize(id: u8, size: i32, color: u32, opacity: u8) -> Vec<u8> {
         DOT => draw_dot(tmp.dc, white, c, c, big),
         DOC => draw_doc(tmp.dc, white, c, c, big),
         DOWNLOAD => draw_download(tmp.dc, white, c, c, big),
+        GLOBE => draw_globe(tmp.dc, white, c, c, big),
+        USER_FOLDER => draw_user_folder(tmp.dc, white, c, c, big),
         _ => draw_placeholder(tmp.dc, white, c, c, big),
     }
 
@@ -946,6 +950,63 @@ unsafe fn draw_download(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
     let tray_y = cyf + 0.36 * f;
     MoveToEx(hdc, fx(cxf - 0.32 * f), fx(tray_y), std::ptr::null_mut());
     LineTo(hdc, fx(cxf + 0.32 * f), fx(tray_y));
+
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen as HGDIOBJ);
+}
+
+/// Fluent outline globe icon for Network in the Start menu footer.
+unsafe fn draw_globe(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
+    let f = s as f32;
+    let cxf = cx as f32;
+    let cyf = cy as f32;
+    let pen = CreatePen(PS_SOLID, stroke(s), color);
+    let old_pen = SelectObject(hdc, pen as HGDIOBJ);
+    let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
+
+    let r = 0.36 * f;
+    Ellipse(hdc, fx(cxf - r), fx(cyf - r), fx(cxf + r), fx(cyf + r));
+    // Meridian oval.
+    let rx = 0.17 * f;
+    Ellipse(hdc, fx(cxf - rx), fx(cyf - r), fx(cxf + rx), fx(cyf + r));
+    // Equator line.
+    MoveToEx(hdc, fx(cxf - r), fx(cyf), std::ptr::null_mut());
+    LineTo(hdc, fx(cxf + r), fx(cyf));
+
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen as HGDIOBJ);
+}
+
+/// Fluent outline personal folder icon (folder with subtle badge dot).
+unsafe fn draw_user_folder(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
+    let f = s as f32;
+    let cxf = cx as f32;
+    let cyf = cy as f32;
+    let pen = CreatePen(PS_SOLID, stroke(s), color);
+    let old_pen = SelectObject(hdc, pen as HGDIOBJ);
+    let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
+
+    // Folder outline.
+    let l = cxf - 0.38 * f;
+    let r = cxf + 0.38 * f;
+    let t = cyf - 0.28 * f;
+    let b = cyf + 0.30 * f;
+    let tab_r = cxf - 0.04 * f;
+    let tab_y = t + 0.10 * f;
+    MoveToEx(hdc, fx(l), fx(t), std::ptr::null_mut());
+    LineTo(hdc, fx(tab_r), fx(t));
+    LineTo(hdc, fx(tab_r + 0.08 * f), fx(tab_y));
+    LineTo(hdc, fx(r), fx(tab_y));
+    LineTo(hdc, fx(r), fx(b));
+    LineTo(hdc, fx(l), fx(b));
+    LineTo(hdc, fx(l), fx(t));
+
+    // Tiny head circle inside the folder.
+    let hr = 0.08 * f;
+    let hcy = cyf + 0.04 * f;
+    Ellipse(hdc, fx(cxf - hr), fx(hcy - hr), fx(cxf + hr), fx(hcy + hr));
 
     SelectObject(hdc, old_brush);
     SelectObject(hdc, old_pen);
