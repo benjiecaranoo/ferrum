@@ -37,6 +37,8 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const PANEL_WIDTH: i32 = 780;
 const PANEL_MAX_HEIGHT: i32 = 720;
 
+use std::sync::atomic::{AtomicU8, Ordering};
+
 const HOVER_NONE: i32 = -1;
 const HOVER_SEARCH: i32 = -2;
 const HOVER_ALL: i32 = -3;
@@ -47,6 +49,125 @@ const HOVER_DOWNLOADS: i32 = -7;
 const HOVER_EXPLORER: i32 = -8;
 const HOVER_REC_BASE: i32 = 10000;
 const HOVER_CAT_BASE: i32 = 20000;
+
+const CAT_NAMES: [&str; 4] = [
+    "Productivity",
+    "Developer Tools",
+    "Other",
+    "Utilities & Tools",
+];
+
+/// Currently open category filter in `ViewMode::List` (0 = none, 1..=4 = category).
+static SELECTED_CAT: AtomicU8 = AtomicU8::new(0);
+
+/// Classify a Start menu app into one of the four Windows 11 25H2 categories:
+/// 0 = Productivity, 1 = Developer Tools, 2 = Other, 3 = Utilities & Tools.
+fn app_category(key: &str) -> u8 {
+    if [
+        "antigravity",
+        "visual studio",
+        "vscode",
+        "vs code",
+        "android studio",
+        "git",
+        "wsl",
+        "docker",
+        "mariadb",
+        "mysql",
+        "postgres",
+        "terminal",
+        "powershell",
+        "command prompt",
+        "python",
+        "node",
+        "rust",
+        "cargo",
+        "cc switch",
+        "minimax",
+        "t3 code",
+        "filezilla",
+        "heidisql",
+        "postman",
+        "sdk",
+        "cmake",
+        "jdk",
+        "mingw",
+    ]
+    .iter()
+    .any(|kw| key.contains(kw))
+    {
+        return 1;
+    }
+    if [
+        "word",
+        "excel",
+        "powerpoint",
+        "outlook",
+        "onenote",
+        "teams",
+        "office",
+        "mail",
+        "calendar",
+        "notepad",
+        "sticky",
+        "pdf",
+        "libreoffice",
+        "chrome",
+        "edge",
+        "brave",
+        "firefox",
+        "file explorer",
+        "remote desktop",
+        "acrobat",
+        "obsidian",
+        "notion",
+    ]
+    .iter()
+    .any(|kw| key.contains(kw))
+    {
+        return 0;
+    }
+    if [
+        "settings",
+        "control panel",
+        "task manager",
+        "snipping",
+        "calculator",
+        "character map",
+        "administrative",
+        "computer management",
+        "component services",
+        "defrag",
+        "dfrgui",
+        "disk",
+        "registry",
+        "paint",
+        "photos",
+        "camera",
+        "sound",
+        "defender",
+        "security",
+        "winrar",
+        "7-zip",
+        "system",
+        "services",
+        "event viewer",
+        "resource monitor",
+        "performance",
+        "odbc",
+        "recovery",
+        "windows backup",
+        "magnifier",
+        "narrator",
+        "on-screen",
+    ]
+    .iter()
+    .any(|kw| key.contains(kw))
+    {
+        return 3;
+    }
+    2
+}
 
 pub enum StartAction {
     None,
@@ -370,19 +491,35 @@ fn view_mode(st: &AppState) -> ViewMode {
     }
 }
 
+fn app_matches_filter(app: &StartApp, q: &str, cat: u8) -> bool {
+    if !q.is_empty() {
+        return app.key.contains(q);
+    }
+    if cat > 0 {
+        return app_category(&app.key) == (cat - 1);
+    }
+    true
+}
+
 fn match_count(st: &AppState) -> usize {
     let q = st.start.query.to_lowercase();
-    if q.is_empty() {
+    let cat = SELECTED_CAT.load(Ordering::Relaxed);
+    if q.is_empty() && cat == 0 {
         st.start.apps.len()
     } else {
-        st.start.apps.iter().filter(|a| a.key.contains(&q)).count()
+        st.start
+            .apps
+            .iter()
+            .filter(|a| app_matches_filter(a, &q, cat))
+            .count()
     }
 }
 
 /// App index of the pos-th visible item in the current view.
 fn match_at(st: &AppState, pos: usize) -> Option<usize> {
     let q = st.start.query.to_lowercase();
-    if q.is_empty() {
+    let cat = SELECTED_CAT.load(Ordering::Relaxed);
+    if q.is_empty() && cat == 0 {
         return if pos < st.start.apps.len() {
             Some(pos)
         } else {
@@ -391,7 +528,7 @@ fn match_at(st: &AppState, pos: usize) -> Option<usize> {
     }
     let mut n = 0usize;
     for (i, app) in st.start.apps.iter().enumerate() {
-        if app.key.contains(&q) {
+        if app_matches_filter(app, &q, cat) {
             if n == pos {
                 return Some(i);
             }
@@ -534,9 +671,18 @@ fn hit(lay: &Layout, st: &AppState, x: i32, y: i32) -> i32 {
                 }
             }
         }
-        // All category cards (clicking opens the full All apps list).
-        if point_in(&lay.cat_content, x, y) || point_in(&lay.cat_heading, x, y) {
-            return HOVER_CAT_BASE;
+        // All category cards: hit-test each of the 4 cards individually.
+        if point_in(&lay.cat_content, x, y) {
+            let gap = (12.0 * scale_of(st)).round() as i32;
+            let card_w = ((lay.cat_content.right - lay.cat_content.left - gap * 3) / 4).max(1);
+            let rel = x - lay.cat_content.left;
+            let idx = rel / (card_w + gap);
+            if (0..4).contains(&idx) {
+                return HOVER_CAT_BASE + idx;
+            }
+        }
+        if point_in(&lay.cat_heading, x, y) {
+            return HOVER_ALL;
         }
     } else if let Some(pos) = item_at(lay, st, x, y, count) {
         return pos as i32;
@@ -616,6 +762,7 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
     crate::search::hide(st);
     st.start.bar = bar_index;
     st.start.query.clear();
+    SELECTED_CAT.store(0, Ordering::Relaxed);
     st.start.all_apps = false;
     st.start.scroll = 0;
     st.start.hover = HOVER_NONE;
@@ -832,8 +979,17 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> StartAction {
             SetFocus(hwnd);
             InvalidateRect(hwnd, null_mut(), FALSE);
         }
-        HOVER_ALL | HOVER_CAT_BASE => {
+        HOVER_ALL => {
+            SELECTED_CAT.store(0, Ordering::Relaxed);
             st.start.all_apps = !st.start.all_apps;
+            st.start.scroll = 0;
+            st.start.hover = HOVER_NONE;
+            InvalidateRect(hwnd, null_mut(), FALSE);
+        }
+        c if (HOVER_CAT_BASE..HOVER_CAT_BASE + 4).contains(&c) => {
+            let cat_idx = (c - HOVER_CAT_BASE) as u8;
+            SELECTED_CAT.store(cat_idx + 1, Ordering::Relaxed);
+            st.start.all_apps = true;
             st.start.scroll = 0;
             st.start.hover = HOVER_NONE;
             InvalidateRect(hwnd, null_mut(), FALSE);
@@ -1306,8 +1462,11 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     }
 
     // Heading and the Show all toggle button.
+    let active_cat = SELECTED_CAT.load(Ordering::Relaxed);
     let heading = if !st.start.query.is_empty() {
         "Search results".to_string()
+    } else if st.start.all_apps && active_cat > 0 && (active_cat as usize) <= CAT_NAMES.len() {
+        CAT_NAMES[(active_cat - 1) as usize].to_string()
     } else if st.start.all_apps {
         "All apps".to_string()
     } else {
@@ -1632,7 +1791,6 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             th.text_dim,
             0,
         );
-        let card_labels = ["Productivity", "Developer Tools", "Other", "Utilities & Tools"];
         let card_gap = px(12);
         let card_w = ((lay.cat_content.right - lay.cat_content.left - card_gap * 3) / 4).max(px(60));
         let card_h = (lay.cat_content.bottom - lay.cat_content.top - px(20)).max(px(54));
@@ -1643,19 +1801,24 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 right: lay.cat_content.left + c_idx * (card_w + card_gap) + card_w,
                 bottom: lay.cat_content.top + card_h,
             };
-            let bg_a = if th.light { 0.56 } else { 0.065 }
-                + if st.start.hover == HOVER_CAT_BASE { 0.04 } else { 0.0 };
+            let card_hov = st.start.hover == HOVER_CAT_BASE + c_idx;
+            let bg_a = if th.light { 0.56 } else { 0.065 } + if card_hov { 0.055 } else { 0.0 };
             canvas.blend_round_rect(&card, px(12), th.bar_hover, bg_a);
 
-            // 2x2 miniature app icons inside each category card.
+            // Real 2x2 miniature app icons belonging to THIS category.
+            let cat_apps: Vec<usize> = st
+                .start
+                .apps
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| app_category(&a.key) == c_idx as u8)
+                .map(|(i, _)| i)
+                .take(4)
+                .collect();
             let mini = px(26);
             let cell_cw = (card.right - card.left) / 2;
             let cell_ch = (card.bottom - card.top) / 2;
-            for sub in 0..4usize {
-                let app_pos = 24 + (c_idx as usize) * 4 + sub;
-                let Some(app_idx) = match_at(st, app_pos) else {
-                    break;
-                };
+            for (sub, &app_idx) in cat_apps.iter().enumerate() {
                 let sc = (sub % 2) as i32;
                 let sr = (sub / 2) as i32;
                 let ix = card.left + sc * cell_cw + (cell_cw - mini) / 2;
@@ -1675,10 +1838,10 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             };
             draw_text_flags(
                 dc,
-                card_labels[c_idx as usize],
+                CAT_NAMES[c_idx as usize],
                 &mut lr,
                 font_body,
-                th.text_dim,
+                if card_hov { th.text } else { th.text_dim },
                 DT_SINGLELINE | DT_VCENTER | DT_CENTER,
             );
         }
