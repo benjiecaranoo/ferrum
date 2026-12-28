@@ -563,6 +563,7 @@ unsafe extern "system" fn controller_wnd_proc(
                         taskview::track_foreground(st);
                         taskview::tick(st);
                         bar::tick_autohide(st);
+                        bar::tick_tooltip(st);
                     });
                     if ran.is_some() && redraw {
                         render_bars();

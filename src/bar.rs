@@ -65,6 +65,291 @@ const QK_SOUND_SETTINGS: u32 = 204;
 /// True while the bar's right-click menu is open, so auto-hide waits.
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 
+// Lightweight Windows 11 Fluent 2 hover tooltip for taskbar buttons.
+static TIP_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static TIP_SINCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static TIP_SHOWN: AtomicBool = AtomicBool::new(false);
+static TIP_LAST_BAR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static TIP_LAST_KIND: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static TIP_TEXT: std::sync::OnceLock<std::sync::Mutex<String>> = std::sync::OnceLock::new();
+
+fn tip_store() -> &'static std::sync::Mutex<String> {
+    TIP_TEXT.get_or_init(|| std::sync::Mutex::new(String::new()))
+}
+
+fn hover_code(h: Hover) -> u32 {
+    match h {
+        Hover::None => 0,
+        Hover::Start => 1,
+        Hover::Search => 2,
+        Hover::TaskView => 3,
+        Hover::Widgets => 4,
+        Hover::Chevron => 5,
+        Hover::Quick => 6,
+        Hover::Clock => 7,
+        Hover::Bell => 8,
+        Hover::Desktop => 9,
+        Hover::InlineTray(i) => 100 + i as u32,
+        Hover::Entry(_) => 0, // Apps already show live DWM hover previews.
+    }
+}
+
+fn hover_tip_text(st: &AppState, h: Hover) -> String {
+    match h {
+        Hover::Start => "Start".to_string(),
+        Hover::Search => "Search".to_string(),
+        Hover::TaskView => "Task View".to_string(),
+        Hover::Widgets => "Widgets".to_string(),
+        Hover::Chevron => "Show hidden icons".to_string(),
+        Hover::Quick => if st.wifi { "Wi-Fi & volume" } else { "Network & volume" }.to_string(),
+        Hover::Clock => unsafe {
+            let mut now: SYSTEMTIME = std::mem::zeroed();
+            GetLocalTime(&mut now);
+            let day = match now.wDayOfWeek {
+                0 => "Sunday",
+                1 => "Monday",
+                2 => "Tuesday",
+                3 => "Wednesday",
+                4 => "Thursday",
+                5 => "Friday",
+                _ => "Saturday",
+            };
+            format!("{}, {} {}, {}", day, month_name(now.wMonth as u32), now.wDay, now.wYear)
+        },
+        Hover::Bell => {
+            let n: usize = st.flyout.groups.iter().map(|g| g.items.len()).sum();
+            if n == 0 {
+                "Notifications".to_string()
+            } else {
+                format!("{} notification{}", n, if n == 1 { "" } else { "s" })
+            }
+        }
+        Hover::Desktop => "Show desktop".to_string(),
+        Hover::InlineTray(i) => st.inline_tray.get(i).map(|t| t.name.clone()).unwrap_or_default(),
+        Hover::Entry(_) | Hover::None => String::new(),
+    }
+}
+
+fn hover_rect(bar: &crate::state::Bar, h: Hover) -> Option<RECT> {
+    match h {
+        Hover::Start => Some(bar.start_rect),
+        Hover::Search => Some(bar.search_rect),
+        Hover::TaskView => Some(bar.taskview_rect),
+        Hover::Widgets => Some(bar.widgets_rect),
+        Hover::Chevron => Some(bar.chevron_rect),
+        Hover::Quick => Some(bar.quick_rect),
+        Hover::Clock => Some(bar.clock_rect),
+        Hover::Bell => Some(bar.bell_rect),
+        Hover::Desktop => Some(bar.desktop_rect),
+        Hover::InlineTray(i) => bar.inline_rects.get(i).copied(),
+        _ => None,
+    }
+}
+
+unsafe extern "system" fn tip_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_PAINT {
+        let mut ps: PAINTSTRUCT = std::mem::zeroed();
+        let hdc = BeginPaint(hwnd, &mut ps);
+        if !hdc.is_null() {
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+            let w = rc.right - rc.left;
+            let h = rc.bottom - rc.top;
+            if let Some(mut canvas) = Canvas::new(w, h) {
+                let th = crate::theme::current();
+                let bg = if th.light { rgb(249, 249, 249) } else { rgb(44, 44, 44) };
+                canvas.blend_round_rect(&rc, 5, bg, 1.0);
+                canvas.stroke_round_rect_aa(&rc, 5, th.bar_top_border, 0.16);
+                let text = tip_store().lock().map(|g| g.clone()).unwrap_or_default();
+                let font = CreateFontW(
+                    -12,
+                    0,
+                    0,
+                    0,
+                    400,
+                    0,
+                    0,
+                    0,
+                    DEFAULT_CHARSET as u32,
+                    OUT_DEFAULT_PRECIS as u32,
+                    CLIP_DEFAULT_PRECIS as u32,
+                    CLEARTYPE_QUALITY as u32,
+                    DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
+                    wide("Segoe UI").as_ptr(),
+                );
+                let mut tr = rc;
+                let buf = wide(&text);
+                let old_f = SelectObject(canvas.dc, font as HGDIOBJ);
+                let old_c = SetTextColor(canvas.dc, th.text);
+                SetBkMode(canvas.dc, TRANSPARENT as i32);
+                DrawTextW(
+                    canvas.dc,
+                    buf.as_ptr(),
+                    buf.len() as i32 - 1,
+                    &mut tr,
+                    DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
+                );
+                SelectObject(canvas.dc, old_f);
+                SetTextColor(canvas.dc, old_c);
+                DeleteObject(font as HGDIOBJ);
+                BitBlt(hdc, 0, 0, w, h, canvas.dc, 0, 0, SRCCOPY);
+            }
+            EndPaint(hwnd, &ps);
+        }
+        return 0;
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+unsafe fn ensure_tip_hwnd() -> HWND {
+    let existing = TIP_HWND.load(Ordering::Relaxed);
+    if existing != 0 {
+        return existing as HWND;
+    }
+    let hinst = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
+    let cls = wide("TaskbarRustTooltip");
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(tip_wnd_proc),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: hinst,
+        hIcon: null_mut(),
+        hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+        hbrBackground: null_mut(),
+        lpszMenuName: null_mut(),
+        lpszClassName: cls.as_ptr(),
+        hIconSm: null_mut(),
+    };
+    RegisterClassExW(&wc);
+    let hwnd = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        cls.as_ptr(),
+        wide("").as_ptr(),
+        WS_POPUP,
+        0,
+        0,
+        120,
+        28,
+        null_mut(),
+        null_mut(),
+        hinst,
+        null_mut(),
+    );
+    TIP_HWND.store(hwnd as usize, Ordering::Relaxed);
+    hwnd
+}
+
+pub unsafe fn tick_tooltip(st: &AppState) {
+    let hide_tip = || {
+        if TIP_SHOWN.swap(false, Ordering::Relaxed) {
+            let hw = TIP_HWND.load(Ordering::Relaxed) as HWND;
+            if !hw.is_null() {
+                ShowWindow(hw, SW_HIDE);
+            }
+        }
+    };
+    let any_open = st.start.visible
+        || st.search.visible
+        || st.flyout.visible
+        || st.quick.visible
+        || st.widgets.visible
+        || st.tray.visible
+        || st.jump.visible
+        || st.taskview.visible
+        || MENU_OPEN.load(Ordering::Relaxed);
+    if any_open {
+        TIP_LAST_KIND.store(0, Ordering::Relaxed);
+        hide_tip();
+        return;
+    }
+
+    let found = st
+        .bars
+        .iter()
+        .enumerate()
+        .find(|(_, b)| hover_code(b.hover) != 0);
+    let Some((bi, bar)) = found else {
+        TIP_LAST_KIND.store(0, Ordering::Relaxed);
+        hide_tip();
+        return;
+    };
+    let code = hover_code(bar.hover);
+    let now = GetTickCount64();
+    if code != TIP_LAST_KIND.load(Ordering::Relaxed)
+        || bi != TIP_LAST_BAR.load(Ordering::Relaxed)
+    {
+        TIP_LAST_KIND.store(code, Ordering::Relaxed);
+        TIP_LAST_BAR.store(bi, Ordering::Relaxed);
+        TIP_SINCE.store(now, Ordering::Relaxed);
+        hide_tip();
+        return;
+    }
+    if TIP_SHOWN.load(Ordering::Relaxed) || now.saturating_sub(TIP_SINCE.load(Ordering::Relaxed)) < 450 {
+        return;
+    }
+    let text = hover_tip_text(st, bar.hover);
+    if text.is_empty() {
+        return;
+    }
+    let Some(rect) = hover_rect(bar, bar.hover) else {
+        return;
+    };
+    let hwnd = ensure_tip_hwnd();
+    if hwnd.is_null() {
+        return;
+    }
+    if let Ok(mut g) = tip_store().lock() {
+        *g = text.clone();
+    }
+    let scale = bar.scale;
+    let dc = GetDC(hwnd);
+    let font = CreateFontW(
+        -12,
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET as u32,
+        OUT_DEFAULT_PRECIS as u32,
+        CLIP_DEFAULT_PRECIS as u32,
+        CLEARTYPE_QUALITY as u32,
+        DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
+        wide("Segoe UI").as_ptr(),
+    );
+    let old = SelectObject(dc, font as HGDIOBJ);
+    let buf = wide(&text);
+    let mut sz: SIZE = std::mem::zeroed();
+    GetTextExtentPoint32W(dc, buf.as_ptr(), buf.len() as i32 - 1, &mut sz);
+    SelectObject(dc, old);
+    DeleteObject(font as HGDIOBJ);
+    ReleaseDC(hwnd, dc);
+
+    let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
+    let w = (sz.cx + px(20)).max(px(48));
+    let h = px(28);
+    let cx = bar.rc_shown.left + (rect.left + rect.right) / 2;
+    let x = (cx - w / 2).clamp(bar.rc_shown.left + px(6), (bar.rc_shown.right - w - px(6)).max(bar.rc_shown.left + px(6)));
+    let y = bar.rc_shown.top - h - px(6);
+
+    let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, 10, 10);
+    if !rgn.is_null() {
+        SetWindowRgn(hwnd, rgn, TRUE);
+    }
+    SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(hwnd, null_mut(), FALSE);
+    TIP_SHOWN.store(true, Ordering::Relaxed);
+}
+
 /// Compute the geometry of one bar and cache the hit-test rectangles.
 /// `inline_n` is the number of promoted tray icons shown left of Quick Settings.
 pub fn layout(
