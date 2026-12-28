@@ -253,33 +253,33 @@ fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
     let grid_cols = 6;
     let content = RECT {
         left: px(24),
-        top: px(106),
+        top: px(102),
         right: width - px(24),
-        bottom: px(308),
+        bottom: px(352),
     };
     let rec_heading = RECT {
         left: margin,
-        top: px(318),
+        top: px(360),
         right: width - margin,
-        bottom: px(344),
+        bottom: px(384),
     };
     let rec_content = RECT {
         left: margin,
-        top: px(350),
+        top: px(390),
         right: width - margin,
-        bottom: px(466),
+        bottom: px(496),
     };
     let cat_heading = RECT {
         left: margin,
-        top: px(476),
+        top: px(504),
         right: width - margin,
-        bottom: px(502),
+        bottom: px(528),
     };
     let cat_content = RECT {
         left: margin,
-        top: px(508),
+        top: px(534),
         right: width - margin,
-        bottom: (footer.top - px(12)).max(px(520)),
+        bottom: (footer.top - px(10)).max(px(546)),
     };
     let cy = footer.top + footer_h / 2;
     let avatar_s = px(30);
@@ -309,7 +309,7 @@ fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
         bottom: cy - btn_s / 2 + btn_s,
     };
     let cell_w = ((content.right - content.left - pad * 2) / grid_cols).max(px(40));
-    let cell_h = px(92);
+    let cell_h = px(80);
     let row_h = px(40);
 
     Layout {
@@ -450,7 +450,7 @@ fn hit(lay: &Layout, st: &AppState, x: i32, y: i32) -> i32 {
     let count = match_count(st);
     let mode = view_mode(st);
     if mode == ViewMode::Grid {
-        let pinned_count = count.min(12);
+        let pinned_count = count.min(18);
         if let Some(pos) = item_at(lay, st, x, y, pinned_count) {
             return pos as i32;
         }
@@ -463,7 +463,7 @@ fn hit(lay: &Layout, st: &AppState, x: i32, y: i32) -> i32 {
                 let row = (y - lay.rec_content.top) / rec_h;
                 if (0..2).contains(&col) && (0..2).contains(&row) {
                     let slot = (row * 2 + col) as usize;
-                    let idx = 12 + slot;
+                    let idx = 18 + slot;
                     if idx < count {
                         return HOVER_REC_BASE + idx as i32;
                     }
@@ -622,12 +622,28 @@ unsafe fn ensure_loaded(st: &mut AppState) {
 
     let mut seen: HashSet<String> = HashSet::new();
     let mut apps: Vec<StartApp> = Vec::new();
+    // Place the user's pinned taskbar apps first so Pinned matches their real
+    // Windows 11 taskbar (Start_Layout = 1, "More pins").
+    for pin in &st.pins {
+        let key = pin.label.to_lowercase();
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        apps.push(StartApp {
+            name: pin.label.clone(),
+            key,
+            path: pin.path.clone(),
+            icon: pin.icon.clone(),
+            icon_tried: pin.icon.is_some(),
+        });
+    }
+    let mut rest: Vec<StartApp> = Vec::new();
     for (name, path) in raw {
         let key = name.to_lowercase();
         if !seen.insert(key.clone()) {
             continue;
         }
-        apps.push(StartApp {
+        rest.push(StartApp {
             name,
             key,
             path,
@@ -635,7 +651,8 @@ unsafe fn ensure_loaded(st: &mut AppState) {
             icon_tried: false,
         });
     }
-    apps.sort_by(|a, b| a.key.cmp(&b.key));
+    rest.sort_by(|a, b| a.key.cmp(&b.key));
+    apps.extend(rest);
     apps.truncate(600);
     st.start.apps = apps;
 }
@@ -729,7 +746,11 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> StartAction {
     let h = hit(&lay, st, x, y);
     match h {
         HOVER_SEARCH => {
-            SetFocus(hwnd);
+            // Clicking the top search pill opens the full Search panel (apps,
+            // settings, files, and web).
+            let bar = st.start.bar;
+            hide(st);
+            crate::search::toggle(st, bar);
         }
         HOVER_ALL | HOVER_CAT_BASE => {
             st.start.all_apps = !st.start.all_apps;
@@ -1208,7 +1229,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         );
         match mode {
             ViewMode::Grid => {
-                let pinned_count = count.min(12);
+                let pinned_count = count.min(18);
                 let rows = (pinned_count as i32 + lay.grid_cols - 1) / lay.grid_cols;
                 for row in 0..rows {
                     for col in 0..lay.grid_cols {
@@ -1320,7 +1341,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     }
 
     // Recommended 2x2 section + All Category cards (new Windows 11 Start layout).
-    if mode == ViewMode::Grid && count > 12 {
+    if mode == ViewMode::Grid && count > 18 {
         let mut rh = lay.rec_heading;
         draw_text_flags(
             dc,
@@ -1347,7 +1368,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         let rec_w = (lay.rec_content.right - lay.rec_content.left) / 2;
         let rec_h = (lay.rec_content.bottom - lay.rec_content.top) / 2;
         for slot in 0..4usize {
-            let idx = 12 + slot;
+            let idx = 18 + slot;
             if idx >= count {
                 break;
             }
@@ -1458,7 +1479,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             let cell_cw = (card.right - card.left) / 2;
             let cell_ch = (card.bottom - card.top) / 2;
             for sub in 0..4usize {
-                let app_pos = 16 + (c_idx as usize) * 4 + sub;
+                let app_pos = 22 + (c_idx as usize) * 4 + sub;
                 let Some(app_idx) = match_at(st, app_pos) else {
                     break;
                 };
