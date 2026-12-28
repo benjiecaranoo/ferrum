@@ -574,6 +574,18 @@ unsafe extern "system" fn controller_wnd_proc(
                     }
                     let theme_changed = theme::refresh();
                     let ran = state::try_with_state(|st| {
+                        // Keep every bar strictly above open/maximized apps.
+                        for b in &st.bars {
+                            SetWindowPos(
+                                b.hwnd,
+                                HWND_TOPMOST,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                            );
+                        }
                         st.wifi = util::network_is_wifi();
                         st.refresh_tasks();
                         if st.quick.visible {

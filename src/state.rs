@@ -607,7 +607,7 @@ impl AppState {
                 if path.is_empty() {
                     continue;
                 }
-                let icon = AppIcon::for_exe(&path);
+                let icon = AppIcon::for_exe(&path).or_else(|| AppIcon::for_shell_path(&path));
                 self.pins.push(Pin {
                     label: label.trim().to_string(),
                     path,
@@ -697,7 +697,7 @@ impl AppState {
                     .get(task_index)
                     .map(|t| t.title.clone())
                     .unwrap_or_default();
-                let icon = AppIcon::for_exe(&path);
+                let icon = AppIcon::for_exe(&path).or_else(|| AppIcon::for_shell_path(&path));
                 self.pins.push(Pin { label, path, icon });
             }
         }
