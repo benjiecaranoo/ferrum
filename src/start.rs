@@ -34,7 +34,7 @@ use crate::util::*;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
-const PANEL_WIDTH: i32 = 640;
+const PANEL_WIDTH: i32 = 780;
 const PANEL_MAX_HEIGHT: i32 = 720;
 
 const HOVER_NONE: i32 = -1;
@@ -42,6 +42,9 @@ const HOVER_SEARCH: i32 = -2;
 const HOVER_ALL: i32 = -3;
 const HOVER_POWER: i32 = -4;
 const HOVER_SETTINGS: i32 = -5;
+const HOVER_DOCS: i32 = -6;
+const HOVER_DOWNLOADS: i32 = -7;
+const HOVER_EXPLORER: i32 = -8;
 const HOVER_REC_BASE: i32 = 10000;
 const HOVER_CAT_BASE: i32 = 20000;
 
@@ -67,6 +70,9 @@ struct Layout {
     cat_heading: RECT,
     cat_content: RECT,
     footer: RECT,
+    docs: RECT,
+    downloads: RECT,
+    explorer: RECT,
     settings: RECT,
     power: RECT,
     avatar: RECT,
@@ -289,13 +295,8 @@ fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
         right: margin + avatar_s,
         bottom: cy - avatar_s / 2 + avatar_s,
     };
-    let name_rect = RECT {
-        left: avatar.right + px(12),
-        top: footer.top,
-        right: width - px(128),
-        bottom: footer.bottom,
-    };
-    let btn_s = px(36);
+    let btn_s = px(34);
+    let gap = px(6);
     let power = RECT {
         left: width - margin - btn_s,
         top: cy - btn_s / 2,
@@ -303,10 +304,34 @@ fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
         bottom: cy - btn_s / 2 + btn_s,
     };
     let settings = RECT {
-        left: power.left - px(8) - btn_s,
+        left: power.left - gap - btn_s,
         top: cy - btn_s / 2,
-        right: power.left - px(8),
+        right: power.left - gap,
         bottom: cy - btn_s / 2 + btn_s,
+    };
+    let explorer = RECT {
+        left: settings.left - gap - btn_s,
+        top: cy - btn_s / 2,
+        right: settings.left - gap,
+        bottom: cy - btn_s / 2 + btn_s,
+    };
+    let downloads = RECT {
+        left: explorer.left - gap - btn_s,
+        top: cy - btn_s / 2,
+        right: explorer.left - gap,
+        bottom: cy - btn_s / 2 + btn_s,
+    };
+    let docs = RECT {
+        left: downloads.left - gap - btn_s,
+        top: cy - btn_s / 2,
+        right: downloads.left - gap,
+        bottom: cy - btn_s / 2 + btn_s,
+    };
+    let name_rect = RECT {
+        left: avatar.right + px(12),
+        top: footer.top,
+        right: docs.left - px(12),
+        bottom: footer.bottom,
     };
     let cell_w = ((content.right - content.left - pad * 2) / grid_cols).max(px(40));
     let cell_h = px(80);
@@ -322,6 +347,9 @@ fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
         cat_heading,
         cat_content,
         footer,
+        docs,
+        downloads,
+        explorer,
         settings,
         power,
         avatar,
@@ -446,6 +474,15 @@ fn hit(lay: &Layout, st: &AppState, x: i32, y: i32) -> i32 {
     if st.start.query.is_empty() && point_in(&lay.all_btn, x, y) {
         return HOVER_ALL;
     }
+    if point_in(&lay.docs, x, y) {
+        return HOVER_DOCS;
+    }
+    if point_in(&lay.downloads, x, y) {
+        return HOVER_DOWNLOADS;
+    }
+    if point_in(&lay.explorer, x, y) {
+        return HOVER_EXPLORER;
+    }
     if point_in(&lay.settings, x, y) {
         return HOVER_SETTINGS;
     }
@@ -459,15 +496,15 @@ fn hit(lay: &Layout, st: &AppState, x: i32, y: i32) -> i32 {
         if let Some(pos) = item_at(lay, st, x, y, pinned_count) {
             return pos as i32;
         }
-        // Recommended 2x2 section.
+        // Recommended 3x2 section (matches Windows 11 25H2 Start).
         if point_in(&lay.rec_content, x, y) {
-            let rec_w = (lay.rec_content.right - lay.rec_content.left) / 2;
+            let rec_w = (lay.rec_content.right - lay.rec_content.left) / 3;
             let rec_h = (lay.rec_content.bottom - lay.rec_content.top) / 2;
             if rec_w > 0 && rec_h > 0 {
                 let col = (x - lay.rec_content.left) / rec_w;
                 let row = (y - lay.rec_content.top) / rec_h;
-                if (0..2).contains(&col) && (0..2).contains(&row) {
-                    let slot = (row * 2 + col) as usize;
+                if (0..3).contains(&col) && (0..2).contains(&row) {
+                    let slot = (row * 3 + col) as usize;
                     let idx = 18 + slot;
                     if idx < count {
                         return HOVER_REC_BASE + idx as i32;
@@ -778,6 +815,18 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> StartAction {
             st.start.scroll = 0;
             st.start.hover = HOVER_NONE;
             InvalidateRect(hwnd, null_mut(), FALSE);
+        }
+        HOVER_DOCS => {
+            hide(st);
+            open_uri("shell:Personal");
+        }
+        HOVER_DOWNLOADS => {
+            hide(st);
+            open_uri("shell:Downloads");
+        }
+        HOVER_EXPLORER => {
+            hide(st);
+            launch("explorer.exe");
         }
         HOVER_SETTINGS => {
             hide(st);
@@ -1218,13 +1267,9 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     );
     if st.start.query.is_empty() {
         let r = lay.all_btn;
-        let btn_a = if st.start.hover == HOVER_ALL {
-            0.14
-        } else {
-            0.06
-        };
-        canvas.blend_round_rect(&r, px(4), th.bar_hover, btn_a);
-        canvas.stroke_round_rect_aa(&r, px(4), th.bar_top_border, 0.09);
+        if st.start.hover == HOVER_ALL {
+            canvas.blend_round_rect(&r, px(5), th.bar_hover, 0.10);
+        }
         let label = if st.start.all_apps {
             "\u{2039}  Back"
         } else {
@@ -1236,8 +1281,8 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             label,
             &mut br,
             font_body,
-            th.text,
-            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+            th.text_dim,
+            DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
         );
     }
 
@@ -1410,9 +1455,9 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             th.text_dim,
             DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
         );
-        let rec_w = (lay.rec_content.right - lay.rec_content.left) / 2;
+        let rec_w = (lay.rec_content.right - lay.rec_content.left) / 3;
         let rec_h = (lay.rec_content.bottom - lay.rec_content.top) / 2;
-        for slot in 0..4usize {
+        for slot in 0..6usize {
             let idx = 18 + slot;
             if idx >= count {
                 break;
@@ -1420,8 +1465,8 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             let Some(app_idx) = match_at(st, idx) else {
                 continue;
             };
-            let col = (slot % 2) as i32;
-            let row = (slot / 2) as i32;
+            let col = (slot % 3) as i32;
+            let row = (slot / 3) as i32;
             let cell = RECT {
                 left: lay.rec_content.left + col * rec_w,
                 top: lay.rec_content.top + row * rec_h + px(2),
@@ -1504,28 +1549,27 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             th.text_dim,
             DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
         );
-        let card_labels = ["Productivity", "Utilities", "More"];
+        let card_labels = ["Productivity", "Developer Tools", "Other", "Utilities & Tools"];
         let card_gap = px(12);
-        let card_w = ((lay.cat_content.right - lay.cat_content.left - card_gap * 2) / 3).max(px(60));
-        let card_h = (lay.cat_content.bottom - lay.cat_content.top - px(18)).max(px(54));
-        for c_idx in 0..3i32 {
+        let card_w = ((lay.cat_content.right - lay.cat_content.left - card_gap * 3) / 4).max(px(60));
+        let card_h = (lay.cat_content.bottom - lay.cat_content.top - px(20)).max(px(54));
+        for c_idx in 0..4i32 {
             let card = RECT {
                 left: lay.cat_content.left + c_idx * (card_w + card_gap),
                 top: lay.cat_content.top,
                 right: lay.cat_content.left + c_idx * (card_w + card_gap) + card_w,
                 bottom: lay.cat_content.top + card_h,
             };
-            let bg_a = if th.light { 0.52 } else { 0.06 }
+            let bg_a = if th.light { 0.56 } else { 0.065 }
                 + if st.start.hover == HOVER_CAT_BASE { 0.04 } else { 0.0 };
-            canvas.blend_round_rect(&card, px(10), th.bar_hover, bg_a);
-            canvas.stroke_round_rect_aa(&card, px(10), th.bar_top_border, 0.09);
+            canvas.blend_round_rect(&card, px(12), th.bar_hover, bg_a);
 
             // 2x2 miniature app icons inside each category card.
             let mini = px(26);
             let cell_cw = (card.right - card.left) / 2;
             let cell_ch = (card.bottom - card.top) / 2;
             for sub in 0..4usize {
-                let app_pos = 22 + (c_idx as usize) * 4 + sub;
+                let app_pos = 24 + (c_idx as usize) * 4 + sub;
                 let Some(app_idx) = match_at(st, app_pos) else {
                     break;
                 };
@@ -1617,40 +1661,32 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         th.text,
         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
     );
-    if st.start.hover == HOVER_SETTINGS {
-        let r = RECT {
-            left: lay.settings.left + px(2),
-            top: lay.settings.top + px(2),
-            right: lay.settings.right - px(2),
-            bottom: lay.settings.bottom - px(2),
-        };
-        canvas.blend_round_rect(&r, px(4), th.bar_hover, 0.10);
+    // Footer quick-launch icons matching original Windows 11 25H2 Start.
+    for (hover_id, rect, glyph_id) in [
+        (HOVER_DOCS, lay.docs, glyphs::PLACEHOLDER),
+        (HOVER_DOWNLOADS, lay.downloads, glyphs::CHEVRON),
+        (HOVER_EXPLORER, lay.explorer, glyphs::FOLDER),
+        (HOVER_SETTINGS, lay.settings, glyphs::GEAR),
+        (HOVER_POWER, lay.power, glyphs::POWER),
+    ] {
+        if st.start.hover == hover_id {
+            let r = RECT {
+                left: rect.left + px(2),
+                top: rect.top + px(2),
+                right: rect.right - px(2),
+                bottom: rect.bottom - px(2),
+            };
+            canvas.blend_round_rect(&r, px(5), th.bar_hover, 0.10);
+        }
+        glyphs::paint(
+            &mut canvas,
+            glyph_id,
+            (rect.left + rect.right) / 2,
+            (rect.top + rect.bottom) / 2,
+            px(16),
+            th.text,
+        );
     }
-    glyphs::paint(
-        &mut canvas,
-        glyphs::GEAR,
-        (lay.settings.left + lay.settings.right) / 2,
-        (lay.settings.top + lay.settings.bottom) / 2,
-        px(16),
-        th.text,
-    );
-    if st.start.hover == HOVER_POWER {
-        let r = RECT {
-            left: lay.power.left + px(2),
-            top: lay.power.top + px(2),
-            right: lay.power.right - px(2),
-            bottom: lay.power.bottom - px(2),
-        };
-        canvas.blend_round_rect(&r, px(4), th.bar_hover, 0.10);
-    }
-    glyphs::paint(
-        &mut canvas,
-        glyphs::POWER,
-        (lay.power.left + lay.power.right) / 2,
-        (lay.power.top + lay.power.bottom) / 2,
-        px(16),
-        th.text,
-    );
 
     BitBlt(hdc, 0, 0, width, height, dc, 0, 0, SRCCOPY);
     drop(canvas);
