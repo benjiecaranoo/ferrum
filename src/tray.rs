@@ -89,7 +89,7 @@ pub unsafe fn create(hinstance: HINSTANCE) -> HWND {
     let class_name = wide("TaskbarRustTrayOverflow");
     let wnd_class = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-        style: CS_HREDRAW | CS_VREDRAW,
+        style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
         lpfnWndProc: Some(wnd_proc),
         cbClsExtra: 0,
         cbWndExtra: 0,
@@ -160,9 +160,31 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_LBUTTONDOWN => {
             let (x, y) = point(lparam);
+            let mut pt = POINT { x, y };
+            ClientToScreen(hwnd, &mut pt);
             let action = try_with_state(|st| on_left_down(st, x, y)).flatten();
             if let Some((name, index)) = action {
-                invoke_tray_icon(&name, index);
+                interact_tray_icon(&name, index, pt.x, pt.y, ClickKind::Left);
+            }
+            0
+        }
+        WM_LBUTTONDBLCLK => {
+            let (x, y) = point(lparam);
+            let mut pt = POINT { x, y };
+            ClientToScreen(hwnd, &mut pt);
+            let action = try_with_state(|st| on_left_down(st, x, y)).flatten();
+            if let Some((name, index)) = action {
+                interact_tray_icon(&name, index, pt.x, pt.y, ClickKind::DoubleLeft);
+            }
+            0
+        }
+        WM_RBUTTONDOWN => {
+            let (x, y) = point(lparam);
+            let mut pt = POINT { x, y };
+            ClientToScreen(hwnd, &mut pt);
+            let action = try_with_state(|st| on_left_down(st, x, y)).flatten();
+            if let Some((name, index)) = action {
+                interact_tray_icon(&name, index, pt.x, pt.y, ClickKind::Right);
             }
             0
         }
@@ -178,7 +200,9 @@ unsafe extern "system" fn wnd_proc(
         WM_KEYDOWN => {
             let action = try_with_state(|st| on_key_down(st, wparam as u16)).flatten();
             if let Some((name, index)) = action {
-                invoke_tray_icon(&name, index);
+                let mut pt = POINT { x: 0, y: 0 };
+                GetCursorPos(&mut pt);
+                interact_tray_icon(&name, index, pt.x, pt.y, ClickKind::Left);
             }
             0
         }
@@ -366,7 +390,7 @@ unsafe fn ensure_tray_tip_hwnd() -> HWND {
     let cls = wide("TaskbarRustTrayTip");
     let wc = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-        style: CS_HREDRAW | CS_VREDRAW,
+        style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
         lpfnWndProc: Some(tray_tip_wnd_proc),
         cbClsExtra: 0,
         cbWndExtra: 0,
@@ -1356,9 +1380,22 @@ unsafe fn harvest_overflow() -> Vec<(String, Option<Rc<AppIcon>>)> {
     out
 }
 
-/// Forward a click to the live tray icon: reopen the shell overflow offscreen
-/// and invoke the shell button with the same tooltip (or grid slot).
-unsafe fn invoke_tray_icon(name: &str, index: usize) {
+#[derive(Clone, Copy)]
+enum ClickKind {
+    Left,
+    DoubleLeft,
+    Right,
+}
+
+/// Forward a left-click, double-click, or right-click to the real shell tray
+/// button so popups and native context menus open right at the user's cursor.
+unsafe fn interact_tray_icon(
+    name: &str,
+    index: usize,
+    screen_x: i32,
+    screen_y: i32,
+    kind: ClickKind,
+) {
     let Some(ov) = show_overflow_offscreen() else {
         return;
     };
@@ -1388,14 +1425,79 @@ unsafe fn invoke_tray_icon(name: &str, index: usize) {
             pick = Some(index);
         }
         if let Some(i) = pick {
-            invoke_element(elems[i].2);
+            let mut win_rc: RECT = std::mem::zeroed();
+            let elem_rc = elems[i].1;
+            let have_win = GetWindowRect(ov, &mut win_rc) != 0;
+            let have_elem = elem_rc.right > elem_rc.left && elem_rc.bottom > elem_rc.top;
+            let sent_real_click = if have_win && have_elem {
+                // Compute target button offset inside the shell overflow window.
+                let rel_x = (elem_rc.left + elem_rc.right) / 2 - win_rc.left;
+                let rel_y = (elem_rc.top + elem_rc.bottom) / 2 - win_rc.top;
+                let w = win_rc.right - win_rc.left;
+                let h = win_rc.bottom - win_rc.top;
+                if rel_x > 0 && rel_x < w && rel_y > 0 && rel_y < h {
+                    // Make the shell overflow window 100% invisible so nothing flashes.
+                    let orig_ex = GetWindowLongW(ov, GWL_EXSTYLE);
+                    SetWindowLongW(ov, GWL_EXSTYLE, orig_ex | WS_EX_LAYERED as i32);
+                    SetLayeredWindowAttributes(ov, 0, 0, LWA_ALPHA);
+                    SetWindowPos(
+                        ov,
+                        HWND_TOPMOST,
+                        screen_x - rel_x,
+                        screen_y - rel_y,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_SHOWWINDOW,
+                    );
+                    SetCursorPos(screen_x, screen_y);
+                    Sleep(20);
+                    match kind {
+                        ClickKind::Left => {
+                            mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+                            mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+                        }
+                        ClickKind::DoubleLeft => {
+                            mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+                            mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+                            Sleep(25);
+                            mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+                            mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+                        }
+                        ClickKind::Right => {
+                            mouse_event(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, 0);
+                            mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0);
+                        }
+                    }
+                    Sleep(60);
+                    ShowWindow(ov, SW_HIDE);
+                    SetLayeredWindowAttributes(ov, 0, 255, LWA_ALPHA);
+                    SetWindowLongW(ov, GWL_EXSTYLE, orig_ex);
+                    SetWindowPos(
+                        ov,
+                        null_mut(),
+                        OFFSCREEN,
+                        OFFSCREEN,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if !sent_real_click {
+                invoke_element(elems[i].2);
+            }
         }
     }
     for (_, _, e) in elems {
         release(e);
     }
     release(uia);
-    Sleep(30);
+    Sleep(20);
     if IsWindowVisible(ov) != 0 {
         ShowWindow(ov, SW_HIDE);
     }
