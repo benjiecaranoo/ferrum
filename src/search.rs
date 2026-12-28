@@ -234,42 +234,28 @@ fn scale_of(st: &AppState) -> f64 {
 }
 
 /// Open the search panel above the Search button, or close it when open.
-pub fn toggle(st: &mut AppState, bar_index: usize) {
+pub fn toggle(st: &mut AppState, _bar_index: usize) {
     unsafe {
-        if st.search.hwnd.is_null() {
-            return;
+        crate::preview::hide(st);
+        crate::flyout::hide(st);
+        crate::quick::hide(st);
+        crate::start::hide(st);
+        crate::widgets::hide(st);
+        crate::taskview::hide(st);
+        crate::jump::dismiss(st);
+        crate::tray::dismiss(st);
+        hide(st);
+        // Open Windows 11's real native Search UI via Shell_TrayWnd's
+        // SearchButton (full Search Home, tabs, Web, Files, Settings, Calc).
+        if !crate::tray::invoke_shell_search_button() {
+            press_keys(&[VK_LWIN, b'S' as u16]);
         }
-        if st.search.visible {
-            hide(st);
-            return;
-        }
-        // Clicking the bar moves activation away from the panel first, which
-        // closes it; that same click must not reopen it straight away.
-        let now = GetTickCount64();
-        if st.search.hidden_at != 0 && now.saturating_sub(st.search.hidden_at) < 300 {
-            st.search.hidden_at = 0;
-            return;
-        }
-        st.search.hidden_at = 0;
-        show(st, bar_index);
     }
 }
 
 /// Toggle from the Win+S hotkey; a key press is never the tail of a dismissal.
 pub fn toggle_from_key(st: &mut AppState, bar_index: usize) {
-    unsafe {
-        if st.search.hwnd.is_null() {
-            return;
-        }
-        if st.search.visible {
-            hide(st);
-            return;
-        }
-        st.search.hidden_at = 0;
-        // A hotkey does not hand us the foreground the way a click does.
-        press_keys(&[VK_MENU]);
-        show(st, bar_index);
-    }
+    toggle(st, bar_index);
 }
 
 pub fn hide(st: &mut AppState) {
@@ -289,6 +275,7 @@ fn hide_external(st: &mut AppState) {
     }
 }
 
+#[allow(dead_code)]
 pub unsafe fn show(st: &mut AppState, bar_index: usize) {
     if bar_index >= st.bars.len() || st.search.hwnd.is_null() {
         return;

@@ -1118,6 +1118,32 @@ unsafe fn overflow_window() -> HWND {
     )
 }
 
+/// Invoke Windows 11's native Search button inside `Shell_TrayWnd` via UIA.
+pub(crate) unsafe fn invoke_shell_search_button() -> bool {
+    let shell = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null_mut());
+    if shell.is_null() {
+        return false;
+    }
+    let Some(uia) = uia_new() else {
+        return false;
+    };
+    let Some(root) = element_from_handle(uia, shell) else {
+        release(uia);
+        return false;
+    };
+    let elems = descendants(uia, root);
+    release(root);
+    let mut found = false;
+    for e in elems {
+        if !found && elem_automation_id(e) == "SearchButton" {
+            found = invoke_element(e);
+        }
+        release(e);
+    }
+    release(uia);
+    found
+}
+
 /// Invoke a named button inside `Shell_TrayWnd` (e.g.
 /// `SystemTray.OmniButtonRight` for Quick Settings or
 /// `SystemTray.OmniButton` for Notification Center & Calendar) using pointer
