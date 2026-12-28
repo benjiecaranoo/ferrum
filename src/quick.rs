@@ -33,6 +33,7 @@ use crate::util::*;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_WIFI_REFRESH: u32 = WM_APP + 0x55;
+const WM_WIFI_NEED_PW: u32 = WM_APP + 0x56;
 
 const PANEL_WIDTH: i32 = 360;
 
@@ -47,11 +48,14 @@ const HOVER_BT_MORE: i32 = -8;
 const HOVER_SUB_BACK: i32 = -10;
 const HOVER_SUB_MORE: i32 = -11;
 const HOVER_SUB_WIFI_TOGGLE: i32 = -12;
+const HOVER_PW_CONNECT: i32 = -13;
+const HOVER_PW_CANCEL: i32 = -14;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum QuickView {
     Main,
     Wifi,
+    WifiPassword,
     Bluetooth,
     Sound,
 }
@@ -82,6 +86,9 @@ struct SubState {
     bt_list: Vec<BtEntry>,
     audio_list: Vec<AudioEntry>,
     scroll: i32,
+    pw_ssid: String,
+    pw_input: String,
+    pw_error: String,
 }
 
 impl SubState {
@@ -92,6 +99,9 @@ impl SubState {
             bt_list: Vec::new(),
             audio_list: Vec::new(),
             scroll: 0,
+            pw_ssid: String::new(),
+            pw_input: String::new(),
+            pw_error: String::new(),
         }
     }
 }
@@ -199,6 +209,49 @@ unsafe extern "system" fn wnd_proc(
             InvalidateRect(hwnd, null_mut(), FALSE);
             0
         }
+        WM_WIFI_NEED_PW => {
+            let ssid = wifi_connecting()
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            if let Ok(mut g) = wifi_connecting().lock() {
+                g.clear();
+            }
+            if !ssid.is_empty() {
+                SUB.with(|s| {
+                    let mut sub = s.borrow_mut();
+                    sub.view = QuickView::WifiPassword;
+                    sub.pw_ssid = ssid;
+                    sub.pw_input.clear();
+                    sub.pw_error.clear();
+                });
+                try_with_state(|st| {
+                    st.quick.hover = HOVER_NONE;
+                    resize_for_view(st, QuickView::WifiPassword);
+                });
+                SetFocus(hwnd);
+            }
+            0
+        }
+        WM_CHAR => {
+            if current_view() == QuickView::WifiPassword {
+                let ch = wparam as u32;
+                SUB.with(|s| {
+                    let mut sub = s.borrow_mut();
+                    if ch == 8 {
+                        sub.pw_input.pop();
+                        sub.pw_error.clear();
+                    } else if ch >= 32 && ch < 127 && sub.pw_input.len() < 63 {
+                        if let Some(c) = char::from_u32(ch) {
+                            sub.pw_input.push(c);
+                            sub.pw_error.clear();
+                        }
+                    }
+                });
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            }
+            0
+        }
         WM_MOUSEMOVE => {
             let (x, y) = point(lparam);
             try_with_state(|st| on_mouse_move(st, x, y));
@@ -277,7 +330,18 @@ unsafe extern "system" fn wnd_proc(
             }
         }
         WM_KEYDOWN => {
-            if wparam as u16 == VK_ESCAPE {
+            let vk = wparam as u16;
+            if current_view() == QuickView::WifiPassword {
+                if vk == VK_RETURN {
+                    submit_wifi_password(hwnd);
+                    return 0;
+                }
+                if vk == VK_ESCAPE {
+                    try_with_state(|st| enter_view(st, QuickView::Wifi));
+                    return 0;
+                }
+            }
+            if vk == VK_ESCAPE {
                 try_with_state(|st| {
                     if current_view() != QuickView::Main {
                         enter_view(st, QuickView::Main);
@@ -887,6 +951,7 @@ unsafe fn resize_for_view(st: &AppState, view: QuickView) {
     let height = match view {
         QuickView::Main => panel_height(scale, st.quick.brightness_ok, st.quick.audio_ok),
         QuickView::Wifi => px(360),
+        QuickView::WifiPassword => px(252),
         QuickView::Bluetooth => px(290),
         QuickView::Sound => px(320),
     };
@@ -934,7 +999,7 @@ unsafe fn enter_view(st: &mut AppState, view: QuickView) {
             QuickView::Sound => {
                 sub.audio_list = scan_audio_outputs();
             }
-            QuickView::Main => {}
+            QuickView::Main | QuickView::WifiPassword => {}
         }
     });
     st.quick.hover = HOVER_NONE;
@@ -950,7 +1015,7 @@ unsafe fn scroll_sub(st: &AppState, delta: i32) {
             QuickView::Wifi => sub.wifi_list.len() as i32,
             QuickView::Bluetooth => sub.bt_list.len() as i32,
             QuickView::Sound => sub.audio_list.len() as i32,
-            QuickView::Main => 0,
+            QuickView::Main | QuickView::WifiPassword => 0,
         };
         let max_scroll = (count - 4).max(0);
         let next = (sub.scroll + step).clamp(0, max_scroll);
@@ -977,6 +1042,27 @@ fn sub_hit(view: QuickView, width: i32, height: i32, scale: f64, x: i32, y: i32)
     if point_in(&back_rc, x, y) {
         return HOVER_SUB_BACK;
     }
+    if view == QuickView::WifiPassword {
+        let cancel_rc = RECT {
+            left: px(20),
+            top: height - px(52),
+            right: width / 2 - px(6),
+            bottom: height - px(16),
+        };
+        let connect_rc = RECT {
+            left: width / 2 + px(6),
+            top: height - px(52),
+            right: width - px(20),
+            bottom: height - px(16),
+        };
+        if point_in(&connect_rc, x, y) {
+            return HOVER_PW_CONNECT;
+        }
+        if point_in(&cancel_rc, x, y) {
+            return HOVER_PW_CANCEL;
+        }
+        return HOVER_NONE;
+    }
     if view == QuickView::Wifi {
         let tog_rc = RECT {
             left: width - px(62),
@@ -1002,7 +1088,7 @@ fn sub_hit(view: QuickView, width: i32, height: i32, scale: f64, x: i32, y: i32)
                 QuickView::Wifi => sub.wifi_list.len(),
                 QuickView::Bluetooth => sub.bt_list.len(),
                 QuickView::Sound => sub.audio_list.len(),
-                QuickView::Main => 0,
+                QuickView::Main | QuickView::WifiPassword => 0,
             };
             (sub.scroll, c)
         });
@@ -1064,7 +1150,17 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> QuickAction {
         let h = sub_hit(view, width, height, scale_of(st), x, y);
         match h {
             HOVER_SUB_BACK => {
-                enter_view(st, QuickView::Main);
+                if view == QuickView::WifiPassword {
+                    enter_view(st, QuickView::Wifi);
+                } else {
+                    enter_view(st, QuickView::Main);
+                }
+            }
+            HOVER_PW_CANCEL => {
+                enter_view(st, QuickView::Wifi);
+            }
+            HOVER_PW_CONNECT => {
+                submit_wifi_password(hwnd);
             }
             HOVER_SUB_WIFI_TOGGLE => {
                 if st.quick.wifi_available {
@@ -1089,7 +1185,7 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> QuickAction {
                     }
                     QuickView::Bluetooth => "ms-settings:bluetooth",
                     QuickView::Sound => "ms-settings:sound",
-                    QuickView::Main => "ms-settings:",
+                    QuickView::Main | QuickView::WifiPassword => "ms-settings:",
                 });
             }
             idx if idx >= 0 => match view {
@@ -1126,7 +1222,7 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> QuickAction {
                         InvalidateRect(hwnd, null_mut(), FALSE);
                     }
                 }
-                QuickView::Main => {}
+                QuickView::Main | QuickView::WifiPassword => {}
             },
             _ => {}
         }
@@ -2051,6 +2147,7 @@ unsafe fn paint_sub_view(
 
     let title = match view {
         QuickView::Wifi => "Wi-Fi",
+        QuickView::WifiPassword => "Enter security key",
         QuickView::Bluetooth => "Bluetooth",
         QuickView::Sound => "Select a sound output",
         QuickView::Main => "",
@@ -2108,6 +2205,121 @@ unsafe fn paint_sub_view(
 
     canvas.blend_hline(0, width, px(50), rgb(255, 255, 255), if th.light { 0.14 } else { 0.07 });
 
+    if view == QuickView::WifiPassword {
+        let (ssid, pw, err) = SUB.with(|s| {
+            let sub = s.borrow();
+            (sub.pw_ssid.clone(), sub.pw_input.clone(), sub.pw_error.clone())
+        });
+        let mut s_rc = RECT {
+            left: px(20),
+            top: px(64),
+            right: width - px(20),
+            bottom: px(88),
+        };
+        draw_text_flags(
+            dc,
+            &format!("Network: {}", ssid),
+            &mut s_rc,
+            label_font,
+            th.text,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+        );
+
+        let box_rc = RECT {
+            left: px(20),
+            top: px(98),
+            right: width - px(20),
+            bottom: px(136),
+        };
+        canvas.blend_round_rect(
+            &box_rc,
+            px(6),
+            if th.light { rgb(255, 255, 255) } else { rgb(30, 30, 30) },
+            0.95,
+        );
+        canvas.stroke_round_rect_aa(&box_rc, px(6), accent, 0.85);
+        let masked: String = if pw.is_empty() {
+            "Password…".to_string()
+        } else {
+            format!("{}|", "•".repeat(pw.chars().count()))
+        };
+        let mut p_rc = RECT {
+            left: box_rc.left + px(12),
+            top: box_rc.top,
+            right: box_rc.right - px(12),
+            bottom: box_rc.bottom,
+        };
+        draw_text_flags(
+            dc,
+            &masked,
+            &mut p_rc,
+            label_font,
+            if pw.is_empty() { th.text_dim } else { th.text },
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+        );
+
+        if !err.is_empty() {
+            let mut e_rc = RECT {
+                left: px(20),
+                top: px(144),
+                right: width - px(20),
+                bottom: px(170),
+            };
+            draw_text_flags(
+                dc,
+                &err,
+                &mut e_rc,
+                label_font,
+                rgb(0xE8, 0x45, 0x45),
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+            );
+        }
+
+        let cancel_rc = RECT {
+            left: px(20),
+            top: height - px(52),
+            right: width / 2 - px(6),
+            bottom: height - px(16),
+        };
+        let connect_rc = RECT {
+            left: width / 2 + px(6),
+            top: height - px(52),
+            right: width - px(20),
+            bottom: height - px(16),
+        };
+        canvas.blend_round_rect(
+            &cancel_rc,
+            px(6),
+            rgb(255, 255, 255),
+            if hover == HOVER_PW_CANCEL { 0.14 } else { 0.08 },
+        );
+        canvas.blend_round_rect(
+            &connect_rc,
+            px(6),
+            accent,
+            if hover == HOVER_PW_CONNECT { 1.0 } else { 0.90 },
+        );
+        let mut cr = cancel_rc;
+        draw_text_flags(
+            dc,
+            "Cancel",
+            &mut cr,
+            label_font,
+            th.text,
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+        );
+        let mut okr = connect_rc;
+        draw_text_flags(
+            dc,
+            "Connect",
+            &mut okr,
+            label_font,
+            th.accent_contrast,
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+        );
+        return;
+    }
+
     // Scrollable list area.
     let footer_top = height - px(44);
     let list_top = px(56);
@@ -2155,7 +2367,7 @@ unsafe fn paint_sub_view(
                     (a.name.clone(), subtxt, a.is_default, glyphs::VOLUME)
                 })
                 .collect(),
-            QuickView::Main => Vec::new(),
+            QuickView::Main | QuickView::WifiPassword => Vec::new(),
         };
         (sub.scroll.max(0) as usize, r)
     });
@@ -2173,7 +2385,7 @@ unsafe fn paint_sub_view(
             }
             QuickView::Bluetooth => "No paired Bluetooth devices",
             QuickView::Sound => "No audio output devices",
-            QuickView::Main => "",
+            QuickView::Main | QuickView::WifiPassword => "",
         };
         let mut mr = RECT {
             left: px(20),
@@ -2278,7 +2490,7 @@ unsafe fn paint_sub_view(
         QuickView::Wifi => "More Wi-Fi settings",
         QuickView::Bluetooth => "More Bluetooth settings",
         QuickView::Sound => "More volume settings",
-        QuickView::Main => "",
+        QuickView::Main | QuickView::WifiPassword => "",
     };
     let mut lr = RECT {
         left: px(20),
@@ -2366,20 +2578,80 @@ fn connect_wifi_async(hwnd: HWND, ssid: String) {
             .output();
         let ok = out.as_ref().map(|o| o.status.success()).unwrap_or(false);
         if !ok {
-            // No saved profile (needs a password): open Wi-Fi settings cleanly.
-            if let Ok(mut g) = wifi_connecting().lock() {
-                g.clear();
-            }
+            // No saved profile (needs a password): prompt INLINE inside Quick
+            // Settings instead of opening the Windows Settings app.
             unsafe {
-                open_uri("ms-settings:network-wifi");
                 let h = hw as HWND;
                 if !h.is_null() {
-                    PostMessageW(h, WM_WIFI_REFRESH, 0, 0);
+                    PostMessageW(h, WM_WIFI_NEED_PW, 0, 0);
                 }
             }
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(1400));
+        if let Ok(mut g) = wifi_connecting().lock() {
+            g.clear();
+        }
+        unsafe {
+            let h = hw as HWND;
+            if !h.is_null() {
+                PostMessageW(h, WM_WIFI_REFRESH, 0, 0);
+            }
+        }
+    });
+}
+
+unsafe fn submit_wifi_password(hwnd: HWND) {
+    let (ssid, pw) = SUB.with(|s| {
+        let mut sub = s.borrow_mut();
+        if sub.pw_input.len() < 8 {
+            sub.pw_error = "Password must be at least 8 characters.".to_string();
+            return (String::new(), String::new());
+        }
+        let pair = (sub.pw_ssid.clone(), sub.pw_input.clone());
+        sub.view = QuickView::Wifi;
+        sub.pw_input.clear();
+        sub.pw_error.clear();
+        pair
+    });
+    if ssid.is_empty() {
+        InvalidateRect(hwnd, null_mut(), FALSE);
+        return;
+    }
+    if let Ok(mut g) = wifi_connecting().lock() {
+        *g = ssid.clone();
+    }
+    try_with_state(|st| resize_for_view(st, QuickView::Wifi));
+    let hw = hwnd as usize;
+    std::thread::spawn(move || {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+        let xml = format!(
+            "<?xml version=\"1.0\"?>\
+<WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\">\
+<name>{n}</name><SSIDConfig><SSID><name>{n}</name></SSID></SSIDConfig>\
+<connectionType>ESS</connectionType><connectionMode>auto</connectionMode>\
+<MSM><security><authEncryption><authentication>WPA2PSK</authentication>\
+<encryption>AES</encryption><useOneX>false</useOneX></authEncryption>\
+<sharedKey><keyType>passPhrase</keyType><protected>false</protected>\
+<keyMaterial>{k}</keyMaterial></sharedKey></security></MSM></WLANProfile>",
+            n = esc(&ssid),
+            k = esc(&pw),
+        );
+        let tmp = std::env::temp_dir().join(format!("winrust-wifi-{}.xml", std::process::id()));
+        if std::fs::write(&tmp, xml).is_ok() {
+            let _ = std::process::Command::new("netsh")
+                .args(["wlan", "add", "profile", &format!("filename={}", tmp.to_string_lossy())])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+            let _ = std::fs::remove_file(&tmp);
+            let _ = std::process::Command::new("netsh")
+                .args(["wlan", "connect", &format!("name={}", ssid)])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1800));
         if let Ok(mut g) = wifi_connecting().lock() {
             g.clear();
         }
