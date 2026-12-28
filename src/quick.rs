@@ -32,6 +32,7 @@ use crate::state::{try_with_state, AppState};
 use crate::util::*;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_WIFI_REFRESH: u32 = WM_APP + 0x55;
 
 const PANEL_WIDTH: i32 = 360;
 
@@ -106,6 +107,11 @@ fn current_view() -> QuickView {
 static AIRPLANE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static BT_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 static HAS_BATTERY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WIFI_CONNECTING: std::sync::OnceLock<std::sync::Mutex<String>> = std::sync::OnceLock::new();
+
+fn wifi_connecting() -> &'static std::sync::Mutex<String> {
+    WIFI_CONNECTING.get_or_init(|| std::sync::Mutex::new(String::new()))
+}
 
 pub fn has_battery() -> bool {
     HAS_BATTERY.load(std::sync::atomic::Ordering::Relaxed)
@@ -183,6 +189,16 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_ERASEBKGND => 1,
+        WM_WIFI_REFRESH => {
+            SUB.with(|s| {
+                let mut sub = s.borrow_mut();
+                if sub.view == QuickView::Wifi {
+                    sub.wifi_list = scan_wifi();
+                }
+            });
+            InvalidateRect(hwnd, null_mut(), FALSE);
+            0
+        }
         WM_MOUSEMOVE => {
             let (x, y) = point(lparam);
             try_with_state(|st| on_mouse_move(st, x, y));
@@ -1078,11 +1094,23 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> QuickAction {
             }
             idx if idx >= 0 => match view {
                 QuickView::Wifi => {
-                    let ssid = SUB.with(|s| s.borrow().wifi_list.get(idx as usize).map(|w| w.ssid.clone()));
-                    if let Some(name) = ssid {
-                        connect_wifi(&name);
+                    let info = SUB.with(|s| {
+                        s.borrow()
+                            .wifi_list
+                            .get(idx as usize)
+                            .map(|w| (w.ssid.clone(), w.connected))
+                    });
+                    if let Some((name, connected)) = info {
+                        if connected {
+                            disconnect_wifi_async(hwnd);
+                        } else {
+                            if let Ok(mut g) = wifi_connecting().lock() {
+                                *g = name.clone();
+                            }
+                            connect_wifi_async(hwnd, name);
+                        }
+                        InvalidateRect(hwnd, null_mut(), FALSE);
                     }
-                    enter_view(st, QuickView::Wifi);
                 }
                 QuickView::Bluetooth => {
                     return QuickAction::OpenUri("ms-settings:bluetooth");
@@ -2089,20 +2117,27 @@ unsafe fn paint_sub_view(
     let (scroll, rows): (usize, Vec<(String, String, bool, u8)>) = SUB.with(|s| {
         let sub = s.borrow();
         let r = match view {
-            QuickView::Wifi => sub
-                .wifi_list
-                .iter()
-                .map(|w| {
-                    let subtxt = if w.connected {
-                        format!("Connected · {}%", w.signal)
-                    } else if w.secured {
-                        format!("Secured · {}%", w.signal)
-                    } else {
-                        format!("Open · {}%", w.signal)
-                    };
-                    (w.ssid.clone(), subtxt, w.connected, glyphs::WIFI)
-                })
-                .collect(),
+            QuickView::Wifi => {
+                let connecting = wifi_connecting()
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                sub.wifi_list
+                    .iter()
+                    .map(|w| {
+                        let subtxt = if !connecting.is_empty() && w.ssid == connecting {
+                            "Connecting…".to_string()
+                        } else if w.connected {
+                            format!("Connected · {}%", w.signal)
+                        } else if w.secured {
+                            format!("Secured · {}%", w.signal)
+                        } else {
+                            format!("Open · {}%", w.signal)
+                        };
+                        (w.ssid.clone(), subtxt, w.connected, glyphs::WIFI)
+                    })
+                    .collect()
+            }
             QuickView::Bluetooth => sub
                 .bt_list
                 .iter()
@@ -2320,13 +2355,60 @@ fn scan_wifi() -> Vec<WifiEntry> {
     }
 }
 
-fn connect_wifi(ssid: &str) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let _ = std::process::Command::new("netsh")
-        .args(["wlan", "connect", &format!("name={}", ssid)])
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn();
+fn connect_wifi_async(hwnd: HWND, ssid: String) {
+    let hw = hwnd as usize;
+    std::thread::spawn(move || {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let out = std::process::Command::new("netsh")
+            .args(["wlan", "connect", &format!("name={}", ssid)])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        let ok = out.as_ref().map(|o| o.status.success()).unwrap_or(false);
+        if !ok {
+            // No saved profile (needs a password): open Wi-Fi settings cleanly.
+            if let Ok(mut g) = wifi_connecting().lock() {
+                g.clear();
+            }
+            unsafe {
+                open_uri("ms-settings:network-wifi");
+                let h = hw as HWND;
+                if !h.is_null() {
+                    PostMessageW(h, WM_WIFI_REFRESH, 0, 0);
+                }
+            }
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1400));
+        if let Ok(mut g) = wifi_connecting().lock() {
+            g.clear();
+        }
+        unsafe {
+            let h = hw as HWND;
+            if !h.is_null() {
+                PostMessageW(h, WM_WIFI_REFRESH, 0, 0);
+            }
+        }
+    });
+}
+
+fn disconnect_wifi_async(hwnd: HWND) {
+    let hw = hwnd as usize;
+    std::thread::spawn(move || {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("netsh")
+            .args(["wlan", "disconnect"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        unsafe {
+            let h = hw as HWND;
+            if !h.is_null() {
+                PostMessageW(h, WM_WIFI_REFRESH, 0, 0);
+            }
+        }
+    });
 }
 
 fn scan_bluetooth() -> Vec<BtEntry> {
