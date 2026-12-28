@@ -1391,10 +1391,12 @@ unsafe fn profile_menu(hwnd: HWND) {
     let w_acct = wide("Change account settings");
     let w_lock = wide("Lock");
     let w_signout = wide("Sign out");
+    let w_switch = wide("Switch user");
     AppendMenuW(menu, MF_STRING, 1, w_acct.as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
     AppendMenuW(menu, MF_STRING, 2, w_lock.as_ptr());
     AppendMenuW(menu, MF_STRING, 3, w_signout.as_ptr());
+    AppendMenuW(menu, MF_STRING, 4, w_switch.as_ptr());
 
     let mut pt: POINT = std::mem::zeroed();
     GetCursorPos(&mut pt);
@@ -1423,6 +1425,10 @@ unsafe fn profile_menu(hwnd: HWND) {
         3 => {
             try_with_state(|st| hide(st));
             ExitWindowsEx(EWX_LOGOFF | EWX_FORCEIFHUNG, shutdown_reason());
+        }
+        4 => {
+            try_with_state(|st| hide(st));
+            LockWorkStation();
         }
         _ => {}
     }
@@ -1650,6 +1656,7 @@ unsafe fn draw_inline_chevron(dc: HDC, cx: i32, cy: i32, s: i32, color: u32, mod
     DeleteObject(pen as HGDIOBJ);
 }
 
+#[allow(dead_code)]
 unsafe fn fill_ellipse(dc: HDC, rect: &RECT, color: u32) {
     let brush = CreateSolidBrush(color);
     let old_b = SelectObject(dc, brush as HGDIOBJ);
@@ -2379,7 +2386,10 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         canvas.blend_round_rect(&prof_r, px(6), th.bar_hover, 0.10);
         canvas.stroke_round_rect_aa(&prof_r, px(6), th.bar_top_border, 0.10);
     }
-    fill_ellipse(dc, &lay.avatar, th.accent);
+    let av_rad = (lay.avatar.right - lay.avatar.left) / 2;
+    let av_bg = if th.light { rgb(210, 214, 222) } else { rgb(72, 74, 80) };
+    canvas.blend_round_rect(&lay.avatar, av_rad, av_bg, 1.0);
+    canvas.stroke_round_rect_aa(&lay.avatar, av_rad, th.bar_top_border, 0.18);
     let initial = st
         .start
         .user
@@ -2394,7 +2404,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         &initial,
         &mut ar,
         font_semi,
-        th.accent_contrast,
+        th.text,
         DT_SINGLELINE | DT_VCENTER | DT_CENTER,
     );
     let mut nr = lay.name_rect;
