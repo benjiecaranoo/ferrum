@@ -23,11 +23,11 @@ const WIDGET_BUTTON: i32 = 44;
 const ENTRY_WIDTH: i32 = 44;
 const CHEVRON: i32 = 32;
 const INLINE_ICON: i32 = 32;
-const QUICK_SETTINGS: i32 = 64;
-const QUICK_GAP: i32 = 15;
-const CLOCK_WIDTH: i32 = 96;
-const BELL_WIDTH: i32 = 34;
-const SHOW_DESKTOP: i32 = 4;
+const QUICK_SETTINGS: i32 = 56;
+const QUICK_GAP: i32 = 14;
+const CLOCK_WIDTH: i32 = 78;
+const BELL_WIDTH: i32 = 30;
+const SHOW_DESKTOP: i32 = 12;
 
 const HIDE_DELAY_MS: u64 = 350;
 const SLIDE_STEP: f32 = 0.25;
@@ -1074,7 +1074,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     {
         let alpha = hover_alpha(&bar, Hover::Quick);
         let a = hover_mix(alpha, quick_open);
-        paint_tile(&mut canvas, &bar.quick_rect, px(56), a);
+        paint_tile(&mut canvas, &bar.quick_rect, px(52), a);
         open_marker(&mut canvas, &bar.quick_rect, quick_open);
         let cx = (bar.quick_rect.left + bar.quick_rect.right) / 2;
         let gap = px(QUICK_GAP);
@@ -1122,7 +1122,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         GetLocalTime(&mut now);
         let clock = format_local_time(&now);
         let date = format_local_date(&now);
-        let right = bar.clock_rect.right - px(10);
+        let right = bar.clock_rect.right - px(6);
         let mut r1 = RECT {
             left: bar.clock_rect.left,
             top: px(7),

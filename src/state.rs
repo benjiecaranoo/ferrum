@@ -555,8 +555,8 @@ thread_local! {
         autohide: false,
         align_left: false,
         search_mode: 0,
-        show_taskview: true,
-        show_widgets: true,
+        show_taskview: false,
+        show_widgets: false,
         panel_mask: 0,
     });
 }
