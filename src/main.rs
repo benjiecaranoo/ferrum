@@ -630,6 +630,9 @@ unsafe extern "system" fn controller_wnd_proc(
                         if st.show_widgets || st.widgets.visible {
                             widgets::refresh(st);
                         }
+                        if st.flyout.visible {
+                            flyout::tick_focus(st);
+                        }
                         if theme_changed {
                             glyphs::clear_cache();
                             // Open panels were painted with the old palette.
@@ -863,9 +866,9 @@ fn main() {
         }
 
         let preview_hwnd = preview::create(hinstance);
-        let flyout_hwnd = null_mut();
+        let flyout_hwnd = flyout::create(hinstance);
         let start_hwnd = start::create(hinstance);
-        let quick_hwnd = null_mut();
+        let quick_hwnd = quick::create(hinstance);
         let jump_hwnd = jump::create(hinstance);
         let tray_hwnd = null_mut();
         let taskview_hwnd = taskview::create(hinstance);

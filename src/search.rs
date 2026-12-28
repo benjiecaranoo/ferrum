@@ -81,6 +81,7 @@ enum Kind {
     Setting(&'static str),
     File(String),
     Web(String),
+    Calc(String),
 }
 
 struct Row {
@@ -236,27 +237,37 @@ fn scale_of(st: &AppState) -> f64 {
 /// Open the search panel above the Search button, or close it when open.
 pub fn toggle(st: &mut AppState, bar_index: usize) {
     unsafe {
-        crate::preview::hide(st);
-        crate::flyout::hide(st);
-        crate::quick::hide(st);
-        crate::start::hide(st);
-        crate::widgets::hide(st);
-        crate::taskview::hide(st);
-        crate::jump::dismiss(st);
-        crate::tray::dismiss(st);
-        hide(st);
-        // Open Windows 11's real native Search UI via Shell_TrayWnd's
-        // SearchButton (TogglePattern). Never send synthetic Win+S here,
-        // because winkey.rs intercepts Win+S and would recurse.
-        if !crate::tray::invoke_shell_search_button() {
-            show(st, bar_index);
+        if st.search.hwnd.is_null() {
+            return;
         }
+        if st.search.visible {
+            hide(st);
+            return;
+        }
+        let now = GetTickCount64();
+        if st.search.hidden_at != 0 && now.saturating_sub(st.search.hidden_at) < 300 {
+            st.search.hidden_at = 0;
+            return;
+        }
+        st.search.hidden_at = 0;
+        show(st, bar_index);
     }
 }
 
 /// Toggle from the Win+S hotkey; a key press is never the tail of a dismissal.
 pub fn toggle_from_key(st: &mut AppState, bar_index: usize) {
-    toggle(st, bar_index);
+    unsafe {
+        if st.search.hwnd.is_null() {
+            return;
+        }
+        if st.search.visible {
+            hide(st);
+            return;
+        }
+        st.search.hidden_at = 0;
+        press_keys(&[VK_MENU]);
+        show(st, bar_index);
+    }
 }
 
 pub fn hide(st: &mut AppState) {
@@ -499,6 +510,16 @@ unsafe fn build_rows(st: &mut AppState) -> Vec<Row> {
         return rows;
     }
 
+    // Instant built-in calculator (e.g. "12*45", "(5+3)/2").
+    if let Some(ans) = eval_calc(q.as_str()) {
+        rows.push(Row {
+            kind: Kind::Calc(ans.clone()),
+            label: format!("= {}", ans),
+            sub: "Calculator · Press Enter to copy".to_string(),
+            section: 0,
+        });
+    }
+
     // Apps: prefix matches first, then any substring match.
     let mut matches: Vec<(u8, usize)> = st
         .start
@@ -600,6 +621,11 @@ unsafe fn activate(st: &mut AppState, row: &Row) -> SearchAction {
             let url = format!("https://www.bing.com/search?q={}", encode_query(q));
             hide(st);
             SearchAction::Launch(url)
+        }
+        Kind::Calc(ans) => {
+            copy_to_clipboard(ans);
+            hide(st);
+            SearchAction::None
         }
     }
 }
@@ -726,7 +752,15 @@ unsafe fn on_key_down(st: &mut AppState, vk: u16) -> SearchAction {
     }
     match vk {
         VK_ESCAPE => {
-            hide(st);
+            if !st.search.query.is_empty() {
+                st.search.query.clear();
+                st.search.files.clear();
+                st.search.selected = 0;
+                st.search.scroll = 0;
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            } else {
+                hide(st);
+            }
             SearchAction::None
         }
         VK_RETURN => {
@@ -861,7 +895,124 @@ unsafe fn row_icon(
         Kind::Setting(_) => glyphs::paint(canvas, glyphs::GEAR, cx, cy, px(20), th.accent),
         Kind::File(_) => glyphs::paint(canvas, glyphs::FOLDER, cx, cy, px(20), th.text_dim),
         Kind::Web(_) => glyphs::paint(canvas, glyphs::MAGNIFY, cx, cy, px(19), th.text_dim),
+        Kind::Calc(_) => glyphs::paint(canvas, glyphs::DOT, cx, cy, px(18), th.accent),
     }
+}
+
+/// Tiny zero-dependency arithmetic evaluator for instant Search calculator.
+fn eval_calc(input: &str) -> Option<String> {
+    let s = input.trim();
+    if s.is_empty() || !s.bytes().any(|b| matches!(b, b'+' | b'-' | b'*' | b'/')) {
+        return None;
+    }
+    if !s
+        .bytes()
+        .all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'*' | b'/' | b'(' | b')' | b'.' | b' '))
+    {
+        return None;
+    }
+    let bytes: Vec<u8> = s.bytes().filter(|b| *b != b' ').collect();
+    let mut pos = 0usize;
+    let val = parse_expr(&bytes, &mut pos)?;
+    if pos != bytes.len() || !val.is_finite() {
+        return None;
+    }
+    if (val - val.round()).abs() < 1e-9 && val.abs() < 1e15 {
+        Some(format!("{}", val.round() as i64))
+    } else {
+        let formatted = format!("{:.6}", val);
+        Some(formatted.trim_end_matches('0').trim_end_matches('.').to_string())
+    }
+}
+
+fn parse_expr(b: &[u8], pos: &mut usize) -> Option<f64> {
+    let mut acc = parse_term(b, pos)?;
+    while *pos < b.len() {
+        match b[*pos] {
+            b'+' => {
+                *pos += 1;
+                acc += parse_term(b, pos)?;
+            }
+            b'-' => {
+                *pos += 1;
+                acc -= parse_term(b, pos)?;
+            }
+            _ => break,
+        }
+    }
+    Some(acc)
+}
+
+fn parse_term(b: &[u8], pos: &mut usize) -> Option<f64> {
+    let mut acc = parse_factor(b, pos)?;
+    while *pos < b.len() {
+        match b[*pos] {
+            b'*' => {
+                *pos += 1;
+                acc *= parse_factor(b, pos)?;
+            }
+            b'/' => {
+                *pos += 1;
+                let rhs = parse_factor(b, pos)?;
+                if rhs.abs() < 1e-12 {
+                    return None;
+                }
+                acc /= rhs;
+            }
+            _ => break,
+        }
+    }
+    Some(acc)
+}
+
+fn parse_factor(b: &[u8], pos: &mut usize) -> Option<f64> {
+    if *pos >= b.len() {
+        return None;
+    }
+    if b[*pos] == b'-' {
+        *pos += 1;
+        return Some(-parse_factor(b, pos)?);
+    }
+    if b[*pos] == b'(' {
+        *pos += 1;
+        let v = parse_expr(b, pos)?;
+        if *pos < b.len() && b[*pos] == b')' {
+            *pos += 1;
+            return Some(v);
+        }
+        return None;
+    }
+    let start = *pos;
+    while *pos < b.len() && (b[*pos].is_ascii_digit() || b[*pos] == b'.') {
+        *pos += 1;
+    }
+    if *pos == start {
+        return None;
+    }
+    std::str::from_utf8(&b[start..*pos]).ok()?.parse::<f64>().ok()
+}
+
+unsafe fn copy_to_clipboard(text: &str) {
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    let w = wide(text);
+    let bytes = w.len() * 2;
+    if OpenClipboard(null_mut()) == 0 {
+        return;
+    }
+    EmptyClipboard();
+    let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if !hmem.is_null() {
+        let dst = GlobalLock(hmem) as *mut u16;
+        if !dst.is_null() {
+            std::ptr::copy_nonoverlapping(w.as_ptr(), dst, w.len());
+            GlobalUnlock(hmem);
+            SetClipboardData(13, hmem as _); // CF_UNICODETEXT
+        }
+    }
+    CloseClipboard();
 }
 
 pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {

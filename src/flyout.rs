@@ -165,20 +165,22 @@ fn scale_of(st: &AppState) -> f64 {
 }
 
 /// Show the panel above the clock, or hide it if it is already open there.
-pub fn toggle_flyout(st: &mut AppState, _bar_index: usize) {
+pub fn toggle_flyout(st: &mut AppState, bar_index: usize) {
     unsafe {
-        crate::widgets::hide(st);
-        crate::search::hide(st);
-        crate::start::hide(st);
-        crate::quick::hide(st);
-        crate::tray::dismiss(st);
-        crate::jump::dismiss(st);
-        hide(st);
-        // Open Windows 11's real native Notification Center & Calendar via
-        // Shell_TrayWnd's Clock/OmniButton (no white keyboard focus box).
-        if !crate::tray::invoke_shell_tray_button("SystemTray.OmniButton") {
-            crate::util::press_keys(&[VK_LWIN, b'N' as u16]);
+        if st.flyout.hwnd.is_null() {
+            return;
         }
+        if st.flyout.visible && st.flyout.bar == bar_index {
+            hide(st);
+            return;
+        }
+        let now = GetTickCount64();
+        if st.flyout.hidden_at != 0 && now.saturating_sub(st.flyout.hidden_at) < 300 {
+            st.flyout.hidden_at = 0;
+            return;
+        }
+        st.flyout.hidden_at = 0;
+        show(st, bar_index);
     }
 }
 

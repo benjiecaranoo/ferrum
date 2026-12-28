@@ -610,22 +610,22 @@ pub unsafe fn is_native_open() -> bool {
     !cc.is_null() && IsWindowVisible(cc) != 0
 }
 
-pub fn toggle(st: &mut AppState, _bar_index: usize) {
+pub fn toggle(st: &mut AppState, bar_index: usize) {
     unsafe {
-        crate::widgets::hide(st);
-        crate::search::hide(st);
-        crate::start::hide(st);
-        crate::flyout::hide(st);
-        crate::tray::dismiss(st);
-        crate::jump::dismiss(st);
-        hide(st);
-        // Invoke Shell_TrayWnd's real Quick Settings AccentButton via UIA so
-        // ControlCenterWindow opens cleanly with NO white keyboard focus box.
-        if !crate::tray::invoke_shell_tray_button("SystemTray.AccentButton")
-            && !crate::tray::invoke_shell_tray_button("SystemTray.OmniButtonRight")
-        {
-            crate::util::press_keys(&[VK_LWIN, b'A' as u16]);
+        if st.quick.hwnd.is_null() {
+            return;
         }
+        if st.quick.visible {
+            hide(st);
+            return;
+        }
+        let now = GetTickCount64();
+        if st.quick.hidden_at != 0 && now.saturating_sub(st.quick.hidden_at) < 300 {
+            st.quick.hidden_at = 0;
+            return;
+        }
+        st.quick.hidden_at = 0;
+        show(st, bar_index);
     }
 }
 
