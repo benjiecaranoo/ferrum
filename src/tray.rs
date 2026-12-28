@@ -1048,12 +1048,39 @@ unsafe fn find_shell_chevron(uia: ComObj) -> Option<ComObj> {
     found
 }
 
+static OV_ORIG_EX: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static OV_ACTIVE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+unsafe fn restore_overflow_window(ov: HWND) {
+    if ov.is_null() {
+        return;
+    }
+    let orig = OV_ORIG_EX.swap(0, std::sync::atomic::Ordering::Relaxed);
+    if orig != 0 {
+        ShowWindow(ov, SW_HIDE);
+        SetLayeredWindowAttributes(ov, 0, 255, LWA_ALPHA);
+        SetWindowLongW(ov, GWL_EXSTYLE, orig);
+        SetWindowPos(
+            ov,
+            null_mut(),
+            OFFSCREEN,
+            OFFSCREEN,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
 /// Open the shell's tray overflow offscreen so its XAML tree exists without
 /// ever appearing on the user's screen.
 unsafe fn show_overflow_offscreen() -> Option<HWND> {
+    let existing = overflow_window();
+    if !existing.is_null() {
+        restore_overflow_window(existing);
+    }
     // If the shell's overflow is already on screen, just slide it out of the
     // way; the XAML tree is alive as soon as it is visible.
-    let existing = overflow_window();
     if !existing.is_null() && IsWindowVisible(existing) != 0 {
         SetWindowPos(
             existing,
@@ -1429,17 +1456,33 @@ unsafe fn interact_tray_icon(
             let mut win_rc: RECT = std::mem::zeroed();
             let elem_rc = elems[i].1;
             let have_win = GetWindowRect(ov, &mut win_rc) != 0;
-            let have_elem = elem_rc.right > elem_rc.left && elem_rc.bottom > elem_rc.top;
-            let sent_real_click = if have_win && have_elem {
-                // Compute target button offset inside the shell overflow window.
-                let rel_x = (elem_rc.left + elem_rc.right) / 2 - win_rc.left;
-                let rel_y = (elem_rc.top + elem_rc.bottom) / 2 - win_rc.top;
+            let sent_real_click = if have_win {
                 let w = win_rc.right - win_rc.left;
                 let h = win_rc.bottom - win_rc.top;
+                let raw_rx = (elem_rc.left + elem_rc.right) / 2 - win_rc.left;
+                let raw_ry = (elem_rc.top + elem_rc.bottom) / 2 - win_rc.top;
+                // UIA BoundingRectangle can still be stale right after moving
+                // the overflow offscreen; fall back to Windows 11's exact
+                // row-major 17 px margin / 40 px tile grid.
+                let (rel_x, rel_y) = if elem_rc.right > elem_rc.left
+                    && elem_rc.bottom > elem_rc.top
+                    && raw_rx > 0
+                    && raw_rx < w
+                    && raw_ry > 0
+                    && raw_ry < h
+                {
+                    (raw_rx, raw_ry)
+                } else {
+                    let cols = ((w - 34) / 40).clamp(1, 8);
+                    let col = (i as i32) % cols;
+                    let row = (i as i32) / cols;
+                    (17 + col * 40 + 20, 17 + row * 40 + 20)
+                };
                 if rel_x > 0 && rel_x < w && rel_y > 0 && rel_y < h {
                     // Use alpha = 1 (effectively invisible) instead of 0 so
                     // DWM/XAML always routes real mouse hit-testing to the icon.
                     let orig_ex = GetWindowLongW(ov, GWL_EXSTYLE);
+                    OV_ORIG_EX.store(orig_ex, std::sync::atomic::Ordering::Relaxed);
                     SetWindowLongW(ov, GWL_EXSTYLE, orig_ex | WS_EX_LAYERED as i32);
                     SetLayeredWindowAttributes(ov, 0, 1, LWA_ALPHA);
                     SetWindowPos(
@@ -1453,7 +1496,7 @@ unsafe fn interact_tray_icon(
                     );
                     SetForegroundWindow(ov);
                     SetCursorPos(screen_x, screen_y);
-                    Sleep(50);
+                    Sleep(60);
                     match kind {
                         ClickKind::Left => {
                             mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
@@ -1473,20 +1516,46 @@ unsafe fn interact_tray_icon(
                             mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0);
                         }
                     }
-                    Sleep(if matches!(kind, ClickKind::Right) { 180 } else { 80 });
-                    ShowWindow(ov, SW_HIDE);
-                    SetLayeredWindowAttributes(ov, 0, 255, LWA_ALPHA);
-                    SetWindowLongW(ov, GWL_EXSTYLE, orig_ex);
-                    SetWindowPos(
+                    // Make click-through immediately WITHOUT hiding `ov`,
+                    // because hiding `ov` destroys the app's native context menu.
+                    Sleep(120);
+                    SetWindowLongW(
                         ov,
-                        null_mut(),
-                        OFFSCREEN,
-                        OFFSCREEN,
-                        0,
-                        0,
-                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                        GWL_EXSTYLE,
+                        orig_ex | WS_EX_LAYERED as i32 | WS_EX_TRANSPARENT as i32,
                     );
-                    true
+                    let ov_addr = ov as usize;
+                    let gen = OV_ACTIVE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    std::thread::spawn(move || {
+                        let hw = ov_addr as HWND;
+                        // Give the menu time to open and stay alive while the
+                        // user interacts with it; restore once focus moves away
+                        // after the initial click settles or after 15 seconds.
+                        for step in 0..100 {
+                            Sleep(150);
+                            if OV_ACTIVE_GEN.load(std::sync::atomic::Ordering::Relaxed) != gen {
+                                return;
+                            }
+                            if step >= 20 {
+                                let fg = GetForegroundWindow();
+                                if fg != hw {
+                                    // Only restore when no popup menu (#32768) is visible.
+                                    let menu = FindWindowW(wide("#32768").as_ptr(), null_mut());
+                                    if menu.is_null() || IsWindowVisible(menu) == 0 {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if OV_ACTIVE_GEN.load(std::sync::atomic::Ordering::Relaxed) == gen {
+                            restore_overflow_window(hw);
+                        }
+                    });
+                    for (_, _, e) in elems {
+                        release(e);
+                    }
+                    release(uia);
+                    return;
                 } else {
                     false
                 }
