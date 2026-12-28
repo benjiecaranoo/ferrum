@@ -37,7 +37,7 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const PANEL_WIDTH: i32 = 780;
 const PANEL_MAX_HEIGHT: i32 = 720;
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 const HOVER_NONE: i32 = -1;
 const HOVER_SEARCH: i32 = -2;
@@ -59,6 +59,8 @@ const CAT_NAMES: [&str; 4] = [
 
 /// Currently open category filter in `ViewMode::List` (0 = none, 1..=4 = category).
 static SELECTED_CAT: AtomicU8 = AtomicU8::new(0);
+/// True when the user clicked the Start menu search pill or started typing.
+static SEARCH_FOCUSED: AtomicBool = AtomicBool::new(false);
 
 /// Classify a Start menu app into one of the four Windows 11 25H2 categories:
 /// 0 = Productivity, 1 = Developer Tools, 2 = Other, 3 = Utilities & Tools.
@@ -286,11 +288,11 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_SETCURSOR => {
-            let hand = try_with_state(|st| {
-                st.start.hover != HOVER_NONE && st.start.hover != HOVER_SEARCH
-            })
-            .unwrap_or(false);
-            if hand {
+            let hover = try_with_state(|st| st.start.hover).unwrap_or(HOVER_NONE);
+            if hover == HOVER_SEARCH {
+                SetCursor(LoadCursorW(null_mut(), IDC_IBEAM));
+                1
+            } else if hover != HOVER_NONE {
                 SetCursor(LoadCursorW(null_mut(), IDC_HAND));
                 1
             } else {
@@ -763,6 +765,7 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
     st.start.bar = bar_index;
     st.start.query.clear();
     SELECTED_CAT.store(0, Ordering::Relaxed);
+    SEARCH_FOCUSED.store(false, Ordering::Relaxed);
     st.start.all_apps = false;
     st.start.scroll = 0;
     st.start.hover = HOVER_NONE;
@@ -975,7 +978,9 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> StartAction {
     let h = hit(&lay, st, x, y);
     match h {
         HOVER_SEARCH => {
-            // Keep searching directly inside the Start menu.
+            // Focus the inline search pill visually and for keyboard input.
+            SEARCH_FOCUSED.store(true, Ordering::Relaxed);
+            SetForegroundWindow(hwnd);
             SetFocus(hwnd);
             InvalidateRect(hwnd, null_mut(), FALSE);
         }
@@ -1103,6 +1108,7 @@ pub fn on_char(st: &mut AppState, ch: u32) {
         }
         if let Some(c) = char::from_u32(ch) {
             if st.start.query.chars().count() < 64 {
+                SEARCH_FOCUSED.store(true, Ordering::Relaxed);
                 st.start.query.push(c);
                 st.start.scroll = 0;
                 st.start.hover = HOVER_NONE;
@@ -1406,14 +1412,19 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     {
         let pill_r = px(18);
         let hovered = st.start.hover == HOVER_SEARCH;
+        let focused = SEARCH_FOCUSED.load(Ordering::Relaxed);
         let fill_a = if th.light {
-            0.90 + if hovered { 0.05 } else { 0.0 }
+            if focused { 0.98 } else if hovered { 0.95 } else { 0.90 }
         } else {
-            0.11 + if hovered { 0.05 } else { 0.0 }
+            if focused { 0.16 } else if hovered { 0.14 } else { 0.11 }
         };
         let pill_col = if th.light { rgb(255, 255, 255) } else { th.bar_hover };
         canvas.blend_round_rect(&lay.search, pill_r, pill_col, fill_a);
-        canvas.stroke_round_rect_aa(&lay.search, pill_r, th.bar_top_border, if hovered { 0.22 } else { 0.16 });
+        if focused {
+            canvas.stroke_round_rect_aa(&lay.search, pill_r, th.accent, 0.85);
+        } else {
+            canvas.stroke_round_rect_aa(&lay.search, pill_r, th.bar_top_border, if hovered { 0.22 } else { 0.16 });
+        }
         let scx = lay.search.left + px(20);
         let scy = (lay.search.top + lay.search.bottom) / 2;
         glyphs::paint(&mut canvas, glyphs::MAGNIFY, scx, scy, px(15), th.accent);
@@ -1424,14 +1435,36 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             bottom: lay.search.bottom,
         };
         if st.start.query.is_empty() {
-            draw_text_flags(
-                dc,
-                "Search for apps, settings, and documents",
-                &mut tr,
-                font_med,
-                th.text_dim,
-                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
-            );
+            if focused {
+                let caret_brush = CreateSolidBrush(th.text);
+                let caret_rect = RECT {
+                    left: lay.search.left + px(40),
+                    top: lay.search.top + px(9),
+                    right: lay.search.left + px(40) + px(1).max(1),
+                    bottom: lay.search.bottom - px(9),
+                };
+                FillRect(dc, &caret_rect, caret_brush);
+                DeleteObject(caret_brush as HGDIOBJ);
+                let mut ph = tr;
+                ph.left += px(3);
+                draw_text_flags(
+                    dc,
+                    "Search for apps, settings, and documents",
+                    &mut ph,
+                    font_med,
+                    th.text_dim,
+                    DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+                );
+            } else {
+                draw_text_flags(
+                    dc,
+                    "Search for apps, settings, and documents",
+                    &mut tr,
+                    font_med,
+                    th.text_dim,
+                    DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+                );
+            }
         } else {
             let query = st.start.query.clone();
             draw_text_flags(
