@@ -32,6 +32,7 @@ pub struct Theme {
     pub bar_fallback: u32,
     pub bar_tile: u32,
     pub bar_hover: u32,
+    pub bar_top_border: u32,
     pub indicator_dim: u32,
 
     // Text.
@@ -73,9 +74,9 @@ impl Theme {
     fn build(light: bool, accent: u32, accent_prevalence: bool) -> Theme {
         let accent_contrast = contrast_text(accent);
         let (mut bar_tint, bar_alpha) = if light {
-            ((243u8, 243u8, 243u8), 0.90f32)
+            ((243u8, 243u8, 243u8), 0.84f32)
         } else {
-            ((35u8, 34u8, 34u8), 0.92f32)
+            ((32u8, 32u8, 32u8), 0.86f32)
         };
         let mut panel_bg = if light { rgb(243, 243, 243) } else { rgb(32, 32, 32) };
         if accent_prevalence {
@@ -118,6 +119,7 @@ impl Theme {
             bar_fallback,
             bar_tile: bar_fallback,
             bar_hover: if light { rgb(0, 0, 0) } else { rgb(255, 255, 255) },
+            bar_top_border: if light { rgb(0, 0, 0) } else { rgb(255, 255, 255) },
             indicator_dim: if light { rgb(120, 120, 120) } else { rgb(156, 155, 156) },
             text: if light { rgb(26, 26, 26) } else { rgb(255, 255, 255) },
             text_dim: if light { rgb(96, 96, 96) } else { rgb(160, 160, 160) },

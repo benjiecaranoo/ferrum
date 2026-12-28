@@ -59,24 +59,153 @@ impl Canvas {
         })
     }
 
-    /// Copy a BGRA buffer into the canvas with an RGB colour tint, used to paint
-    /// the frosted-glass backdrop.
+    /// Copy a BGRA buffer into the canvas with an RGB colour tint and subtle
+    /// Windows 11-style acrylic micro-grain noise, used to paint the
+    /// frosted-glass backdrop.
     pub unsafe fn blit_tinted(&mut self, src: &[u8], tint: (u8, u8, u8), strength: f32) {
         let pixels = (self.width * self.height) as usize;
         if src.len() < pixels * 4 {
             return;
         }
         let strength = strength.clamp(0.0, 1.0);
+        let inv = 1.0 - strength;
         let (tr, tg, tb) = (tint.0 as f32, tint.1 as f32, tint.2 as f32);
         let dst = std::slice::from_raw_parts_mut(self.bits, pixels * 4);
+        let w = self.width as usize;
         for p in 0..pixels {
             let i = p * 4;
-            let b = src[i] as f32;
-            let g = src[i + 1] as f32;
-            let r = src[i + 2] as f32;
-            dst[i] = (b * (1.0 - strength) + tb * strength) as u8;
-            dst[i + 1] = (g * (1.0 - strength) + tg * strength) as u8;
-            dst[i + 2] = (r * (1.0 - strength) + tr * strength) as u8;
+            let x = (p % w) as u32;
+            let y = (p / w) as u32;
+            // Fast deterministic integer hash for subtle acrylic grain (-2..=+2).
+            let mut h = x.wrapping_mul(374761393).wrapping_add(y.wrapping_mul(668265263));
+            h = (h ^ (h >> 13)).wrapping_mul(1274126177);
+            h = h ^ (h >> 16);
+            let grain = ((h & 0x7) as i32) - 3;
+
+            let b = (src[i] as f32 * inv + tb * strength) as i32 + grain;
+            let g = (src[i + 1] as f32 * inv + tg * strength) as i32 + grain;
+            let r = (src[i + 2] as f32 * inv + tr * strength) as i32 + grain;
+            dst[i] = b.clamp(0, 255) as u8;
+            dst[i + 1] = g.clamp(0, 255) as u8;
+            dst[i + 2] = r.clamp(0, 255) as u8;
+        }
+    }
+
+    /// Blend a single pixel in 0x00BBGGRR format with coverage `a` (0..=1).
+    #[inline]
+    unsafe fn blend_px(&mut self, x: i32, y: i32, r: f32, g: f32, b: f32, a: f32) {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height || a <= 0.0 {
+            return;
+        }
+        let a = a.clamp(0.0, 1.0);
+        let inv = 1.0 - a;
+        let idx = (y * self.stride + x * 4) as usize;
+        let ptr = self.bits.add(idx);
+        *ptr = (*ptr as f32 * inv + b * a).clamp(0.0, 255.0) as u8;
+        *ptr.add(1) = (*ptr.add(1) as f32 * inv + g * a).clamp(0.0, 255.0) as u8;
+        *ptr.add(2) = (*ptr.add(2) as f32 * inv + r * a).clamp(0.0, 255.0) as u8;
+    }
+
+    /// Signed distance from pixel centre to a rounded rectangle.
+    #[inline]
+    fn round_rect_sdf(px: f32, py: f32, left: f32, top: f32, right: f32, bottom: f32, radius: f32) -> f32 {
+        let cx = (left + right) * 0.5;
+        let cy = (top + bottom) * 0.5;
+        let hx = (right - left) * 0.5;
+        let hy = (bottom - top) * 0.5;
+        let r = radius.min(hx).min(hy).max(0.0);
+        let qx = (px - cx).abs() - (hx - r);
+        let qy = (py - cy).abs() - (hy - r);
+        let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+        let inside = qx.max(qy).min(0.0);
+        outside + inside - r
+    }
+
+    /// Alpha-blended, anti-aliased rounded rectangle filled directly into the
+    /// canvas so the frosted-glass backdrop stays visible underneath.
+    pub unsafe fn blend_round_rect(&mut self, rect: &RECT, radius: i32, color: u32, alpha: f32) {
+        if alpha <= 0.0 || rect.right <= rect.left || rect.bottom <= rect.top {
+            return;
+        }
+        let r = (color & 0xFF) as f32;
+        let g = ((color >> 8) & 0xFF) as f32;
+        let b = ((color >> 16) & 0xFF) as f32;
+        let rad = radius.max(0) as f32;
+        let l = rect.left as f32;
+        let t = rect.top as f32;
+        let ri = rect.right as f32;
+        let bo = rect.bottom as f32;
+        let x0 = rect.left.max(0);
+        let x1 = rect.right.min(self.width);
+        let y0 = rect.top.max(0);
+        let y1 = rect.bottom.min(self.height);
+        for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            for x in x0..x1 {
+                let d = Self::round_rect_sdf(x as f32 + 0.5, py, l, t, ri, bo, rad);
+                let cov = (0.5 - d).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    self.blend_px(x, y, r, g, b, alpha * cov);
+                }
+            }
+        }
+    }
+
+    /// Alpha-blended, anti-aliased 1 px inner rim border around a rounded rect.
+    pub unsafe fn stroke_round_rect_aa(&mut self, rect: &RECT, radius: i32, color: u32, alpha: f32) {
+        if alpha <= 0.0 || rect.right <= rect.left || rect.bottom <= rect.top {
+            return;
+        }
+        let r = (color & 0xFF) as f32;
+        let g = ((color >> 8) & 0xFF) as f32;
+        let b = ((color >> 16) & 0xFF) as f32;
+        let rad = radius.max(0) as f32;
+        let l = rect.left as f32;
+        let t = rect.top as f32;
+        let ri = rect.right as f32;
+        let bo = rect.bottom as f32;
+        let x0 = rect.left.max(0);
+        let x1 = rect.right.min(self.width);
+        let y0 = rect.top.max(0);
+        let y1 = rect.bottom.min(self.height);
+        for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            for x in x0..x1 {
+                let d = Self::round_rect_sdf(x as f32 + 0.5, py, l, t, ri, bo, rad);
+                // Band from d = -1.0 to d = 0.0 (inner 1 px stroke).
+                let outer = (0.5 - d).clamp(0.0, 1.0);
+                let inner = (-0.5 - d).clamp(0.0, 1.0);
+                let cov = (outer - inner).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    self.blend_px(x, y, r, g, b, alpha * cov);
+                }
+            }
+        }
+    }
+
+    /// Alpha-blended 1 px horizontal line (for top taskbar hairline border).
+    pub unsafe fn blend_hline(&mut self, x0: i32, x1: i32, y: i32, color: u32, alpha: f32) {
+        if y < 0 || y >= self.height || alpha <= 0.0 {
+            return;
+        }
+        let r = (color & 0xFF) as f32;
+        let g = ((color >> 8) & 0xFF) as f32;
+        let b = ((color >> 16) & 0xFF) as f32;
+        for x in x0.max(0)..x1.min(self.width) {
+            self.blend_px(x, y, r, g, b, alpha);
+        }
+    }
+
+    /// Alpha-blended 1 px vertical line (for Show Desktop hover divider).
+    pub unsafe fn blend_vline(&mut self, x: i32, y0: i32, y1: i32, color: u32, alpha: f32) {
+        if x < 0 || x >= self.width || alpha <= 0.0 {
+            return;
+        }
+        let r = (color & 0xFF) as f32;
+        let g = ((color >> 8) & 0xFF) as f32;
+        let b = ((color >> 16) & 0xFF) as f32;
+        for y in y0.max(0)..y1.min(self.height) {
+            self.blend_px(x, y, r, g, b, alpha);
         }
     }
 
@@ -287,7 +416,8 @@ pub unsafe fn capture_smeared(
     Some(out)
 }
 
-/// Separable box blur over a BGRA buffer, using prefix sums so it stays O(n).
+/// Two-pass separable box blur over a BGRA buffer, approximating a smooth
+/// Gaussian blur in O(n) using prefix sums.
 fn blur_bgra(pixels: &mut [u8], width: i32, height: i32, stride: i32, radius: i32) {
     let radius = radius.max(1) as usize;
     let w = width as usize;
@@ -296,41 +426,44 @@ fn blur_bgra(pixels: &mut [u8], width: i32, height: i32, stride: i32, radius: i3
         return;
     }
     let stride = stride as usize;
+    let mut temp = vec![0u8; pixels.len()];
+    let mut prefix = vec![0u32; w.max(h) + 1];
 
-    // Horizontal pass.
-    let mut temp = pixels.to_vec();
-    let mut prefix = vec![0u32; w + 1];
-    for y in 0..h {
-        let row = y * stride;
-        for c in 0..3 {
-            prefix[0] = 0;
-            for x in 0..w {
-                prefix[x + 1] = prefix[x] + temp[row + x * 4 + c] as u32;
-            }
-            for x in 0..w {
-                let lo = x.saturating_sub(radius);
-                let hi = (x + radius + 1).min(w);
-                let count = (hi - lo) as u32;
-                pixels[row + x * 4 + c] = ((prefix[hi] - prefix[lo]) / count.max(1)) as u8;
+    for _pass in 0..2 {
+        temp.copy_from_slice(pixels);
+        // Horizontal pass.
+        for y in 0..h {
+            let row = y * stride;
+            for c in 0..3 {
+                prefix[0] = 0;
+                for x in 0..w {
+                    prefix[x + 1] = prefix[x] + temp[row + x * 4 + c] as u32;
+                }
+                for x in 0..w {
+                    let lo = x.saturating_sub(radius);
+                    let hi = (x + radius + 1).min(w);
+                    let count = (hi - lo) as u32;
+                    pixels[row + x * 4 + c] = ((prefix[hi] - prefix[lo]) / count.max(1)) as u8;
+                }
             }
         }
-    }
 
-    // Vertical pass.
-    for x in 0..w {
-        for c in 0..3 {
-            prefix[0] = 0;
-            for y in 0..h {
-                prefix[y + 1] = prefix[y] + pixels[y * stride + x * 4 + c] as u32;
-            }
-            for y in 0..h {
-                let lo = y.saturating_sub(radius);
-                let hi = (y + radius + 1).min(h);
-                let count = (hi - lo) as u32;
-                temp[y * stride + x * 4 + c] = ((prefix[hi] - prefix[lo]) / count.max(1)) as u8;
+        // Vertical pass.
+        for x in 0..w {
+            for c in 0..3 {
+                prefix[0] = 0;
+                for y in 0..h {
+                    prefix[y + 1] = prefix[y] + pixels[y * stride + x * 4 + c] as u32;
+                }
+                for y in 0..h {
+                    let lo = y.saturating_sub(radius);
+                    let hi = (y + radius + 1).min(h);
+                    let count = (hi - lo) as u32;
+                    temp[y * stride + x * 4 + c] = ((prefix[hi] - prefix[lo]) / count.max(1)) as u8;
+                }
             }
         }
-    }
 
-    pixels.copy_from_slice(&temp);
+        pixels.copy_from_slice(&temp);
+    }
 }
