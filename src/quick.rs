@@ -603,22 +603,22 @@ pub unsafe fn step_volume(st: &mut AppState, delta: i32) {
     repaint_bars(st);
 }
 
-pub fn toggle(st: &mut AppState, bar_index: usize) {
+/// True when Windows 11's native Quick Settings panel is currently open.
+pub unsafe fn is_native_open() -> bool {
+    let cc = FindWindowW(wide("ControlCenterWindow").as_ptr(), null_mut());
+    !cc.is_null() && IsWindowVisible(cc) != 0
+}
+
+pub fn toggle(st: &mut AppState, _bar_index: usize) {
     unsafe {
-        if st.quick.hwnd.is_null() {
-            return;
-        }
-        if st.quick.visible {
-            hide(st);
-            return;
-        }
-        let now = GetTickCount64();
-        if st.quick.hidden_at != 0 && now.saturating_sub(st.quick.hidden_at) < 300 {
-            st.quick.hidden_at = 0;
-            return;
-        }
-        st.quick.hidden_at = 0;
-        show(st, bar_index);
+        crate::widgets::hide(st);
+        crate::search::hide(st);
+        crate::start::hide(st);
+        crate::flyout::hide(st);
+        crate::tray::dismiss(st);
+        crate::jump::dismiss(st);
+        hide(st);
+        crate::util::press_keys(&[VK_LWIN, b'A' as u16]);
     }
 }
 
@@ -640,6 +640,7 @@ fn hide_external(st: &mut AppState) {
     }
 }
 
+#[allow(dead_code)]
 pub unsafe fn show(st: &mut AppState, bar_index: usize) {
     if bar_index >= st.bars.len() {
         return;
