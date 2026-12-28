@@ -39,6 +39,8 @@ pub const CLOSE: u8 = 21;
 pub const WIDGETS: u8 = 22;
 pub const BELL: u8 = 23;
 pub const DOT: u8 = 24;
+pub const DOC: u8 = 25;
+pub const DOWNLOAD: u8 = 26;
 
 const SUPERSAMPLE: i32 = 8;
 
@@ -116,6 +118,8 @@ unsafe fn rasterize(id: u8, size: i32, color: u32, opacity: u8) -> Vec<u8> {
         WIDGETS => draw_widgets(tmp.dc, white, c, c, big),
         BELL => draw_bell(tmp.dc, white, c, c, big),
         DOT => draw_dot(tmp.dc, white, c, c, big),
+        DOC => draw_doc(tmp.dc, white, c, c, big),
+        DOWNLOAD => draw_download(tmp.dc, white, c, c, big),
         _ => draw_placeholder(tmp.dc, white, c, c, big),
     }
 
@@ -886,6 +890,66 @@ unsafe fn draw_dot(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
     SelectObject(hdc, old_p);
     SelectObject(hdc, old_b);
     DeleteObject(brush as HGDIOBJ);
+}
+
+/// Fluent outline document page with a folded top-right corner.
+unsafe fn draw_doc(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
+    let f = s as f32;
+    let cxf = cx as f32;
+    let cyf = cy as f32;
+    let pen = CreatePen(PS_SOLID, stroke(s), color);
+    let old_pen = SelectObject(hdc, pen as HGDIOBJ);
+    let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
+
+    let l = cxf - 0.28 * f;
+    let r = cxf + 0.28 * f;
+    let t = cyf - 0.38 * f;
+    let b = cyf + 0.38 * f;
+    let fold = 0.20 * f;
+
+    MoveToEx(hdc, fx(l), fx(t), std::ptr::null_mut());
+    LineTo(hdc, fx(r - fold), fx(t));
+    LineTo(hdc, fx(r), fx(t + fold));
+    LineTo(hdc, fx(r), fx(b));
+    LineTo(hdc, fx(l), fx(b));
+    LineTo(hdc, fx(l), fx(t));
+    // Inner fold crease.
+    MoveToEx(hdc, fx(r - fold), fx(t), std::ptr::null_mut());
+    LineTo(hdc, fx(r - fold), fx(t + fold));
+    LineTo(hdc, fx(r), fx(t + fold));
+
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen as HGDIOBJ);
+}
+
+/// Fluent outline download arrow pointing down into a tray bar.
+unsafe fn draw_download(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
+    let f = s as f32;
+    let cxf = cx as f32;
+    let cyf = cy as f32;
+    let pen = CreatePen(PS_SOLID, stroke(s), color);
+    let old_pen = SelectObject(hdc, pen as HGDIOBJ);
+    let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
+
+    // Vertical shaft.
+    let top = cyf - 0.36 * f;
+    let tip = cyf + 0.16 * f;
+    MoveToEx(hdc, fx(cxf), fx(top), std::ptr::null_mut());
+    LineTo(hdc, fx(cxf), fx(tip));
+    // Arrow head.
+    let wing = 0.22 * f;
+    MoveToEx(hdc, fx(cxf - wing), fx(tip - wing), std::ptr::null_mut());
+    LineTo(hdc, fx(cxf), fx(tip));
+    LineTo(hdc, fx(cxf + wing), fx(tip - wing));
+    // Bottom tray bar.
+    let tray_y = cyf + 0.36 * f;
+    MoveToEx(hdc, fx(cxf - 0.32 * f), fx(tray_y), std::ptr::null_mut());
+    LineTo(hdc, fx(cxf + 0.32 * f), fx(tray_y));
+
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen as HGDIOBJ);
 }
 
 /// Placeholder for an app whose icon could not be extracted.

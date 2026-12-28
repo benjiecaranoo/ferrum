@@ -417,7 +417,7 @@ fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
         bottom: cy - avatar_s / 2 + avatar_s,
     };
     let btn_s = px(34);
-    let gap = px(6);
+    let gap = px(8);
     let power = RECT {
         left: width - margin - btn_s,
         top: cy - btn_s / 2,
@@ -1904,26 +1904,28 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         dc,
         &user,
         &mut nr,
-        font_med,
+        font_semi,
         th.text,
         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
     );
     // Footer quick-launch icons matching original Windows 11 25H2 Start.
     for (hover_id, rect, glyph_id) in [
-        (HOVER_DOCS, lay.docs, glyphs::PLACEHOLDER),
-        (HOVER_DOWNLOADS, lay.downloads, glyphs::CHEVRON),
+        (HOVER_DOCS, lay.docs, glyphs::DOC),
+        (HOVER_DOWNLOADS, lay.downloads, glyphs::DOWNLOAD),
         (HOVER_EXPLORER, lay.explorer, glyphs::FOLDER),
         (HOVER_SETTINGS, lay.settings, glyphs::GEAR),
         (HOVER_POWER, lay.power, glyphs::POWER),
     ] {
-        if st.start.hover == hover_id {
+        let hov = st.start.hover == hover_id;
+        if hov {
             let r = RECT {
-                left: rect.left + px(2),
-                top: rect.top + px(2),
-                right: rect.right - px(2),
-                bottom: rect.bottom - px(2),
+                left: rect.left + px(1),
+                top: rect.top + px(1),
+                right: rect.right - px(1),
+                bottom: rect.bottom - px(1),
             };
-            canvas.blend_round_rect(&r, px(5), th.bar_hover, 0.10);
+            canvas.blend_round_rect(&r, px(6), th.bar_hover, 0.12);
+            canvas.stroke_round_rect_aa(&r, px(6), th.bar_top_border, 0.12);
         }
         glyphs::paint(
             &mut canvas,
@@ -1931,7 +1933,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             (rect.left + rect.right) / 2,
             (rect.top + rect.bottom) / 2,
             px(16),
-            th.text,
+            if hov { th.text } else { th.text_secondary },
         );
     }
 
