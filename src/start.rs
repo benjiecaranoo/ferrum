@@ -124,6 +124,8 @@ fn recent_file_at(slot: usize) -> Option<(String, String)> {
 static SELECTED_CAT: AtomicU8 = AtomicU8::new(0);
 /// True when the user clicked the Start menu search pill or started typing.
 static SEARCH_FOCUSED: AtomicBool = AtomicBool::new(false);
+/// Keyboard-selected result index in Search / List mode.
+static SELECTED_MATCH: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 /// Classify a Start menu app into one of the four Windows 11 25H2 categories:
 /// 0 = Productivity, 1 = Developer Tools, 2 = Other, 3 = Utilities & Tools.
@@ -346,6 +348,16 @@ unsafe extern "system" fn wnd_proc(
                 Some(StartAction::Power) => power_menu(hwnd),
                 Some(StartAction::Profile) => profile_menu(hwnd),
                 Some(StartAction::None) | None => {}
+            }
+            0
+        }
+        WM_RBUTTONDOWN => {
+            let (x, y) = point(lparam);
+            let target = try_with_state(|st| right_click_target(st, x, y)).flatten();
+            match target {
+                Some(RightTarget::App(name, path)) => app_context_menu(hwnd, &name, &path),
+                Some(RightTarget::Recent(path)) => recent_context_menu(hwnd, &path),
+                None => {}
             }
             0
         }
@@ -1319,7 +1331,13 @@ pub fn on_wheel(st: &mut AppState, delta: i32) {
 pub unsafe fn on_key_down(st: &mut AppState, vk: u16) -> StartAction {
     match vk {
         VK_ESCAPE => {
-            if SELECTED_CAT.load(Ordering::Relaxed) > 0 {
+            if !st.start.query.is_empty() {
+                st.start.query.clear();
+                st.start.scroll = 0;
+                st.start.hover = HOVER_NONE;
+                SELECTED_MATCH.store(0, Ordering::Relaxed);
+                InvalidateRect(st.start.hwnd, null_mut(), FALSE);
+            } else if SELECTED_CAT.load(Ordering::Relaxed) > 0 {
                 SELECTED_CAT.store(0, Ordering::Relaxed);
                 st.start.all_apps = false;
                 st.start.hover = HOVER_NONE;
@@ -1330,15 +1348,42 @@ pub unsafe fn on_key_down(st: &mut AppState, vk: u16) -> StartAction {
         }
         VK_RETURN => {
             if !st.start.query.is_empty() {
-                if let Some(app_idx) = match_at(st, 0) {
+                let count = match_count(st);
+                let sel = (SELECTED_MATCH.load(Ordering::Relaxed).max(0) as usize)
+                    .min(count.saturating_sub(1));
+                if let Some(app_idx) = match_at(st, sel) {
                     let path = st.start.apps[app_idx].path.clone();
                     hide(st);
                     return StartAction::Launch(path);
                 }
             }
         }
-        VK_DOWN => on_wheel(st, -120),
-        VK_UP => on_wheel(st, 120),
+        VK_DOWN => {
+            if !st.start.query.is_empty() {
+                let count = match_count(st) as i32;
+                if count > 0 {
+                    let cur = SELECTED_MATCH.load(Ordering::Relaxed);
+                    let next = (cur + 1).clamp(0, count - 1);
+                    SELECTED_MATCH.store(next, Ordering::Relaxed);
+                    InvalidateRect(st.start.hwnd, null_mut(), FALSE);
+                }
+            } else {
+                on_wheel(st, -120);
+            }
+        }
+        VK_UP => {
+            if !st.start.query.is_empty() {
+                let count = match_count(st) as i32;
+                if count > 0 {
+                    let cur = SELECTED_MATCH.load(Ordering::Relaxed);
+                    let next = (cur - 1).clamp(0, count - 1);
+                    SELECTED_MATCH.store(next, Ordering::Relaxed);
+                    InvalidateRect(st.start.hwnd, null_mut(), FALSE);
+                }
+            } else {
+                on_wheel(st, 120);
+            }
+        }
         _ => {}
     }
     StartAction::None
@@ -1351,6 +1396,7 @@ pub fn on_char(st: &mut AppState, ch: u32) {
             if st.start.query.pop().is_some() {
                 st.start.scroll = 0;
                 st.start.hover = HOVER_NONE;
+                SELECTED_MATCH.store(0, Ordering::Relaxed);
                 InvalidateRect(hwnd, null_mut(), FALSE);
             }
             return;
@@ -1364,9 +1410,186 @@ pub fn on_char(st: &mut AppState, ch: u32) {
                 st.start.query.push(c);
                 st.start.scroll = 0;
                 st.start.hover = HOVER_NONE;
+                SELECTED_MATCH.store(0, Ordering::Relaxed);
                 InvalidateRect(hwnd, null_mut(), FALSE);
             }
         }
+    }
+}
+
+enum RightTarget {
+    App(String, String),
+    Recent(String),
+}
+
+unsafe fn right_click_target(st: &AppState, x: i32, y: i32) -> Option<RightTarget> {
+    let (_, _, lay) = layout_for(st.start.hwnd, st)?;
+    let h = hit(&lay, st, x, y);
+    if h >= HOVER_POPUP_BASE && h < HOVER_REC_BASE.max(HOVER_POPUP_BASE + 1000) {
+        let cat = SELECTED_CAT.load(Ordering::Relaxed);
+        let pos = (h - HOVER_POPUP_BASE) as usize;
+        if cat > 0 {
+            let target_cat = cat - 1;
+            if let Some(app_idx) = (0..st.start.apps.len())
+                .filter(|&i| app_category(&st.start.apps[i].key) == target_cat)
+                .nth(pos)
+            {
+                let app = &st.start.apps[app_idx];
+                return Some(RightTarget::App(app.name.clone(), app.path.clone()));
+            }
+        }
+        return None;
+    }
+    if h >= HOVER_REC_BASE && h < HOVER_REC_BASE + 100 {
+        let rec_idx = (h - HOVER_REC_BASE) as usize;
+        if let Some((_, path)) = recent_file_at(rec_idx) {
+            return Some(RightTarget::Recent(path));
+        }
+        return None;
+    }
+    if h >= 0 {
+        let mode = view_mode(st);
+        let app_idx = if mode == ViewMode::Grid {
+            raw_app_idx(st, h as usize)
+        } else {
+            match_at(st, h as usize)
+        };
+        if let Some(idx) = app_idx {
+            let app = &st.start.apps[idx];
+            return Some(RightTarget::App(app.name.clone(), app.path.clone()));
+        }
+    }
+    None
+}
+
+unsafe fn open_file_location(path: &str) {
+    let args = format!("/select,\"{}\"", path);
+    windows_sys::Win32::UI::Shell::ShellExecuteW(
+        null_mut(),
+        wide("open").as_ptr(),
+        wide("explorer.exe").as_ptr(),
+        wide(&args).as_ptr(),
+        std::ptr::null(),
+        SW_SHOWNORMAL,
+    );
+}
+
+unsafe fn app_context_menu(hwnd: HWND, name: &str, path: &str) {
+    let pinned = try_with_state(|st| {
+        st.pins
+            .iter()
+            .position(|p| p.path.eq_ignore_ascii_case(path) || p.label.eq_ignore_ascii_case(name))
+    })
+    .flatten();
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+    let pin_label = if pinned.is_some() {
+        "Unpin from taskbar"
+    } else {
+        "Pin to taskbar"
+    };
+    AppendMenuW(menu, MF_STRING, 1, wide(pin_label).as_ptr());
+    AppendMenuW(menu, MF_STRING, 2, wide("Run as administrator").as_ptr());
+    AppendMenuW(menu, MF_STRING, 3, wide("Open file location").as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+    AppendMenuW(menu, MF_STRING, 4, wide("Uninstall").as_ptr());
+
+    let mut pt: POINT = std::mem::zeroed();
+    GetCursorPos(&mut pt);
+    SetForegroundWindow(hwnd);
+    let cmd = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_RIGHTBUTTON,
+        pt.x,
+        pt.y,
+        0,
+        hwnd,
+        std::ptr::null(),
+    );
+    PostMessageW(hwnd, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+
+    match cmd as usize {
+        1 => {
+            try_with_state(|st| {
+                if let Some(idx) = pinned {
+                    if idx < st.pins.len() {
+                        st.pins.remove(idx);
+                    }
+                } else {
+                    let icon = crate::icons::AppIcon::for_shell_path(path);
+                    st.pins.push(crate::state::Pin {
+                        label: name.to_string(),
+                        path: path.to_string(),
+                        icon,
+                    });
+                }
+                st.save_pins();
+                st.rebuild_entries();
+                for b in &st.bars {
+                    if !b.hwnd.is_null() {
+                        InvalidateRect(b.hwnd, null_mut(), FALSE);
+                    }
+                }
+            });
+        }
+        2 => {
+            try_with_state(|st| hide(st));
+            windows_sys::Win32::UI::Shell::ShellExecuteW(
+                null_mut(),
+                wide("runas").as_ptr(),
+                wide(path).as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+        3 => {
+            try_with_state(|st| hide(st));
+            open_file_location(path);
+        }
+        4 => {
+            try_with_state(|st| hide(st));
+            open_uri("ms-settings:appsfeatures");
+        }
+        _ => {}
+    }
+}
+
+unsafe fn recent_context_menu(hwnd: HWND, path: &str) {
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+    AppendMenuW(menu, MF_STRING, 1, wide("Open").as_ptr());
+    AppendMenuW(menu, MF_STRING, 2, wide("Open file location").as_ptr());
+    let mut pt: POINT = std::mem::zeroed();
+    GetCursorPos(&mut pt);
+    SetForegroundWindow(hwnd);
+    let cmd = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_RIGHTBUTTON,
+        pt.x,
+        pt.y,
+        0,
+        hwnd,
+        std::ptr::null(),
+    );
+    PostMessageW(hwnd, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+
+    match cmd as usize {
+        1 => {
+            try_with_state(|st| hide(st));
+            launch(path);
+        }
+        2 => {
+            try_with_state(|st| hide(st));
+            open_file_location(path);
+        }
+        _ => {}
     }
 }
 
@@ -1460,19 +1683,32 @@ unsafe fn enable_shutdown_privilege() {
     CloseHandle(token);
 }
 
+unsafe fn suspend_system() {
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    let lib = LoadLibraryW(wide("PowrProf.dll").as_ptr());
+    if !lib.is_null() {
+        if let Some(sym) = GetProcAddress(lib, b"SetSuspendState\0".as_ptr()) {
+            let f: unsafe extern "system" fn(i32, i32, i32) -> i32 = std::mem::transmute(sym);
+            let _ = f(0, 0, 0);
+        }
+    }
+}
+
 unsafe fn power_menu(hwnd: HWND) {
     let menu = CreatePopupMenu();
     if menu.is_null() {
         return;
     }
     for (id, label) in [
-        (1usize, "Lock"),
-        (2, "Sign out"),
-        (3, "Shut down"),
-        (4, "Restart"),
+        (1usize, "Sleep"),
+        (2, "Shut down"),
+        (3, "Restart"),
     ] {
         AppendMenuW(menu, MF_STRING, id, wide(label).as_ptr());
     }
+    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+    AppendMenuW(menu, MF_STRING, 4, wide("Lock").as_ptr());
+    AppendMenuW(menu, MF_STRING, 5, wide("Sign out").as_ptr());
     let mut pt: POINT = std::mem::zeroed();
     GetCursorPos(&mut pt);
     SetForegroundWindow(hwnd);
@@ -1492,20 +1728,21 @@ unsafe fn power_menu(hwnd: HWND) {
     }
     try_with_state(|st| hide(st));
     match cmd as usize {
-        1 => {
-            let _ = LockWorkStation();
-        }
+        1 => suspend_system(),
         2 => {
-            enable_shutdown_privilege();
-            let _ = ExitWindowsEx(EWX_LOGOFF, shutdown_reason());
-        }
-        3 => {
             enable_shutdown_privilege();
             let _ = ExitWindowsEx(EWX_SHUTDOWN | EWX_FORCEIFHUNG, shutdown_reason());
         }
-        4 => {
+        3 => {
             enable_shutdown_privilege();
             let _ = ExitWindowsEx(EWX_REBOOT | EWX_FORCEIFHUNG, shutdown_reason());
+        }
+        4 => {
+            let _ = LockWorkStation();
+        }
+        5 => {
+            enable_shutdown_privilege();
+            let _ = ExitWindowsEx(EWX_LOGOFF, shutdown_reason());
         }
         _ => {}
     }
@@ -1966,6 +2203,8 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 let list_top = lay.content.top + px(28);
                 let max_vis = ((lay.content.bottom - list_top) / row_h).max(1) as usize;
                 let last = count.min(max_vis);
+                let sel = (SELECTED_MATCH.load(Ordering::Relaxed).max(0) as usize)
+                    .min(count.saturating_sub(1));
                 for pos in 0..last {
                     let Some(app_idx) = match_at(st, pos) else {
                         continue;
@@ -1974,7 +2213,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                     let right = split - px(6);
                     let top = list_top + pos as i32 * row_h + px(1);
                     let bottom = top + row_h - px(2);
-                    let is_best = pos == 0;
+                    let is_best = pos == sel;
                     let hov = st.start.hover == pos as i32;
                     if is_best || hov {
                         let r = RECT { left, top, right, bottom };
@@ -2013,8 +2252,8 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                     );
                 }
 
-                // Right preview pane for the top match.
-                if let Some(app_idx) = match_at(st, 0) {
+                // Right preview pane for the selected match.
+                if let Some(app_idx) = match_at(st, sel) {
                     let rx = split + px(24);
                     let rw = lay.content.right - px(24) - rx;
                     let (name, icon) = app_icon_for(st, app_idx);
