@@ -211,6 +211,10 @@ unsafe extern "system" fn child_app_proc(hwnd: HWND, lparam: isize) -> windows_s
 
 pub unsafe fn launch(path: &str) {
     let lower = path.trim().to_ascii_lowercase();
+    if lower.ends_with("\\winstore.app.exe") || lower == "winstore.app.exe" {
+        open_uri("ms-windows-store:");
+        return;
+    }
     let is_explorer = lower == "explorer.exe"
         || lower == "explorer"
         || lower.ends_with("\\explorer.exe")
