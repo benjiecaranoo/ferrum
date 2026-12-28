@@ -1684,6 +1684,17 @@ unsafe fn recent_context_menu(hwnd: HWND, path: &str) {
 }
 
 unsafe fn open_explorer(target: &str) {
+    let trimmed = target.trim();
+    if !trimmed.to_ascii_lowercase().starts_with("shell:") {
+        if let Some(p) = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("winrust-explorer.exe")))
+            .filter(|p| p.exists())
+        {
+            let _ = std::process::Command::new(p).arg(trimmed).spawn();
+            return;
+        }
+    }
     windows_sys::Win32::UI::Shell::ShellExecuteW(
         null_mut(),
         wide("open").as_ptr(),
