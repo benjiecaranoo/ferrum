@@ -1048,6 +1048,15 @@ fn main() {
         let _ = tray::refresh_inline();
         render_bars();
 
+        // Quietly stop idle Windows XAML hosts on startup so ~400 MB of RAM is
+        // reclaimed automatically after every reboot without slowing launch.
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(2000));
+            if HIDE_SHELL.load(Ordering::Relaxed) {
+                reclaim_xaml_hosts();
+            }
+        });
+
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
