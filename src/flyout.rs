@@ -336,19 +336,19 @@ fn geometry(st: &AppState, width: i32, height: i32, scale: f64, scroll: i32) -> 
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
     let pad = px(14);
     let dnd_h = px(28);
-    let dnd = RECT {
-        left: width - pad - px(126),
+    let clear = RECT {
+        left: width - pad - px(64),
         top: px(9),
         right: width - pad,
         bottom: px(9) + dnd_h,
     };
-    let sub_top = px(HEADER_H);
-    let clear = RECT {
-        left: width - pad - px(66),
-        top: sub_top,
-        right: width - pad,
-        bottom: sub_top + px(24),
+    let dnd = RECT {
+        left: clear.left - px(8) - dnd_h,
+        top: px(9),
+        right: clear.left - px(8),
+        bottom: px(9) + dnd_h,
     };
+    let sub_top = px(HEADER_H);
     let cal_top = height - px(CAL_H);
     let list_top = px(HEADER_H + SUB_H);
     let list_bottom = cal_top - px(8);
@@ -364,17 +364,18 @@ fn geometry(st: &AppState, width: i32, height: i32, scale: f64, scroll: i32) -> 
     };
     let hdr_top = cal_card.top + px(8);
     let hdr_h = px(32);
-    let prev = RECT {
-        left: cal_card.left + px(8),
-        top: hdr_top,
-        right: cal_card.left + px(8) + px(32),
-        bottom: hdr_top + hdr_h,
-    };
+    // Windows 11 places both up/down month arrows right-aligned next to each other.
     let next = RECT {
-        left: cal_card.right - px(8) - px(32),
-        top: hdr_top,
-        right: cal_card.right - px(8),
-        bottom: hdr_top + hdr_h,
+        left: cal_card.right - px(10) - px(28),
+        top: hdr_top + px(2),
+        right: cal_card.right - px(10),
+        bottom: hdr_top + hdr_h - px(2),
+    };
+    let prev = RECT {
+        left: next.left - px(4) - px(28),
+        top: hdr_top + px(2),
+        right: next.left - px(4),
+        bottom: hdr_top + hdr_h - px(2),
     };
     let today = now_date();
     let show_today = st.flyout.month_offset != 0
@@ -382,18 +383,18 @@ fn geometry(st: &AppState, width: i32, height: i32, scale: f64, scroll: i32) -> 
         || st.flyout.selected_month != today.month
         || st.flyout.selected_day != today.day;
     let today_btn = RECT {
-        left: next.left - px(4) - px(54),
+        left: prev.left - px(6) - px(52),
         top: hdr_top + px(4),
-        right: next.left - px(4),
+        right: prev.left - px(6),
         bottom: hdr_top + hdr_h - px(4),
     };
     let month_rect = RECT {
-        left: prev.right + px(2),
+        left: cal_card.left + px(14),
         top: hdr_top,
         right: if show_today {
             today_btn.left - px(4)
         } else {
-            next.left - px(4)
+            prev.left - px(4)
         },
         bottom: hdr_top + hdr_h,
     };
@@ -859,7 +860,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let f_cal_month = make_font(12, 600, "Segoe UI Semibold", scale);
     let f_year = make_font(10, 400, "Segoe UI", scale);
 
-    // Header: title + Do not disturb pill.
+    // Header: title + icon-only Do Not Disturb button + Clear all pill (Windows 11 style).
     {
         let mut hr = RECT {
             left: px(16),
@@ -877,26 +878,37 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             th.flyout_tile
         };
         if active {
-            canvas.blend_round_rect(&geo.dnd, px(14), th.accent, 1.0);
+            canvas.blend_round_rect(&geo.dnd, px(5), th.accent, 1.0);
         } else {
-            let a = if th.light { 0.65 } else { 0.08 } + if hovered { 0.05 } else { 0.0 };
-            canvas.blend_round_rect(&geo.dnd, px(14), th.bar_hover, a);
-            canvas.stroke_round_rect_aa(&geo.dnd, px(14), th.bar_top_border, 0.11);
+            let a = if th.light { 0.75 } else { 0.08 } + if hovered { 0.05 } else { 0.0 };
+            canvas.blend_round_rect(&geo.dnd, px(5), th.bar_hover, a);
+            canvas.stroke_round_rect_aa(&geo.dnd, px(5), th.bar_top_border, 0.12);
         }
+        let cx = (geo.dnd.left + geo.dnd.right) / 2;
         let cy = (geo.dnd.top + geo.dnd.bottom) / 2;
-        let moon_color = if active { th.accent_contrast } else { th.text_dim };
-        draw_moon(mem_dc, geo.dnd.left + px(16), cy, px(13), moon_color, pill_bg);
-        let mut lr = RECT {
-            left: geo.dnd.left + px(28),
-            top: geo.dnd.top,
-            right: geo.dnd.right - px(8),
-            bottom: geo.dnd.bottom,
-        };
-        let label_color = if active { th.accent_contrast } else { th.text };
-        draw_text(mem_dc, "Do not disturb", &mut lr, f_small, label_color, false);
+        let moon_color = if active { th.accent_contrast } else { th.text };
+        draw_moon(mem_dc, cx, cy, px(13), moon_color, pill_bg);
+
+        // Clear all rounded pill button right beside Do Not Disturb.
+        let chov = st.flyout.hover == HOVER_CLEAR;
+        let ca = if th.light { 0.75 } else { 0.08 } + if chov { 0.05 } else { 0.0 };
+        canvas.blend_round_rect(&geo.clear, px(5), th.bar_hover, ca);
+        canvas.stroke_round_rect_aa(&geo.clear, px(5), th.bar_top_border, 0.12);
+        let mut crect = geo.clear;
+        draw_centered(
+            mem_dc,
+            "Clear all",
+            &mut crect,
+            f_small,
+            if st.flyout.groups.is_empty() {
+                th.text_dim
+            } else {
+                th.text
+            },
+        );
     }
 
-    // Sub-header: count + Clear all.
+    // Sub-header: notification count.
     let total_items: usize = st.flyout.groups.iter().map(|g| g.items.len()).sum();
     {
         let count_text = if st.flyout.loading && st.flyout.groups.is_empty() {
@@ -913,25 +925,11 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         if !count_text.is_empty() {
             let mut cr = RECT {
                 left: px(16),
-                top: geo.clear.top,
-                right: geo.clear.left - px(8),
-                bottom: geo.clear.bottom,
+                top: px(HEADER_H),
+                right: width - px(16),
+                bottom: px(HEADER_H + 22),
             };
             draw_text(mem_dc, &count_text, &mut cr, f_small, th.text_dim, false);
-        }
-        if !st.flyout.groups.is_empty() {
-            let hovered = st.flyout.hover == HOVER_CLEAR;
-            if hovered {
-                fill_round_rect(mem_dc, &geo.clear, px(6), mix(th.flyout_tile, th.text, 0.08));
-            }
-            let mut crect = geo.clear;
-            draw_centered(
-                mem_dc,
-                "Clear all",
-                &mut crect,
-                f_small,
-                if hovered { th.text } else { th.text_dim },
-            );
         }
     }
 
@@ -1066,38 +1064,41 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         draw_text(mem_dc, &ytext, &mut yr, f_year, th.text_dim, false);
     }
 
-    // Month navigation chevrons in rounded hover tiles.
+    // Month navigation up/down triangle arrows (Windows 11 style).
     {
-        let pen_w = ((1.8 * scale).round() as i32).max(1);
-        for (rect, hover, left) in [
+        for (rect, hover, up) in [
             (&geo.prev, HOVER_PREV, true),
             (&geo.next, HOVER_NEXT, false),
         ] {
             let hovered = st.flyout.hover == hover;
             if hovered {
-                fill_round_rect(mem_dc, rect, px(8), mix(th.flyout_tile, th.text, 0.10));
+                canvas.blend_round_rect(rect, px(5), th.bar_hover, 0.12);
             }
-            let pen = CreatePen(
-                PS_SOLID,
-                pen_w,
-                if hovered { th.text } else { th.text_dim },
-            );
-            let old_pen = SelectObject(mem_dc, pen as HGDIOBJ);
+            let col = if hovered { th.text } else { th.text_dim };
+            let brush = CreateSolidBrush(col);
+            let old_b = SelectObject(mem_dc, brush as HGDIOBJ);
+            let old_p = SelectObject(mem_dc, GetStockObject(NULL_PEN) as HGDIOBJ);
             let cx = (rect.left + rect.right) / 2;
             let cy = (rect.top + rect.bottom) / 2;
-            let w = px(3);
-            let h = px(6);
-            if left {
-                MoveToEx(mem_dc, cx + w, cy - h, null_mut());
-                LineTo(mem_dc, cx - w, cy);
-                LineTo(mem_dc, cx + w, cy + h);
+            let hw = px(4);
+            let hh = px(3);
+            let pts = if up {
+                [
+                    POINT { x: cx, y: cy - hh },
+                    POINT { x: cx - hw, y: cy + hh },
+                    POINT { x: cx + hw, y: cy + hh },
+                ]
             } else {
-                MoveToEx(mem_dc, cx - w, cy - h, null_mut());
-                LineTo(mem_dc, cx + w, cy);
-                LineTo(mem_dc, cx - w, cy + h);
-            }
-            SelectObject(mem_dc, old_pen);
-            DeleteObject(pen as HGDIOBJ);
+                [
+                    POINT { x: cx - hw, y: cy - hh },
+                    POINT { x: cx + hw, y: cy - hh },
+                    POINT { x: cx, y: cy + hh },
+                ]
+            };
+            Polygon(mem_dc, pts.as_ptr(), 3);
+            SelectObject(mem_dc, old_p);
+            SelectObject(mem_dc, old_b);
+            DeleteObject(brush as HGDIOBJ);
         }
     }
 
@@ -1117,9 +1118,9 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         );
     }
 
-    // Two-letter weekday headings, centred above each column.
+    // Single-letter weekday headings, matching Windows 11 Calendar.
     {
-        let days = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+        let days = ["S", "M", "T", "W", "T", "F", "S"];
         let col_w = ((geo.weekday.right - geo.weekday.left) / 7).max(1);
         for (i, d) in days.iter().enumerate() {
             let mut wr = RECT {
@@ -1179,7 +1180,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         draw_centered(mem_dc, &format!("{}", c.day), &mut dr, font, color);
     }
 
-    // Footer: subtle translucent hairline separator and selected date caption.
+    // Footer: Windows 11 Focus bar ("-  30 mins  +" + "Focus" button) and date.
     {
         canvas.blend_hline(
             geo.footer.left,
@@ -1189,19 +1190,42 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             if th.light { 0.08 } else { 0.09 },
         );
 
-        let sy = st.flyout.selected_year;
-        let sm = st.flyout.selected_month;
-        let sd = st.flyout.selected_day;
-        if (1..=12).contains(&sm) && sd >= 1 && sd <= days_in_month(sy, sm) {
-            let caption = if sy == today.year && sm == today.month && sd == today.day {
-                format!("Today · {} {}", month_name(sm), sd)
-            } else {
-                let wd = weekday(sy, sm, sd) as usize % 7;
-                format!("{}, {} {}", WEEKDAYS[wd], month_name(sm), sd)
-            };
-            let mut fr = geo.footer;
-            draw_centered(mem_dc, &caption, &mut fr, f_small, th.text_dim);
+        let minus_r = RECT {
+            left: geo.footer.left,
+            top: geo.footer.top,
+            right: geo.footer.left + px(22),
+            bottom: geo.footer.bottom,
+        };
+        let plus_r = RECT {
+            left: geo.footer.left + px(84),
+            top: geo.footer.top,
+            right: geo.footer.left + px(106),
+            bottom: geo.footer.bottom,
+        };
+        let focus_r = RECT {
+            left: geo.footer.right - px(68),
+            top: geo.footer.top,
+            right: geo.footer.right,
+            bottom: geo.footer.bottom,
+        };
+        let btn_a = if th.light { 0.70 } else { 0.08 };
+        for r in [&minus_r, &plus_r, &focus_r] {
+            canvas.blend_round_rect(r, px(4), th.bar_hover, btn_a);
+            canvas.stroke_round_rect_aa(r, px(4), th.bar_top_border, 0.10);
         }
+        let mut mr = minus_r;
+        draw_centered(mem_dc, "\u{2212}", &mut mr, f_small, th.text);
+        let mut dur_r = RECT {
+            left: minus_r.right,
+            top: geo.footer.top,
+            right: plus_r.left,
+            bottom: geo.footer.bottom,
+        };
+        draw_centered(mem_dc, "30 mins", &mut dur_r, f_small, th.text_dim);
+        let mut pr = plus_r;
+        draw_centered(mem_dc, "+", &mut pr, f_small, th.text);
+        let mut fr_btn = focus_r;
+        draw_centered(mem_dc, "\u{25b8} Focus", &mut fr_btn, f_small, th.text);
     }
 
     BitBlt(hdc, 0, 0, width, height, mem_dc, 0, 0, SRCCOPY);
