@@ -35,23 +35,27 @@ use crate::util::*;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_TRAY_DISMISS: u32 = WM_APP + 0x52;
+const TIMER_TIP: usize = 0x71;
+const TIP_DELAY_MS: u32 = 350;
 
-const PANEL_PAD: i32 = 10;
-const TILE: i32 = 44;
-const ICON_SIZE: i32 = 16;
-const FOOTER_H: i32 = 30;
-const MAX_ROWS: usize = 5;
+const PANEL_PAD: i32 = 8;
+const TILE: i32 = 40;
+const ICON_SIZE: i32 = 20;
+const EMPTY_H: i32 = 36;
+const MAX_COLS: usize = 5;
 
 const HOVER_NONE: i32 = -1;
 
 const OFFSCREEN: i32 = -4000;
 
-// Shell flyout geometry in physical pixels at 100% DPI: the panel has a
-// 17 px margin around a grid of 40 px tiles, and each 16 px icon sits in the
-// centre of its tile.
-const SHELL_MARGIN: i32 = 17;
-const SHELL_TILE: i32 = 40;
-const SHELL_TILES_FIXED: i32 = 34;
+static TRAY_TIP_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static TRAY_TIP_TEXT: std::sync::OnceLock<std::sync::Mutex<String>> = std::sync::OnceLock::new();
+static TRAY_TIP_VISIBLE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn tray_tip_store() -> &'static std::sync::Mutex<String> {
+    TRAY_TIP_TEXT.get_or_init(|| std::sync::Mutex::new(String::new()))
+}
 
 type ComObj = *mut core::ffi::c_void;
 
@@ -71,7 +75,7 @@ const UIA_INVOKE_PATTERN: i32 = 10000;
 
 struct Layout {
     tiles: Vec<RECT>,
-    footer: RECT,
+    empty: RECT,
     height: i32,
 }
 
@@ -139,11 +143,19 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_MOUSELEAVE => {
             try_with_state(|st| {
+                hide_tip(hwnd);
                 if st.tray.hover != HOVER_NONE {
                     st.tray.hover = HOVER_NONE;
                     InvalidateRect(hwnd, null_mut(), FALSE);
                 }
             });
+            0
+        }
+        WM_TIMER => {
+            if wparam == TIMER_TIP {
+                KillTimer(hwnd, TIMER_TIP);
+                try_with_state(|st| show_tip_for_hover(st));
+            }
             0
         }
         WM_LBUTTONDOWN => {
@@ -201,6 +213,7 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_DESTROY => {
+            hide_tip(hwnd);
             try_with_state(|st| {
                 st.tray.visible = false;
                 st.tray.hwnd = null_mut();
@@ -233,21 +246,20 @@ fn grid_for(n: usize) -> (usize, usize) {
     if n == 0 {
         return (0, 0);
     }
-    let rows = n.min(MAX_ROWS);
-    let cols = (n + rows - 1) / rows;
+    let cols = n.min(MAX_COLS);
+    let rows = (n + cols - 1) / cols;
     (cols, rows)
 }
 
-fn compute_layout(width: i32, scale: f64, n: usize, _cols: usize, rows: usize) -> Layout {
+fn compute_layout(width: i32, scale: f64, n: usize, cols: usize, rows: usize) -> Layout {
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
     let pad = px(PANEL_PAD);
     let tile = px(TILE);
-    let footer_h = px(FOOTER_H);
 
     let mut tiles = Vec::with_capacity(n);
     for i in 0..n {
-        let col = if rows > 0 { i / rows } else { 0 };
-        let row = if rows > 0 { i % rows } else { 0 };
+        let row = if cols > 0 { i / cols } else { 0 };
+        let col = if cols > 0 { i % cols } else { 0 };
         let left = pad + col as i32 * tile;
         let top = pad + row as i32 * tile;
         tiles.push(RECT {
@@ -258,21 +270,225 @@ fn compute_layout(width: i32, scale: f64, n: usize, _cols: usize, rows: usize) -
         });
     }
 
-    let grid_h = rows as i32 * tile;
-    let footer = RECT {
-        left: pad,
-        top: pad + grid_h,
-        right: width - pad,
-        bottom: pad + grid_h + footer_h,
-    };
-    Layout {
-        tiles,
-        footer,
-        height: pad * 2 + grid_h + footer_h,
+    if n == 0 {
+        let empty_h = px(EMPTY_H);
+        let empty = RECT {
+            left: pad,
+            top: pad,
+            right: width - pad,
+            bottom: pad + empty_h,
+        };
+        Layout {
+            tiles,
+            empty,
+            height: pad * 2 + empty_h,
+        }
+    } else {
+        let grid_h = rows as i32 * tile;
+        Layout {
+            tiles,
+            empty: RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+            height: pad * 2 + grid_h,
+        }
     }
 }
 
+unsafe fn hide_tip(owner: HWND) {
+    if !owner.is_null() {
+        KillTimer(owner, TIMER_TIP);
+    }
+    if TRAY_TIP_VISIBLE.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        let tip = TRAY_TIP_HWND.load(std::sync::atomic::Ordering::Relaxed) as HWND;
+        if !tip.is_null() {
+            ShowWindow(tip, SW_HIDE);
+        }
+    }
+}
+
+unsafe extern "system" fn tray_tip_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_PAINT {
+        let mut ps: PAINTSTRUCT = std::mem::zeroed();
+        let hdc = BeginPaint(hwnd, &mut ps);
+        if !hdc.is_null() {
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+            let w = rc.right - rc.left;
+            let h = rc.bottom - rc.top;
+            if let Some(mut canvas) = Canvas::new(w, h) {
+                let th = crate::theme::current();
+                let bg = if th.light {
+                    rgb(249, 249, 249)
+                } else {
+                    rgb(44, 44, 44)
+                };
+                canvas.blend_round_rect(&rc, 5, bg, 1.0);
+                canvas.stroke_round_rect_aa(&rc, 5, th.bar_top_border, 0.16);
+                let text = tray_tip_store()
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                let font = make_font(9, 96, 400, "Segoe UI");
+                let mut tr = rc;
+                draw_text_flags(
+                    canvas.dc,
+                    &text,
+                    &mut tr,
+                    font,
+                    th.text,
+                    DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+                );
+                DeleteObject(font as HGDIOBJ);
+                BitBlt(hdc, 0, 0, w, h, canvas.dc, 0, 0, SRCCOPY);
+            }
+            EndPaint(hwnd, &ps);
+        }
+        return 0;
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+unsafe fn ensure_tray_tip_hwnd() -> HWND {
+    let existing = TRAY_TIP_HWND.load(std::sync::atomic::Ordering::Relaxed);
+    if existing != 0 {
+        return existing as HWND;
+    }
+    let hinst = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
+    let cls = wide("TaskbarRustTrayTip");
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(tray_tip_wnd_proc),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: hinst,
+        hIcon: null_mut(),
+        hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+        hbrBackground: null_mut(),
+        lpszMenuName: null_mut(),
+        lpszClassName: cls.as_ptr(),
+        hIconSm: null_mut(),
+    };
+    RegisterClassExW(&wc);
+    let hwnd = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        cls.as_ptr(),
+        wide("").as_ptr(),
+        WS_POPUP,
+        0,
+        0,
+        120,
+        28,
+        null_mut(),
+        null_mut(),
+        hinst,
+        null_mut(),
+    );
+    TRAY_TIP_HWND.store(hwnd as usize, std::sync::atomic::Ordering::Relaxed);
+    hwnd
+}
+
+unsafe fn show_tip_for_hover(st: &AppState) {
+    if !st.tray.visible || st.tray.hover < 0 {
+        return;
+    }
+    let Some(item) = st.tray.items.get(st.tray.hover as usize) else {
+        return;
+    };
+    let text = item.name.trim();
+    if text.is_empty() {
+        return;
+    }
+    let mut win_rc: RECT = std::mem::zeroed();
+    if GetWindowRect(st.tray.hwnd, &mut win_rc) == 0 {
+        return;
+    }
+    let mut client: RECT = std::mem::zeroed();
+    GetClientRect(st.tray.hwnd, &mut client);
+    let scale = scale_of(st);
+    let lay = compute_layout(
+        client.right - client.left,
+        scale,
+        st.tray.items.len(),
+        st.tray.cols,
+        st.tray.rows,
+    );
+    let Some(tile) = lay.tiles.get(st.tray.hover as usize) else {
+        return;
+    };
+
+    let tip = ensure_tray_tip_hwnd();
+    if tip.is_null() {
+        return;
+    }
+    if let Ok(mut g) = tray_tip_store().lock() {
+        *g = text.to_string();
+    }
+    let dpi = (96.0 * scale).round().max(48.0) as i32;
+    let dc = GetDC(tip);
+    let font = make_font(9, dpi, 400, "Segoe UI");
+    let old_f = SelectObject(dc, font as HGDIOBJ);
+    let mut measure = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let buf = wide(text);
+    DrawTextW(
+        dc,
+        buf.as_ptr(),
+        buf.len() as i32 - 1,
+        &mut measure,
+        DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
+    );
+    SelectObject(dc, old_f);
+    DeleteObject(font as HGDIOBJ);
+    ReleaseDC(tip, dc);
+
+    let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
+    let tw = (measure.right - measure.left + px(18)).clamp(px(40), px(360));
+    let th = px(28);
+    let cx = win_rc.left + (tile.left + tile.right) / 2;
+    let mut tx = cx - tw / 2;
+    let ty = win_rc.top + tile.top - th - px(4);
+    if let Some(bar) = st.bars.get(st.tray.bar) {
+        let min_x = bar.rc_work.left + px(6);
+        let max_x = bar.rc_work.right - tw - px(6);
+        if max_x >= min_x {
+            tx = tx.clamp(min_x, max_x);
+        }
+    }
+    let rgn = CreateRoundRectRgn(0, 0, tw + 1, th + 1, px(10), px(10));
+    if !rgn.is_null() {
+        SetWindowRgn(tip, rgn, TRUE);
+    }
+    SetWindowPos(
+        tip,
+        HWND_TOPMOST,
+        tx,
+        ty,
+        tw,
+        th,
+        SWP_SHOWWINDOW | SWP_NOACTIVATE,
+    );
+    InvalidateRect(tip, null_mut(), FALSE);
+    TRAY_TIP_VISIBLE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn hide(st: &mut AppState) {
+    unsafe {
+        hide_tip(st.tray.hwnd);
+    }
     if st.tray.visible {
         unsafe {
             ShowWindow(st.tray.hwnd, SW_HIDE);
@@ -384,6 +600,10 @@ unsafe fn on_mouse_move(st: &mut AppState, x: i32, y: i32) {
     }
     if hover != st.tray.hover {
         st.tray.hover = hover;
+        hide_tip(hwnd);
+        if hover >= 0 {
+            SetTimer(hwnd, TIMER_TIP, TIP_DELAY_MS, None);
+        }
         InvalidateRect(hwnd, null_mut(), FALSE);
     }
 }
@@ -415,29 +635,67 @@ unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> Option<(String, usi
 
 unsafe fn on_key_down(st: &mut AppState, vk: u16) -> Option<(String, usize)> {
     let n = st.tray.items.len() as i32;
+    let cols = st.tray.cols.max(1) as i32;
     match vk {
         VK_ESCAPE => {
             hide(st);
             None
         }
-        VK_LEFT | VK_UP => {
+        VK_LEFT => {
             if n > 0 {
                 st.tray.hover = if st.tray.hover <= 0 {
                     n - 1
                 } else {
                     st.tray.hover - 1
                 };
+                hide_tip(st.tray.hwnd);
+                SetTimer(st.tray.hwnd, TIMER_TIP, TIP_DELAY_MS, None);
                 InvalidateRect(st.tray.hwnd, null_mut(), FALSE);
             }
             None
         }
-        VK_RIGHT | VK_DOWN => {
+        VK_RIGHT => {
             if n > 0 {
                 st.tray.hover = if st.tray.hover < 0 || st.tray.hover + 1 >= n {
                     0
                 } else {
                     st.tray.hover + 1
                 };
+                hide_tip(st.tray.hwnd);
+                SetTimer(st.tray.hwnd, TIMER_TIP, TIP_DELAY_MS, None);
+                InvalidateRect(st.tray.hwnd, null_mut(), FALSE);
+            }
+            None
+        }
+        VK_UP => {
+            if n > 0 {
+                st.tray.hover = if st.tray.hover < 0 {
+                    n - 1
+                } else if st.tray.hover >= cols {
+                    st.tray.hover - cols
+                } else {
+                    let col = st.tray.hover % cols;
+                    let last_row = (n - 1) / cols;
+                    let target = last_row * cols + col;
+                    if target < n { target } else { (last_row - 1).max(0) * cols + col }
+                };
+                hide_tip(st.tray.hwnd);
+                SetTimer(st.tray.hwnd, TIMER_TIP, TIP_DELAY_MS, None);
+                InvalidateRect(st.tray.hwnd, null_mut(), FALSE);
+            }
+            None
+        }
+        VK_DOWN => {
+            if n > 0 {
+                st.tray.hover = if st.tray.hover < 0 {
+                    0
+                } else if st.tray.hover + cols < n {
+                    st.tray.hover + cols
+                } else {
+                    st.tray.hover % cols
+                };
+                hide_tip(st.tray.hwnd);
+                SetTimer(st.tray.hwnd, TIMER_TIP, TIP_DELAY_MS, None);
                 InvalidateRect(st.tray.hwnd, null_mut(), FALSE);
             }
             None
@@ -543,12 +801,23 @@ unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         let cy = (tile.top + tile.bottom) / 2;
         if st.tray.hover == i as i32 {
             let inset = RECT {
-                left: tile.left + px(3),
-                top: tile.top + px(3),
-                right: tile.right - px(3),
-                bottom: tile.bottom - px(3),
+                left: tile.left + px(2),
+                top: tile.top + px(2),
+                right: tile.right - px(2),
+                bottom: tile.bottom - px(2),
             };
-            fill_round_rect(dc, &inset, px(7), mix(th.panel_hover, th.text, 0.05));
+            canvas.blend_round_rect(
+                &inset,
+                px(4),
+                rgb(255, 255, 255),
+                if th.light { 0.55 } else { 0.085 },
+            );
+            canvas.stroke_round_rect_aa(
+                &inset,
+                px(4),
+                rgb(255, 255, 255),
+                if th.light { 0.45 } else { 0.07 },
+            );
         }
         let size = px(ICON_SIZE);
         if let Some(icon) = &item.icon {
@@ -578,27 +847,14 @@ unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         }
     }
 
-    // Footer: the hovered icon's tooltip, or a hint when there is nothing to
-    // show.
-    let label: String = if st.tray.hover >= 0 {
-        st.tray
-            .items
-            .get(st.tray.hover as usize)
-            .map(|it| it.name.clone())
-            .unwrap_or_default()
-    } else if n == 0 {
-        "No hidden icons".to_string()
-    } else {
-        String::new()
-    };
-    if !label.is_empty() {
-        let mut fr = lay.footer;
+    if n == 0 {
+        let mut fr = lay.empty;
         draw_text_flags(
             dc,
-            &label,
+            "No hidden icons",
             &mut fr,
             font,
-            th.text,
+            th.text_dim,
             DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS,
         );
     }
@@ -824,7 +1080,7 @@ unsafe fn show_overflow_offscreen() -> Option<HWND> {
     Some(ov)
 }
 
-unsafe fn overflow_elements(ov: HWND, uia: ComObj) -> Vec<(String, ComObj)> {
+unsafe fn overflow_elements(ov: HWND, uia: ComObj) -> Vec<(String, RECT, ComObj)> {
     let Some(root) = element_from_handle(uia, ov) else {
         return Vec::new();
     };
@@ -837,7 +1093,8 @@ unsafe fn overflow_elements(ov: HWND, uia: ComObj) -> Vec<(String, ComObj)> {
             if name.trim().is_empty() {
                 release(e);
             } else {
-                items.push((name.trim().to_string(), e));
+                let rect = elem_rect(e);
+                items.push((name.trim().to_string(), rect, e));
             }
         } else {
             release(e);
@@ -957,44 +1214,85 @@ fn extract_icon(cap: &Capture, x0: i32, y0: i32, w: i32, h: i32) -> Option<Vec<u
     Some(out)
 }
 
-/// The shell's XAML surface can print mid-render right after it opens (only
-/// part of the panel painted), so insist that every tile's backdrop pixel is
-/// real panel colour before trusting the frame.
-fn capture_complete(cap: &Capture, cols: usize, rows: usize) -> bool {
-    for c in 0..cols {
-        for r in 0..rows {
-            let tx = SHELL_MARGIN + c as i32 * SHELL_TILE + 2;
-            let ty = SHELL_MARGIN + r as i32 * SHELL_TILE + 2;
-            if tx >= cap.width || ty >= cap.height {
-                return false;
-            }
-            let idx = ((ty * cap.width + tx) * 4) as usize;
-            if cap.pixels[idx] < 24 || cap.pixels[idx + 1] < 24 || cap.pixels[idx + 2] < 24 {
-                return false;
-            }
+/// Verify the shell's XAML surface has finished painting every real tile
+/// backdrop before trusting the captured frame.
+fn capture_complete_rects(cap: &Capture, win_rect: &RECT, rects: &[RECT]) -> bool {
+    if rects.is_empty() {
+        return false;
+    }
+    for r in rects {
+        let tx = r.left - win_rect.left + 2;
+        let ty = r.top - win_rect.top + 2;
+        if tx < 0 || ty < 0 || tx >= cap.width || ty >= cap.height {
+            return false;
+        }
+        let idx = ((ty * cap.width + tx) * 4) as usize;
+        if cap.pixels[idx] < 20 && cap.pixels[idx + 1] < 20 && cap.pixels[idx + 2] < 20 {
+            return false;
         }
     }
     true
 }
 
-fn crop_icons(cap: &Capture, n: usize) -> Option<Vec<Option<Rc<AppIcon>>>> {
-    let cols = ((cap.width - SHELL_TILES_FIXED) / SHELL_TILE).clamp(1, 8) as usize;
-    let rows = ((cap.height - SHELL_TILES_FIXED) / SHELL_TILE).clamp(1, 10) as usize;
-    if !capture_complete(cap, cols, rows) {
-        return None;
+fn crop_icons_by_rects(
+    cap: &Capture,
+    win_rect: &RECT,
+    rects: &[RECT],
+) -> Option<Vec<Option<Rc<AppIcon>>>> {
+    let rects_in_bounds = !rects.is_empty()
+        && rects.iter().all(|r| {
+            r.right > r.left
+                && r.bottom > r.top
+                && r.left >= win_rect.left
+                && r.top >= win_rect.top
+                && r.right <= win_rect.right
+                && r.bottom <= win_rect.bottom
+        });
+    if rects_in_bounds {
+        if !capture_complete_rects(cap, win_rect, rects) {
+            return None;
+        }
+        let mut out = Vec::with_capacity(rects.len());
+        for rect in rects {
+            let w = 20;
+            let h = 20;
+            let rx = rect.left - win_rect.left + ((rect.right - rect.left) - w) / 2;
+            let ry = rect.top - win_rect.top + ((rect.bottom - rect.top) - h) / 2;
+            let icon = extract_icon(cap, rx, ry, w, h)
+                .map(|pixels| AppIcon::from_premultiplied(w as usize, h as usize, pixels));
+            out.push(icon);
+        }
+        return Some(out);
+    }
+
+    // Fallback: exact Windows 11 25H2 row-major overflow geometry
+    // (17 px margin, 40 px tiles, 20x20 centered crop).
+    let n = rects.len();
+    let cols = ((cap.width - 34) / 40).clamp(1, 8) as usize;
+    let rows = ((cap.height - 34) / 40).clamp(1, 10) as usize;
+    for r in 0..rows {
+        for c in 0..cols {
+            let tx = 17 + c as i32 * 40 + 2;
+            let ty = 17 + r as i32 * 40 + 2;
+            if tx >= cap.width || ty >= cap.height {
+                return None;
+            }
+            let idx = ((ty * cap.width + tx) * 4) as usize;
+            if cap.pixels[idx] < 20 && cap.pixels[idx + 1] < 20 && cap.pixels[idx + 2] < 20 {
+                return None;
+            }
+        }
     }
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
-        let col = i / rows;
-        let row = i % rows;
-        if col >= cols {
+        let row = i / cols;
+        let col = i % cols;
+        if row >= rows {
             out.push(None);
             continue;
         }
-        let tx = SHELL_MARGIN + col as i32 * SHELL_TILE;
-        let ty = SHELL_MARGIN + row as i32 * SHELL_TILE;
-        // The shell focus ring hugs the tile border; the centre 20x20 holds
-        // the 16 px icon plus a 2 px margin.
+        let tx = 17 + col as i32 * 40;
+        let ty = 17 + row as i32 * 40;
         let icon = extract_icon(cap, tx + 10, ty + 10, 20, 20)
             .map(|pixels| AppIcon::from_premultiplied(20, 20, pixels));
         out.push(icon);
@@ -1002,7 +1300,8 @@ fn crop_icons(cap: &Capture, n: usize) -> Option<Vec<Option<Rc<AppIcon>>>> {
     Some(out)
 }
 
-/// Live hidden tray icons: tooltip names plus captured icons.
+/// Live hidden tray icons: tooltip names plus captured icons cropped directly
+/// from each UIA element's real bounding rectangle.
 unsafe fn harvest_overflow() -> Vec<(String, Option<Rc<AppIcon>>)> {
     let Some(ov) = show_overflow_offscreen() else {
         return Vec::new();
@@ -1013,31 +1312,37 @@ unsafe fn harvest_overflow() -> Vec<(String, Option<Rc<AppIcon>>)> {
         }
         return Vec::new();
     };
-    let mut found: Vec<(String, ComObj)> = Vec::new();
-    for _ in 0..25 {
-        Sleep(40);
+    let mut found: Vec<(String, RECT, ComObj)> = Vec::new();
+    for _ in 0..30 {
+        Sleep(30);
         found = overflow_elements(ov, uia);
         if !found.is_empty() {
             break;
         }
     }
-    let names: Vec<String> = found.iter().map(|(n, _)| n.clone()).collect();
-    for (_, e) in found {
+    let mut names: Vec<String> = Vec::with_capacity(found.len());
+    let mut rects: Vec<RECT> = Vec::with_capacity(found.len());
+    for (n, r, e) in found {
+        names.push(n);
+        rects.push(r);
         release(e);
     }
     release(uia);
 
     let mut icons: Vec<Option<Rc<AppIcon>>> = Vec::new();
     if !names.is_empty() {
-        Sleep(220);
+        Sleep(180);
         for _ in 0..16 {
-            if let Some(cap) = capture_window(ov) {
-                if let Some(cropped) = crop_icons(&cap, names.len()) {
-                    icons = cropped;
-                    break;
+            let mut win_rect: RECT = std::mem::zeroed();
+            if GetWindowRect(ov, &mut win_rect) != 0 {
+                if let Some(cap) = capture_window(ov) {
+                    if let Some(cropped) = crop_icons_by_rects(&cap, &win_rect, &rects) {
+                        icons = cropped;
+                        break;
+                    }
                 }
             }
-            Sleep(50);
+            Sleep(45);
         }
     }
     if IsWindowVisible(ov) != 0 {
@@ -1063,9 +1368,9 @@ unsafe fn invoke_tray_icon(name: &str, index: usize) {
         }
         return;
     };
-    let mut elems: Vec<(String, ComObj)> = Vec::new();
+    let mut elems: Vec<(String, RECT, ComObj)> = Vec::new();
     for _ in 0..25 {
-        Sleep(40);
+        Sleep(25);
         elems = overflow_elements(ov, uia);
         if !elems.is_empty() {
             break;
@@ -1073,7 +1378,7 @@ unsafe fn invoke_tray_icon(name: &str, index: usize) {
     }
     if !elems.is_empty() {
         let mut pick: Option<usize> = None;
-        for (i, (n, _)) in elems.iter().enumerate() {
+        for (i, (n, _, _)) in elems.iter().enumerate() {
             if n == name {
                 pick = Some(i);
                 break;
@@ -1083,10 +1388,10 @@ unsafe fn invoke_tray_icon(name: &str, index: usize) {
             pick = Some(index);
         }
         if let Some(i) = pick {
-            invoke_element(elems[i].1);
+            invoke_element(elems[i].2);
         }
     }
-    for (_, e) in elems {
+    for (_, _, e) in elems {
         release(e);
     }
     release(uia);
