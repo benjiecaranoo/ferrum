@@ -20,6 +20,68 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::util::wide;
 
+#[repr(C)]
+struct GdiplusStartupInput {
+    version: u32,
+    debug_event_callback: *mut core::ffi::c_void,
+    suppress_background_thread: i32,
+    suppress_external_codecs: i32,
+}
+
+#[repr(C)]
+struct Clsid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+}
+
+// Built-in GDI+ PNG encoder CLSID: {557CF406-1A04-11D3-9A73-0000F81EF32E}
+const PNG_CLSID: Clsid = Clsid {
+    data1: 0x557CF406,
+    data2: 0x1A04,
+    data3: 0x11D3,
+    data4: [0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E],
+};
+
+#[link(name = "gdiplus")]
+extern "system" {
+    fn GdiplusStartup(token: *mut usize, input: *const GdiplusStartupInput, output: *mut core::ffi::c_void) -> i32;
+    fn GdiplusShutdown(token: usize);
+    fn GdipCreateBitmapFromHBITMAP(hbm: HBITMAP, hpal: HPALETTE, bitmap: *mut *mut core::ffi::c_void) -> i32;
+    fn GdipSaveImageToFile(image: *mut core::ffi::c_void, filename: *const u16, clsid_encoder: *const Clsid, encoder_params: *const core::ffi::c_void) -> i32;
+    fn GdipDisposeImage(image: *mut core::ffi::c_void) -> i32;
+}
+
+unsafe fn save_bmp_as_png(hbm: HBITMAP) {
+    let dir = std::env::var("USERPROFILE")
+        .map(|p| std::path::PathBuf::from(p).join("Pictures").join("Screenshots"))
+        .unwrap_or_else(|_| std::env::temp_dir());
+    let _ = std::fs::create_dir_all(&dir);
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let path = dir.join(format!("Ferrum-Snip-{}.png", ts));
+
+    let input = GdiplusStartupInput {
+        version: 1,
+        debug_event_callback: null_mut(),
+        suppress_background_thread: 0,
+        suppress_external_codecs: 0,
+    };
+    let mut token: usize = 0;
+    if GdiplusStartup(&mut token, &input, null_mut()) != 0 {
+        return;
+    }
+    let mut gp_bmp: *mut core::ffi::c_void = null_mut();
+    if GdipCreateBitmapFromHBITMAP(hbm, null_mut(), &mut gp_bmp) == 0 && !gp_bmp.is_null() {
+        let _ = GdipSaveImageToFile(gp_bmp, wide(&path.to_string_lossy()).as_ptr(), &PNG_CLSID, null_mut());
+        let _ = GdipDisposeImage(gp_bmp);
+    }
+    GdiplusShutdown(token);
+}
+
 struct SnipState {
     hwnd: HWND,
     orig_bmp: HBITMAP,
@@ -111,6 +173,9 @@ unsafe fn copy_region_to_clipboard(hwnd: HWND, src: HBITMAP, r: &RECT) {
     DeleteDC(sdc);
     DeleteDC(ddc);
     ReleaseDC(hwnd, hdc);
+
+    // Save PNG copy to Pictures\Screenshots before handing bitmap to clipboard.
+    save_bmp_as_png(out_bmp);
 
     if OpenClipboard(hwnd) != 0 {
         EmptyClipboard();
