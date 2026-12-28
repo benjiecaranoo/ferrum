@@ -43,6 +43,7 @@ const HOVER_ALL: i32 = -3;
 const HOVER_POWER: i32 = -4;
 const HOVER_SETTINGS: i32 = -5;
 const HOVER_REC_BASE: i32 = 10000;
+const HOVER_CAT_BASE: i32 = 20000;
 
 pub enum StartAction {
     None,
@@ -57,11 +58,14 @@ enum ViewMode {
 }
 
 struct Layout {
+    search: RECT,
     all_btn: RECT,
     heading: RECT,
     content: RECT,
     rec_heading: RECT,
     rec_content: RECT,
+    cat_heading: RECT,
+    cat_content: RECT,
     footer: RECT,
     settings: RECT,
     power: RECT,
@@ -219,8 +223,14 @@ fn scale_of(st: &AppState) -> f64 {
 
 fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
-    let margin = px(40);
-    let footer_h = px(64);
+    let margin = px(32);
+    let search = RECT {
+        left: margin,
+        top: px(22),
+        right: width - margin,
+        bottom: px(58),
+    };
+    let footer_h = px(60);
     let footer = RECT {
         left: 0,
         top: height - footer_h,
@@ -229,35 +239,47 @@ fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
     };
     let heading = RECT {
         left: margin,
-        top: px(32),
+        top: px(74),
         right: width - px(160),
-        bottom: px(60),
+        bottom: px(100),
     };
     let all_btn = RECT {
-        left: width - margin - px(96),
-        top: px(30),
+        left: width - margin - px(108),
+        top: px(72),
         right: width - margin,
-        bottom: px(58),
+        bottom: px(100),
     };
-    let pad = px(10);
+    let pad = px(8);
     let grid_cols = 6;
     let content = RECT {
-        left: px(28),
-        top: px(72),
-        right: width - px(28),
-        bottom: px(378),
+        left: px(24),
+        top: px(106),
+        right: width - px(24),
+        bottom: px(308),
     };
     let rec_heading = RECT {
         left: margin,
-        top: px(398),
+        top: px(318),
         right: width - margin,
-        bottom: px(426),
+        bottom: px(344),
     };
     let rec_content = RECT {
         left: margin,
-        top: px(436),
+        top: px(350),
         right: width - margin,
-        bottom: (footer.top - px(16)).max(px(450)),
+        bottom: px(466),
+    };
+    let cat_heading = RECT {
+        left: margin,
+        top: px(476),
+        right: width - margin,
+        bottom: px(502),
+    };
+    let cat_content = RECT {
+        left: margin,
+        top: px(508),
+        right: width - margin,
+        bottom: (footer.top - px(12)).max(px(520)),
     };
     let cy = footer.top + footer_h / 2;
     let avatar_s = px(30);
@@ -287,15 +309,18 @@ fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
         bottom: cy - btn_s / 2 + btn_s,
     };
     let cell_w = ((content.right - content.left - pad * 2) / grid_cols).max(px(40));
-    let cell_h = px(94);
+    let cell_h = px(92);
     let row_h = px(40);
 
     Layout {
+        search,
         all_btn,
         heading,
         content,
         rec_heading,
         rec_content,
+        cat_heading,
+        cat_content,
         footer,
         settings,
         power,
@@ -410,6 +435,9 @@ unsafe fn layout_for(hwnd: HWND, st: &AppState) -> Option<(i32, i32, Layout)> {
 }
 
 fn hit(lay: &Layout, st: &AppState, x: i32, y: i32) -> i32 {
+    if point_in(&lay.search, x, y) {
+        return HOVER_SEARCH;
+    }
     if st.start.query.is_empty() && point_in(&lay.all_btn, x, y) {
         return HOVER_ALL;
     }
@@ -422,25 +450,29 @@ fn hit(lay: &Layout, st: &AppState, x: i32, y: i32) -> i32 {
     let count = match_count(st);
     let mode = view_mode(st);
     if mode == ViewMode::Grid {
-        let pinned_count = count.min(18);
+        let pinned_count = count.min(12);
         if let Some(pos) = item_at(lay, st, x, y, pinned_count) {
             return pos as i32;
         }
-        // Recommended 2x3 section below the pinned grid.
+        // Recommended 2x2 section.
         if point_in(&lay.rec_content, x, y) {
             let rec_w = (lay.rec_content.right - lay.rec_content.left) / 2;
-            let rec_h = (lay.rec_content.bottom - lay.rec_content.top) / 3;
+            let rec_h = (lay.rec_content.bottom - lay.rec_content.top) / 2;
             if rec_w > 0 && rec_h > 0 {
                 let col = (x - lay.rec_content.left) / rec_w;
                 let row = (y - lay.rec_content.top) / rec_h;
-                if (0..2).contains(&col) && (0..3).contains(&row) {
+                if (0..2).contains(&col) && (0..2).contains(&row) {
                     let slot = (row * 2 + col) as usize;
-                    let idx = 18 + slot;
+                    let idx = 12 + slot;
                     if idx < count {
                         return HOVER_REC_BASE + idx as i32;
                     }
                 }
             }
+        }
+        // All category cards (clicking opens the full All apps list).
+        if point_in(&lay.cat_content, x, y) || point_in(&lay.cat_heading, x, y) {
+            return HOVER_CAT_BASE;
         }
     } else if let Some(pos) = item_at(lay, st, x, y, count) {
         return pos as i32;
@@ -699,7 +731,7 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> StartAction {
         HOVER_SEARCH => {
             SetFocus(hwnd);
         }
-        HOVER_ALL => {
+        HOVER_ALL | HOVER_CAT_BASE => {
             st.start.all_apps = !st.start.all_apps;
             st.start.scroll = 0;
             st.start.hover = HOVER_NONE;
@@ -1061,11 +1093,49 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let font_head = make_font(12, dpi, 600, "Segoe UI Semibold");
 
     // Acrylic frosted-glass backdrop matching Windows 11 Start menu.
-    canvas.paint_acrylic_panel(hwnd, &client, px(8), 0.72, 0.80);
+    canvas.paint_acrylic_panel(hwnd, &client, px(10), 0.72, 0.80);
 
-    // Heading and the rounded pill All apps > button.
+    // Top search pill: "Search for apps, settings, and documents".
+    {
+        let pill_r = px(18);
+        let fill_a = if th.light { 0.88 } else { 0.12 };
+        let pill_col = if th.light { rgb(255, 255, 255) } else { th.bar_hover };
+        canvas.blend_round_rect(&lay.search, pill_r, pill_col, fill_a);
+        canvas.stroke_round_rect_aa(&lay.search, pill_r, th.bar_top_border, 0.12);
+        let scx = lay.search.left + px(20);
+        let scy = (lay.search.top + lay.search.bottom) / 2;
+        glyphs::paint(&mut canvas, glyphs::MAGNIFY, scx, scy, px(16), th.accent);
+        let mut tr = RECT {
+            left: lay.search.left + px(40),
+            top: lay.search.top,
+            right: lay.search.right - px(16),
+            bottom: lay.search.bottom,
+        };
+        if st.start.query.is_empty() {
+            draw_text_flags(
+                dc,
+                "Search for apps, settings, and documents",
+                &mut tr,
+                font_med,
+                th.text_dim,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+            );
+        } else {
+            let query = st.start.query.clone();
+            draw_text_flags(
+                dc,
+                &query,
+                &mut tr,
+                font_med,
+                th.text,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+            );
+        }
+    }
+
+    // Heading and the Show all toggle button.
     let heading = if !st.start.query.is_empty() {
-        format!("Search: {}", st.start.query)
+        "Search results".to_string()
     } else if st.start.all_apps {
         "All apps".to_string()
     } else {
@@ -1076,7 +1146,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         dc,
         &heading,
         &mut hr,
-        font_head,
+        font_semi,
         th.text,
         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
     );
@@ -1085,14 +1155,14 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         let btn_a = if st.start.hover == HOVER_ALL {
             0.14
         } else {
-            0.075
+            0.06
         };
         canvas.blend_round_rect(&r, px(4), th.bar_hover, btn_a);
-        canvas.stroke_round_rect_aa(&r, px(4), th.bar_top_border, 0.10);
+        canvas.stroke_round_rect_aa(&r, px(4), th.bar_top_border, 0.09);
         let label = if st.start.all_apps {
             "\u{2039}  Back"
         } else {
-            "All apps  \u{203a}"
+            "Show all  \u{2304}"
         };
         let mut br = r;
         draw_text_flags(
@@ -1138,7 +1208,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         );
         match mode {
             ViewMode::Grid => {
-                let pinned_count = count.min(18);
+                let pinned_count = count.min(12);
                 let rows = (pinned_count as i32 + lay.grid_cols - 1) / lay.grid_cols;
                 for row in 0..rows {
                     for col in 0..lay.grid_cols {
@@ -1151,12 +1221,12 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                         };
                         let left = lay.content.left + lay.pad + col * lay.cell_w + px(4);
                         let right = left + lay.cell_w - px(8);
-                        let top = lay.content.top + lay.pad + row * lay.cell_h + px(4);
-                        let bottom = top + lay.cell_h - px(8);
+                        let top = lay.content.top + lay.pad + row * lay.cell_h + px(2);
+                        let bottom = top + lay.cell_h - px(6);
                         if st.start.hover == pos as i32 {
                             let tr = RECT { left, top, right, bottom };
-                            canvas.blend_round_rect(&tr, px(5), th.bar_hover, 0.09);
-                            canvas.stroke_round_rect_aa(&tr, px(5), th.bar_top_border, 0.08);
+                            canvas.blend_round_rect(&tr, px(6), th.bar_hover, 0.09);
+                            canvas.stroke_round_rect_aa(&tr, px(6), th.bar_top_border, 0.08);
                         }
                         let icon_size = px(32);
                         let icon_x = (left + right) / 2 - icon_size / 2;
@@ -1186,23 +1256,6 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                             th.text_item,
                         );
                     }
-                }
-                // Subtle 2-dot page indicator on the right edge of Pinned.
-                if count > 18 {
-                    let dx = lay.content.right - px(10);
-                    let dy = (lay.content.top + lay.content.bottom) / 2;
-                    canvas.blend_round_rect(
-                        &RECT { left: dx - px(2), top: dy - px(7), right: dx + px(2), bottom: dy - px(3) },
-                        px(2),
-                        th.text,
-                        0.85,
-                    );
-                    canvas.blend_round_rect(
-                        &RECT { left: dx - px(2), top: dy + px(2), right: dx + px(2), bottom: dy + px(6) },
-                        px(2),
-                        th.text,
-                        0.32,
-                    );
                 }
             }
             ViewMode::List => {
@@ -1266,21 +1319,35 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         RestoreDC(dc, saved);
     }
 
-    // Recommended 2x3 section below Pinned in Grid mode (matches Windows 11 Start).
-    if mode == ViewMode::Grid && count > 18 {
+    // Recommended 2x2 section + All Category cards (new Windows 11 Start layout).
+    if mode == ViewMode::Grid && count > 12 {
         let mut rh = lay.rec_heading;
         draw_text_flags(
             dc,
             "Recommended",
             &mut rh,
-            font_head,
+            font_semi,
             th.text,
             DT_SINGLELINE | DT_VCENTER | DT_LEFT,
         );
+        let mut r_all = RECT {
+            left: lay.rec_heading.right - px(90),
+            top: lay.rec_heading.top,
+            right: lay.rec_heading.right,
+            bottom: lay.rec_heading.bottom,
+        };
+        draw_text_flags(
+            dc,
+            "Show all  \u{203a}",
+            &mut r_all,
+            font_body,
+            th.text_dim,
+            DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
+        );
         let rec_w = (lay.rec_content.right - lay.rec_content.left) / 2;
-        let rec_h = (lay.rec_content.bottom - lay.rec_content.top) / 3;
-        for slot in 0..6usize {
-            let idx = 18 + slot;
+        let rec_h = (lay.rec_content.bottom - lay.rec_content.top) / 2;
+        for slot in 0..4usize {
+            let idx = 12 + slot;
             if idx >= count {
                 break;
             }
@@ -1296,9 +1363,9 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 bottom: lay.rec_content.top + (row + 1) * rec_h - px(2),
             };
             if st.start.hover == HOVER_REC_BASE + idx as i32 {
-                canvas.blend_round_rect(&cell, px(5), th.bar_hover, 0.09);
+                canvas.blend_round_rect(&cell, px(6), th.bar_hover, 0.09);
             }
-            let icon_size = px(32);
+            let icon_size = px(28);
             let icon_x = cell.left + px(8);
             let icon_y = (cell.top + cell.bottom) / 2 - icon_size / 2;
             let (name, icon) = app_icon_for(st, app_idx);
@@ -1319,7 +1386,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             let cy = (cell.top + cell.bottom) / 2;
             let mut tr_title = RECT {
                 left: tx,
-                top: cy - px(18),
+                top: cy - px(16),
                 right: cell.right - px(8),
                 bottom: cy + px(1),
             };
@@ -1335,7 +1402,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 left: tx,
                 top: cy + px(1),
                 right: cell.right - px(8),
-                bottom: cy + px(18),
+                bottom: cy + px(16),
             };
             draw_text_flags(
                 dc,
@@ -1345,6 +1412,66 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 th.text_dim,
                 DT_SINGLELINE | DT_TOP | DT_LEFT | DT_END_ELLIPSIS,
             );
+        }
+
+        // All section with 3-column translucent Category preview cards.
+        let mut ch = lay.cat_heading;
+        draw_text_flags(
+            dc,
+            "All",
+            &mut ch,
+            font_semi,
+            th.text,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+        );
+        let mut c_view = RECT {
+            left: lay.cat_heading.right - px(140),
+            top: lay.cat_heading.top,
+            right: lay.cat_heading.right,
+            bottom: lay.cat_heading.bottom,
+        };
+        draw_text_flags(
+            dc,
+            "View: Category  \u{2304}",
+            &mut c_view,
+            font_body,
+            th.text_dim,
+            DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
+        );
+        let card_gap = px(12);
+        let card_w = ((lay.cat_content.right - lay.cat_content.left - card_gap * 2) / 3).max(px(60));
+        let card_h = (lay.cat_content.bottom - lay.cat_content.top).max(px(60));
+        for c_idx in 0..3i32 {
+            let card = RECT {
+                left: lay.cat_content.left + c_idx * (card_w + card_gap),
+                top: lay.cat_content.top,
+                right: lay.cat_content.left + c_idx * (card_w + card_gap) + card_w,
+                bottom: lay.cat_content.top + card_h,
+            };
+            let bg_a = if th.light { 0.52 } else { 0.06 }
+                + if st.start.hover == HOVER_CAT_BASE { 0.04 } else { 0.0 };
+            canvas.blend_round_rect(&card, px(10), th.bar_hover, bg_a);
+            canvas.stroke_round_rect_aa(&card, px(10), th.bar_top_border, 0.09);
+
+            // 2x2 miniature app icons inside each category card.
+            let mini = px(26);
+            let cell_cw = (card.right - card.left) / 2;
+            let cell_ch = (card.bottom - card.top) / 2;
+            for sub in 0..4usize {
+                let app_pos = 16 + (c_idx as usize) * 4 + sub;
+                let Some(app_idx) = match_at(st, app_pos) else {
+                    break;
+                };
+                let sc = (sub % 2) as i32;
+                let sr = (sub / 2) as i32;
+                let ix = card.left + sc * cell_cw + (cell_cw - mini) / 2;
+                let iy = card.top + sr * cell_ch + (cell_ch - mini) / 2;
+                let (_, icon) = app_icon_for(st, app_idx);
+                if let Some(icon) = icon {
+                    let pixels = icon.bitmap(mini);
+                    canvas.blend_icon(&pixels, mini, ix, iy);
+                }
+            }
         }
     }
 
