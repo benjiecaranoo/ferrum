@@ -1052,6 +1052,10 @@ fn reclaim_xaml_hosts() {
 }
 
 fn main() {
+    std::panic::set_hook(Box::new(|info| {
+        let p = std::env::temp_dir().join("ferrum-crash.log");
+        let _ = std::fs::write(&p, format!("{}\n", info));
+    }));
     let args: Vec<String> = std::env::args().collect();
     if args.len() == 2 {
         match args[1].as_str() {
@@ -1088,6 +1092,18 @@ fn main() {
                 unsafe { spawn_watchdog(pid) };
                 return;
             }
+        }
+    }
+
+    // Prevent duplicate instances when Winlogon restarts the shell or user relaunches.
+    unsafe {
+        let _single = windows_sys::Win32::System::Threading::CreateMutexW(
+            null_mut(),
+            FALSE,
+            wide("Local\\FerrumTaskbarSingleInstance").as_ptr(),
+        );
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            return;
         }
     }
 
