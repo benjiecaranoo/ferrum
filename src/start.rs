@@ -41,6 +41,8 @@ const HOVER_NONE: i32 = -1;
 const HOVER_SEARCH: i32 = -2;
 const HOVER_ALL: i32 = -3;
 const HOVER_POWER: i32 = -4;
+const HOVER_SETTINGS: i32 = -5;
+const HOVER_REC_BASE: i32 = 10000;
 
 pub enum StartAction {
     None,
@@ -59,7 +61,10 @@ struct Layout {
     all_btn: RECT,
     heading: RECT,
     content: RECT,
+    rec_heading: RECT,
+    rec_content: RECT,
     footer: RECT,
+    settings: RECT,
     power: RECT,
     avatar: RECT,
     name_rect: RECT,
@@ -215,12 +220,14 @@ fn scale_of(st: &AppState) -> f64 {
 
 fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
-    let margin = px(32);
+    let margin = px(40);
+    // Keep search rect minimal/hidden visually only when not needed; still
+    // accessible by typing or clicking the search area when searching.
     let search = RECT {
         left: margin,
-        top: px(28),
+        top: px(16),
         right: width - margin,
-        bottom: px(64),
+        bottom: px(16),
     };
     let footer_h = px(64);
     let footer = RECT {
@@ -230,48 +237,66 @@ fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
         bottom: height,
     };
     let heading = RECT {
-        left: px(40),
-        top: px(74),
-        right: width - px(170),
-        bottom: px(104),
+        left: margin,
+        top: px(32),
+        right: width - px(160),
+        bottom: px(60),
     };
     let all_btn = RECT {
-        left: width - margin - px(116),
-        top: px(74),
+        left: width - margin - px(96),
+        top: px(30),
         right: width - margin,
-        bottom: px(104),
+        bottom: px(58),
     };
+    let pad = px(10);
+    let grid_cols = 6;
     let content = RECT {
-        left: px(16),
-        top: px(110),
-        right: width - px(16),
-        bottom: (footer.top - px(6)).max(px(150)),
+        left: px(28),
+        top: px(72),
+        right: width - px(28),
+        bottom: px(378),
+    };
+    let rec_heading = RECT {
+        left: margin,
+        top: px(398),
+        right: width - margin,
+        bottom: px(426),
+    };
+    let rec_content = RECT {
+        left: margin,
+        top: px(436),
+        right: width - margin,
+        bottom: (footer.top - px(16)).max(px(450)),
     };
     let cy = footer.top + footer_h / 2;
-    let avatar_s = px(28);
+    let avatar_s = px(30);
     let avatar = RECT {
-        left: px(28),
+        left: margin,
         top: cy - avatar_s / 2,
-        right: px(28) + avatar_s,
+        right: margin + avatar_s,
         bottom: cy - avatar_s / 2 + avatar_s,
     };
     let name_rect = RECT {
         left: avatar.right + px(12),
         top: footer.top,
-        right: width - px(84),
+        right: width - px(128),
         bottom: footer.bottom,
     };
-    let power_s = px(36);
+    let btn_s = px(36);
     let power = RECT {
-        left: width - px(24) - power_s,
-        top: cy - power_s / 2,
-        right: width - px(24),
-        bottom: cy - power_s / 2 + power_s,
+        left: width - margin - btn_s,
+        top: cy - btn_s / 2,
+        right: width - margin,
+        bottom: cy - btn_s / 2 + btn_s,
     };
-    let pad = px(10);
-    let grid_cols = 6;
+    let settings = RECT {
+        left: power.left - px(8) - btn_s,
+        top: cy - btn_s / 2,
+        right: power.left - px(8),
+        bottom: cy - btn_s / 2 + btn_s,
+    };
     let cell_w = ((content.right - content.left - pad * 2) / grid_cols).max(px(40));
-    let cell_h = px(92);
+    let cell_h = px(94);
     let row_h = px(40);
 
     Layout {
@@ -279,7 +304,10 @@ fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
         all_btn,
         heading,
         content,
+        rec_heading,
+        rec_content,
         footer,
+        settings,
         power,
         avatar,
         name_rect,
@@ -392,17 +420,39 @@ unsafe fn layout_for(hwnd: HWND, st: &AppState) -> Option<(i32, i32, Layout)> {
 }
 
 fn hit(lay: &Layout, st: &AppState, x: i32, y: i32) -> i32 {
-    if point_in(&lay.search, x, y) {
-        return HOVER_SEARCH;
-    }
     if st.start.query.is_empty() && point_in(&lay.all_btn, x, y) {
         return HOVER_ALL;
+    }
+    if point_in(&lay.settings, x, y) {
+        return HOVER_SETTINGS;
     }
     if point_in(&lay.power, x, y) {
         return HOVER_POWER;
     }
     let count = match_count(st);
-    if let Some(pos) = item_at(lay, st, x, y, count) {
+    let mode = view_mode(st);
+    if mode == ViewMode::Grid {
+        let pinned_count = count.min(18);
+        if let Some(pos) = item_at(lay, st, x, y, pinned_count) {
+            return pos as i32;
+        }
+        // Recommended 2x3 section below the pinned grid.
+        if point_in(&lay.rec_content, x, y) {
+            let rec_w = (lay.rec_content.right - lay.rec_content.left) / 2;
+            let rec_h = (lay.rec_content.bottom - lay.rec_content.top) / 3;
+            if rec_w > 0 && rec_h > 0 {
+                let col = (x - lay.rec_content.left) / rec_w;
+                let row = (y - lay.rec_content.top) / rec_h;
+                if (0..2).contains(&col) && (0..3).contains(&row) {
+                    let slot = (row * 2 + col) as usize;
+                    let idx = 18 + slot;
+                    if idx < count {
+                        return HOVER_REC_BASE + idx as i32;
+                    }
+                }
+            }
+        }
+    } else if let Some(pos) = item_at(lay, st, x, y, count) {
         return pos as i32;
     }
     HOVER_NONE
@@ -665,10 +715,22 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> StartAction {
             st.start.hover = HOVER_NONE;
             InvalidateRect(hwnd, null_mut(), FALSE);
         }
+        HOVER_SETTINGS => {
+            hide(st);
+            open_uri("ms-settings:");
+        }
         HOVER_POWER => {
             // The modal menu pumps messages, so release the state borrow
             // before showing it.
             return StartAction::Power;
+        }
+        p if p >= HOVER_REC_BASE => {
+            let idx = (p - HOVER_REC_BASE) as usize;
+            if let Some(app_idx) = match_at(st, idx) {
+                let path = st.start.apps[app_idx].path.clone();
+                hide(st);
+                return StartAction::Launch(path);
+            }
         }
         p if p >= 0 => {
             if let Some(app_idx) = match_at(st, p as usize) {
@@ -1008,61 +1070,20 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let font_semi = make_font(10, dpi, 600, "Segoe UI Semibold");
     let font_head = make_font(12, dpi, 600, "Segoe UI Semibold");
 
-    // Panel background.
-    fill_panel(dc, &client, th.panel_bg);
-
-    // Search field.
-    fill_round_rect(dc, &lay.search, px(18), th.panel_field);
-    let scx = lay.search.left + px(20);
-    let scy = (lay.search.top + lay.search.bottom) / 2;
-    glyphs::paint(&mut canvas, glyphs::MAGNIFY, scx, scy, px(16), th.text_dim);
-    let text_left = lay.search.left + px(38);
-    let mut tr = RECT {
-        left: text_left,
-        top: lay.search.top,
-        right: lay.search.right - px(14),
-        bottom: lay.search.bottom,
-    };
-    if st.start.query.is_empty() {
-        draw_text_flags(
-            dc,
-            "Search for apps",
-            &mut tr,
-            font_med,
-            th.text_dim,
-            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
-        );
+    // Acrylic frosted-glass backdrop matching Windows 11 Start menu.
+    let mut win_rect: RECT = std::mem::zeroed();
+    GetWindowRect(hwnd, &mut win_rect);
+    if let Some(blurred) = crate::canvas::capture_blurred(win_rect.left, win_rect.top, width, height, 24) {
+        let tint_a = if th.light { 0.80 } else { 0.72 };
+        canvas.blit_tinted(&blurred, th.bar_tint, tint_a);
     } else {
-        let query = st.start.query.clone();
-        draw_text_flags(
-            dc,
-            &query,
-            &mut tr,
-            font_med,
-            th.text,
-            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
-        );
-        let old_font = SelectObject(dc, font_med as HGDIOBJ);
-        let wq = wide(&query);
-        let mut sz: SIZE = std::mem::zeroed();
-        GetTextExtentPoint32W(dc, wq.as_ptr(), wq.len() as i32 - 1, &mut sz);
-        SelectObject(dc, old_font);
-        let caret_x = (text_left + sz.cx + px(1)).min(lay.search.right - px(12));
-        let caret_w = px(1).max(1);
-        let caret_brush = CreateSolidBrush(th.text);
-        let caret_rect = RECT {
-            left: caret_x,
-            top: lay.search.top + px(9),
-            right: caret_x + caret_w,
-            bottom: lay.search.bottom - px(9),
-        };
-        FillRect(dc, &caret_rect, caret_brush);
-        DeleteObject(caret_brush as HGDIOBJ);
+        fill_panel(dc, &client, th.panel_bg);
     }
+    canvas.stroke_round_rect_aa(&client, px(8), th.bar_top_border, if th.light { 0.12 } else { 0.14 });
 
-    // Heading and the grid/list switch.
+    // Heading and the rounded pill All apps > button.
     let heading = if !st.start.query.is_empty() {
-        "Search results".to_string()
+        format!("Search: {}", st.start.query)
     } else if st.start.all_apps {
         "All apps".to_string()
     } else {
@@ -1078,33 +1099,27 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
     );
     if st.start.query.is_empty() {
-        if st.start.hover == HOVER_ALL {
-            let r = RECT {
-                left: lay.all_btn.left + px(2),
-                top: lay.all_btn.top + px(3),
-                right: lay.all_btn.right - px(2),
-                bottom: lay.all_btn.bottom - px(3),
-            };
-            fill_round_rect(dc, &r, px(5), th.panel_item_hover);
-        }
+        let r = lay.all_btn;
+        let btn_a = if st.start.hover == HOVER_ALL {
+            0.14
+        } else {
+            0.075
+        };
+        canvas.blend_round_rect(&r, px(4), th.bar_hover, btn_a);
+        canvas.stroke_round_rect_aa(&r, px(4), th.bar_top_border, 0.10);
         let label = if st.start.all_apps {
             "\u{2039}  Back"
         } else {
             "All apps  \u{203a}"
         };
-        let mut br = RECT {
-            left: lay.all_btn.left,
-            top: lay.all_btn.top,
-            right: lay.all_btn.right - px(10),
-            bottom: lay.all_btn.bottom,
-        };
+        let mut br = r;
         draw_text_flags(
             dc,
             label,
             &mut br,
-            font_med,
+            font_body,
             th.text,
-            DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
         );
     }
 
@@ -1141,11 +1156,12 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         );
         match mode {
             ViewMode::Grid => {
-                let rows = (count as i32 + lay.grid_cols - 1) / lay.grid_cols;
+                let pinned_count = count.min(18);
+                let rows = (pinned_count as i32 + lay.grid_cols - 1) / lay.grid_cols;
                 for row in 0..rows {
                     for col in 0..lay.grid_cols {
                         let pos = (row * lay.grid_cols + col) as usize;
-                        if pos >= count {
+                        if pos >= pinned_count {
                             break;
                         }
                         let Some(app_idx) = match_at(st, pos) else {
@@ -1153,18 +1169,12 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                         };
                         let left = lay.content.left + lay.pad + col * lay.cell_w + px(4);
                         let right = left + lay.cell_w - px(8);
-                        let top = lay.content.top + lay.pad + row * lay.cell_h - scroll + px(4);
+                        let top = lay.content.top + lay.pad + row * lay.cell_h + px(4);
                         let bottom = top + lay.cell_h - px(8);
-                        if bottom < lay.content.top || top > lay.content.bottom {
-                            continue;
-                        }
                         if st.start.hover == pos as i32 {
-                            fill_round_rect(
-                                dc,
-                                &RECT { left, top, right, bottom },
-                                px(6),
-                                th.panel_item_hover,
-                            );
+                            let tr = RECT { left, top, right, bottom };
+                            canvas.blend_round_rect(&tr, px(5), th.bar_hover, 0.09);
+                            canvas.stroke_round_rect_aa(&tr, px(5), th.bar_top_border, 0.08);
                         }
                         let icon_size = px(32);
                         let icon_x = (left + right) / 2 - icon_size / 2;
@@ -1194,6 +1204,23 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                             th.text_item,
                         );
                     }
+                }
+                // Subtle 2-dot page indicator on the right edge of Pinned.
+                if count > 18 {
+                    let dx = lay.content.right - px(10);
+                    let dy = (lay.content.top + lay.content.bottom) / 2;
+                    canvas.blend_round_rect(
+                        &RECT { left: dx - px(2), top: dy - px(7), right: dx + px(2), bottom: dy - px(3) },
+                        px(2),
+                        th.text,
+                        0.85,
+                    );
+                    canvas.blend_round_rect(
+                        &RECT { left: dx - px(2), top: dy + px(2), right: dx + px(2), bottom: dy + px(6) },
+                        px(2),
+                        th.text,
+                        0.32,
+                    );
                 }
             }
             ViewMode::List => {
@@ -1257,8 +1284,90 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         RestoreDC(dc, saved);
     }
 
+    // Recommended 2x3 section below Pinned in Grid mode (matches Windows 11 Start).
+    if mode == ViewMode::Grid && count > 18 {
+        let mut rh = lay.rec_heading;
+        draw_text_flags(
+            dc,
+            "Recommended",
+            &mut rh,
+            font_head,
+            th.text,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+        );
+        let rec_w = (lay.rec_content.right - lay.rec_content.left) / 2;
+        let rec_h = (lay.rec_content.bottom - lay.rec_content.top) / 3;
+        for slot in 0..6usize {
+            let idx = 18 + slot;
+            if idx >= count {
+                break;
+            }
+            let Some(app_idx) = match_at(st, idx) else {
+                continue;
+            };
+            let col = (slot % 2) as i32;
+            let row = (slot / 2) as i32;
+            let cell = RECT {
+                left: lay.rec_content.left + col * rec_w,
+                top: lay.rec_content.top + row * rec_h + px(2),
+                right: lay.rec_content.left + (col + 1) * rec_w - px(8),
+                bottom: lay.rec_content.top + (row + 1) * rec_h - px(2),
+            };
+            if st.start.hover == HOVER_REC_BASE + idx as i32 {
+                canvas.blend_round_rect(&cell, px(5), th.bar_hover, 0.09);
+            }
+            let icon_size = px(32);
+            let icon_x = cell.left + px(8);
+            let icon_y = (cell.top + cell.bottom) / 2 - icon_size / 2;
+            let (name, icon) = app_icon_for(st, app_idx);
+            if let Some(icon) = icon {
+                let pixels = icon.bitmap(icon_size);
+                canvas.blend_icon(&pixels, icon_size, icon_x, icon_y);
+            } else {
+                glyphs::paint(
+                    &mut canvas,
+                    glyphs::PLACEHOLDER,
+                    icon_x + icon_size / 2,
+                    icon_y + icon_size / 2,
+                    icon_size - px(4),
+                    th.text_dim,
+                );
+            }
+            let tx = icon_x + icon_size + px(12);
+            let cy = (cell.top + cell.bottom) / 2;
+            let mut tr_title = RECT {
+                left: tx,
+                top: cy - px(18),
+                right: cell.right - px(8),
+                bottom: cy + px(1),
+            };
+            draw_text_flags(
+                dc,
+                &name,
+                &mut tr_title,
+                font_body,
+                th.text_item,
+                DT_SINGLELINE | DT_BOTTOM | DT_LEFT | DT_END_ELLIPSIS,
+            );
+            let mut tr_sub = RECT {
+                left: tx,
+                top: cy + px(1),
+                right: cell.right - px(8),
+                bottom: cy + px(18),
+            };
+            draw_text_flags(
+                dc,
+                "Recently added",
+                &mut tr_sub,
+                font_body,
+                th.text_dim,
+                DT_SINGLELINE | DT_TOP | DT_LEFT | DT_END_ELLIPSIS,
+            );
+        }
+    }
+
     // Thin scrollbar on the right edge of the content when it overflows.
-    if max_scroll > 0 {
+    if mode == ViewMode::List && max_scroll > 0 {
         let track_left = lay.content.right - px(5);
         let track_right = track_left + px(3);
         let track_top = lay.content.top + px(2);
@@ -1285,10 +1394,9 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         );
     }
 
-    // Footer: user + power.
-    let fb = CreateSolidBrush(th.panel_footer);
-    FillRect(dc, &lay.footer, fb);
-    DeleteObject(fb as HGDIOBJ);
+    // Footer: translucent darker strip + 1 px top divider + avatar + Settings + Power.
+    canvas.blend_round_rect(&lay.footer, 0, rgb(0, 0, 0), if th.light { 0.04 } else { 0.16 });
+    canvas.blend_hline(0, width, lay.footer.top, th.bar_top_border, if th.light { 0.08 } else { 0.09 });
 
     fill_ellipse(dc, &lay.avatar, th.accent);
     let initial = st
@@ -1318,6 +1426,23 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         th.text,
         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
     );
+    if st.start.hover == HOVER_SETTINGS {
+        let r = RECT {
+            left: lay.settings.left + px(2),
+            top: lay.settings.top + px(2),
+            right: lay.settings.right - px(2),
+            bottom: lay.settings.bottom - px(2),
+        };
+        canvas.blend_round_rect(&r, px(4), th.bar_hover, 0.10);
+    }
+    glyphs::paint(
+        &mut canvas,
+        glyphs::GEAR,
+        (lay.settings.left + lay.settings.right) / 2,
+        (lay.settings.top + lay.settings.bottom) / 2,
+        px(16),
+        th.text,
+    );
     if st.start.hover == HOVER_POWER {
         let r = RECT {
             left: lay.power.left + px(2),
@@ -1325,7 +1450,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             right: lay.power.right - px(2),
             bottom: lay.power.bottom - px(2),
         };
-        fill_round_rect(dc, &r, px(5), mix(th.panel_footer, th.text, 0.09));
+        canvas.blend_round_rect(&r, px(4), th.bar_hover, 0.10);
     }
     glyphs::paint(
         &mut canvas,

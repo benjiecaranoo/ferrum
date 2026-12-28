@@ -554,7 +554,7 @@ thread_local! {
         wifi: false,
         autohide: false,
         align_left: false,
-        search_mode: 1,
+        search_mode: 0,
         show_taskview: true,
         show_widgets: true,
         panel_mask: 0,

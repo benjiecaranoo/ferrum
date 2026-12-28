@@ -148,40 +148,20 @@ pub fn layout(
         _ => px(SEARCH_BOX_WIDTH),
     };
     let tv_w = if show_taskview { px(TASK_VIEW) } else { 0 };
-    let wg_inline_w = if show_widgets && align_left {
-        px(WIDGET_BUTTON)
-    } else {
-        0
-    };
+    let wg_w = if show_widgets { px(WIDGET_BUTTON) } else { 0 };
 
-    // Far-left Widgets button when centered (real Windows 11 default).
-    if show_widgets && !align_left {
-        let pad = px(6);
-        bar.widgets_rect = RECT {
-            left: pad,
-            top: 0,
-            right: pad + px(WIDGET_BUTTON),
-            bottom: height,
-        };
-    } else {
-        bar.widgets_rect = empty;
-    }
-
-    // Main app group: [Start][Search?][Task View?][Widgets? (if left)][Apps...].
+    // Main app group: [Start][Search?][Task View?][Widgets?][Apps...]
+    // Matches the Windows 11 Start+Taskbar layout directly (Widgets sits right
+    // after Task View inside the centred group, or after Task View when left-aligned).
     let group_width = px(START_BUTTON)
         + search_w
         + tv_w
-        + wg_inline_w
+        + wg_w
         + bar.entries.len() as i32 * px(ENTRY_WIDTH);
     let group_left = if align_left {
         px(8)
     } else {
-        let min_left = if bar.widgets_rect.right > 0 {
-            bar.widgets_rect.right + px(8)
-        } else {
-            px(8)
-        };
-        ((width - group_width) / 2).max(min_left)
+        ((width - group_width) / 2).max(px(8))
     };
 
     let mut x = group_left;
@@ -217,14 +197,16 @@ pub fn layout(
         bar.taskview_rect = empty;
     }
 
-    if wg_inline_w > 0 {
+    if wg_w > 0 {
         bar.widgets_rect = RECT {
             left: x,
             top: 0,
-            right: x + wg_inline_w,
+            right: x + wg_w,
             bottom: height,
         };
-        x += wg_inline_w;
+        x += wg_w;
+    } else {
+        bar.widgets_rect = empty;
     }
 
     bar.entry_rects.clear();
@@ -993,22 +975,13 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         paint_tile(&mut canvas, &bar.search_rect, box_h, a);
         open_marker(&mut canvas, &bar.search_rect, search_open);
         let cx = (bar.search_rect.left + bar.search_rect.right) / 2;
-        glyphs::paint_alpha(
-            &mut canvas,
-            glyphs::SEARCH_LENS,
-            cx,
-            height / 2,
-            px(26),
-            th.text,
-            0.17,
-        );
         glyphs::paint(
             &mut canvas,
-            glyphs::SEARCH,
+            glyphs::MAGNIFY,
             cx,
             height / 2,
-            px(26),
-            rgb(0, 120, 211),
+            px(19),
+            th.text,
         );
     }
 
