@@ -397,6 +397,9 @@ unsafe fn load_places() -> (Vec<(String, Location)>, Vec<QaInfo>, Vec<DriveInfo>
         }
     }
     side.push(("Network".to_string(), Location::ShellUri("shell:NetworkPlacesFolder".to_string())));
+    if Path::new("C:\\Windows\\System32\\wsl.exe").exists() {
+        side.push(("Linux".to_string(), Location::ShellUri("\\\\wsl$".to_string())));
+    }
     side.push(("Recycle Bin".to_string(), Location::ShellUri("shell:RecycleBinFolder".to_string())));
     side.push(("Control Panel".to_string(), Location::ShellUri("control.exe".to_string())));
     (side, qa, drives)
@@ -848,6 +851,11 @@ unsafe fn paint(hwnd: HWND) {
     let (drv_icon, _) = get_icon_and_type("__DRIVE__", true);
     let pc_icon = shell32_small_icon(15);
     let net_icon = shell32_small_icon(17);
+    let linux_icon = {
+        let mut small: HICON = null_mut();
+        let n = ExtractIconExW(wide("C:\\Windows\\System32\\wsl.exe").as_ptr(), 0, null_mut(), &mut small, 1);
+        if n > 0 && !small.is_null() { small } else { shell32_small_icon(14) }
+    };
     let bin_icon = shell32_small_icon(31);
     let cp_icon = shell32_small_icon(21);
 
@@ -977,6 +985,8 @@ unsafe fn paint(hwnd: HWND) {
                 pc_icon
             } else if label == "Network" {
                 net_icon
+            } else if label == "Linux" {
+                linux_icon
             } else if label == "Recycle Bin" {
                 bin_icon
             } else if label == "Control Panel" {
@@ -1102,7 +1112,7 @@ unsafe fn paint(hwnd: HWND) {
         }
     });
 
-    for ic in [pc_icon, net_icon, bin_icon, cp_icon] { if !ic.is_null() { let _ = DestroyIcon(ic); } }
+    for ic in [pc_icon, net_icon, linux_icon, bin_icon, cp_icon] { if !ic.is_null() { let _ = DestroyIcon(ic); } }
     BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
     for f in [f_ui, f_semi, f_hdr, f_small, f_mono] { DeleteObject(f as HGDIOBJ); }
     SelectObject(mem, old_bmp);
