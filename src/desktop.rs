@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
+use std::rc::Rc;
 
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -20,13 +21,13 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_MENU, VK_RETURN,
 };
 use windows_sys::Win32::UI::Shell::{
-    ExtractIconExW, SHEmptyRecycleBinW, SHFileOperationW, SHGetFileInfoW, SHObjectProperties,
-    SHQueryRecycleBinW, ShellExecuteW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE,
-    SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHFILEINFOW, SHFILEOPSTRUCTW,
-    SHGFI_ICON, SHGFI_LARGEICON, SHQUERYRBINFO, SHOP_FILEPATH,
+    SHEmptyRecycleBinW, SHFileOperationW, SHObjectProperties, SHQueryRecycleBinW, ShellExecuteW,
+    FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE, SHERB_NOCONFIRMATION,
+    SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHFILEOPSTRUCTW, SHQUERYRBINFO, SHOP_FILEPATH,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+use crate::icons::AppIcon;
 use crate::util::wide;
 
 const WM_DESK_CHANGED: u32 = WM_APP + 0x71;
@@ -108,7 +109,7 @@ struct DesktopItem {
     size: u64,
     mtime: u64,
     ext: String,
-    icon: HICON,
+    icon: Option<Rc<AppIcon>>,
     grid_pos: Option<(i32, i32)>, // (col, row)
 }
 
@@ -285,8 +286,8 @@ unsafe fn load_wallpaper_bmp(path: &Path) -> (HBITMAP, i32, i32) {
     }
 }
 
-unsafe fn load_url_icon(path: &Path) -> HICON {
-    let Ok(text) = std::fs::read_to_string(path) else { return null_mut(); };
+fn load_url_icon(path: &Path) -> Option<Rc<AppIcon>> {
+    let text = std::fs::read_to_string(path).ok()?;
     let mut icon_file: Option<String> = None;
     let mut icon_index: i32 = 0;
     for line in text.lines() {
@@ -298,24 +299,42 @@ unsafe fn load_url_icon(path: &Path) -> HICON {
             icon_index = rest.trim().parse::<i32>().unwrap_or(0);
         }
     }
-    let Some(file) = icon_file else { return null_mut(); };
-    if !Path::new(&file).exists() { return null_mut(); }
-    let mut large: HICON = null_mut();
-    if ExtractIconExW(wide(&file).as_ptr(), icon_index, &mut large, null_mut(), 1) > 0 && !large.is_null() {
-        return large;
-    }
-    let mut sfi: SHFILEINFOW = std::mem::zeroed();
-    if SHGetFileInfoW(wide(&file).as_ptr(), 0, &mut sfi, std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON) != 0 {
-        sfi.hIcon
-    } else {
-        null_mut()
-    }
+    let file = icon_file?;
+    AppIcon::for_icon_resource(&file, icon_index)
+        .or_else(|| AppIcon::for_exe(&file))
+        .or_else(|| AppIcon::for_shell_path(&file))
 }
 
-unsafe fn shell32_icon(index: i32) -> HICON {
-    let mut large: HICON = null_mut();
-    let count = ExtractIconExW(wide("C:\\Windows\\System32\\shell32.dll").as_ptr(), index, &mut large, null_mut(), 1);
-    if count > 0 && !large.is_null() { large } else { null_mut() }
+unsafe fn draw_app_icon(dc: HDC, x: i32, y: i32, size: i32, icon: &AppIcon) {
+    let px = icon.bitmap(size);
+    let mut bmi: BITMAPINFO = std::mem::zeroed();
+    bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+    bmi.bmiHeader.biWidth = size;
+    bmi.bmiHeader.biHeight = -size;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    let mut bits: *mut core::ffi::c_void = null_mut();
+    let hbm = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+    if hbm.is_null() || bits.is_null() { return; }
+    std::ptr::copy_nonoverlapping(px.as_ptr(), bits as *mut u8, (size * size * 4) as usize);
+    let src_dc = CreateCompatibleDC(dc);
+    let old = SelectObject(src_dc, hbm as HGDIOBJ);
+    let bf = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        BlendFlags: 0,
+        SourceConstantAlpha: 255,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+    };
+    let _ = GdiAlphaBlend(dc, x, y, size, size, src_dc, 0, 0, size, size, bf);
+    SelectObject(src_dc, old);
+    DeleteDC(src_dc);
+    DeleteObject(hbm as HGDIOBJ);
+}
+
+fn shell32_icon(index: i32) -> Option<Rc<AppIcon>> {
+    AppIcon::for_icon_resource("C:\\Windows\\System32\\shell32.dll", index)
 }
 
 unsafe fn recycle_bin_nonempty() -> bool {
@@ -411,13 +430,11 @@ unsafe fn load_desktop_items(sort: SortMode, layout: &HashMap<String, (i32, i32)
             let display = if lower.ends_with(".lnk") || is_url { raw_name[..raw_name.len() - 4].to_string() } else { raw_name.clone() };
             let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
             let ext = if is_dir { String::new() } else { path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default() };
-            let mut icon = if is_url { load_url_icon(&path) } else { null_mut() };
-            if icon.is_null() {
-                let mut sfi: SHFILEINFOW = std::mem::zeroed();
-                if SHGetFileInfoW(wide(&path.to_string_lossy()).as_ptr(), 0, &mut sfi, std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON) != 0 {
-                    icon = sfi.hIcon;
-                }
-            }
+            let icon = if is_url {
+                load_url_icon(&path).or_else(|| AppIcon::for_shell_path(&path.to_string_lossy()))
+            } else {
+                AppIcon::for_shell_path(&path.to_string_lossy())
+            };
             let grid_pos = layout.get(&raw_name).copied();
             items.push(DesktopItem { kind: ItemKind::File, name: display, raw_name, path, is_dir, size: md.len(), mtime, ext, icon, grid_pos });
         }
@@ -534,9 +551,7 @@ unsafe fn reload_all(hwnd: HWND, reload_wp: bool) {
             d.wp_w = w;
             d.wp_h = h;
         }
-        for old in d.items.drain(..) {
-            if !old.icon.is_null() { let _ = DestroyIcon(old.icon); }
-        }
+        d.items.clear();
         d.items = items;
         d.selected.clear();
         d.primary_sel = None;
@@ -603,10 +618,10 @@ unsafe fn paint(hwnd: HWND) {
                     SelectObject(mem, op); SelectObject(mem, ob);
                     DeleteObject(br as HGDIOBJ); DeleteObject(pen as HGDIOBJ);
                 }
-                if !item.icon.is_null() {
+                if let Some(ref ic) = item.icon {
                     let ix = r.left + (r.right - r.left - ipx) / 2;
                     let iy = r.top + 6;
-                    DrawIconEx(mem, ix, iy, item.icon, ipx, ipx, 0, null_mut(), DI_NORMAL);
+                    draw_app_icon(mem, ix, iy, ipx, ic);
                 }
                 let text_top = r.top + ipx + 10;
                 if d.renaming == Some(i) {
@@ -1027,7 +1042,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             DESK.with(|d| {
                 let mut d = d.borrow_mut();
                 if !d.wallpaper.is_null() { DeleteObject(d.wallpaper as HGDIOBJ); d.wallpaper = null_mut(); }
-                for it in d.items.drain(..) { if !it.icon.is_null() { let _ = DestroyIcon(it.icon); } }
+                d.items.clear();
                 d.hwnd = null_mut();
             });
             0
