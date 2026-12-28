@@ -329,7 +329,7 @@ impl Canvas {
         &mut self,
         hwnd: HWND,
         rect: &RECT,
-        corner: i32,
+        _corner: i32,
         tint_dark: f32,
         tint_light: f32,
     ) {

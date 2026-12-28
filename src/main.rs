@@ -918,12 +918,25 @@ unsafe fn reset_default_explorer() {
 }
 
 /// When Ferrum replaces `explorer.exe` as `Winlogon\Shell`, Windows no longer
-/// launches `HKCU\...\Run` entries automatically — run them once on login (skipping
-/// Ferrum itself to avoid recursion).
+/// launches `HKCU\...\Run` entries automatically — run them **once per boot**
+/// directly via `ShellExecuteW` (no `cmd.exe` flash, never re-runs on taskbar restart).
 unsafe fn launch_hkcu_run_entries() {
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY_CURRENT_USER, KEY_READ,
     };
+    use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+
+    // Only run during initial sign-in boot window (first 2 minutes), never on manual relaunch.
+    if GetTickCount64() > 120_000 {
+        return;
+    }
+    let marker = std::env::temp_dir().join("ferrum-run-launched.flag");
+    if marker.exists() {
+        return;
+    }
+    let _ = std::fs::write(&marker, "1");
+
     let mut hkey = null_mut();
     let sub = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
     if RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
@@ -956,12 +969,35 @@ unsafe fn launch_hkcu_run_entries() {
             .trim_end_matches('\0')
             .trim()
             .to_string();
-        if name.contains("winrust") || name.contains("ferrum") || cmd.to_lowercase().contains("winrust-taskbar") || cmd.is_empty() {
+        if name.contains("winrust")
+            || name.contains("ferrum")
+            || cmd.to_lowercase().contains("winrust-taskbar")
+            || cmd.is_empty()
+        {
             continue;
         }
-        let _ = std::process::Command::new("cmd.exe")
-            .args(["/c", "start", "", &cmd])
-            .spawn();
+        let (exe, args) = if let Some(rest) = cmd.strip_prefix('"') {
+            match rest.find('"') {
+                Some(end) => (rest[..end].to_string(), rest[end + 1..].trim().to_string()),
+                None => (rest.to_string(), String::new()),
+            }
+        } else {
+            match cmd.find(' ') {
+                Some(sp) => (cmd[..sp].to_string(), cmd[sp + 1..].trim().to_string()),
+                None => (cmd.clone(), String::new()),
+            }
+        };
+        let wexe = wide(&exe);
+        let wargs = wide(&args);
+        let args_ptr = if args.is_empty() { null_mut() } else { wargs.as_ptr() };
+        let _ = ShellExecuteW(
+            null_mut(),
+            wide("open").as_ptr(),
+            wexe.as_ptr(),
+            args_ptr,
+            null_mut(),
+            SW_SHOWNORMAL,
+        );
     }
     RegCloseKey(hkey);
 }
