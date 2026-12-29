@@ -1843,21 +1843,23 @@ pub unsafe fn activate_entry(st: &mut AppState, bar_index: usize, slot: usize) -
 
     if entry.tasks.len() == 1 {
         let hwnd = st.tasks[entry.tasks[0]].hwnd;
-        if IsIconic(hwnd) != 0 {
+        let is_min = IsIconic(hwnd) != 0;
+        let is_fg = GetForegroundWindow() == hwnd || entry.focused;
+        if is_min {
+            PostMessageW(hwnd, WM_SYSCOMMAND, SC_RESTORE as usize, 0);
             ShowWindowAsync(hwnd, SW_RESTORE);
-            press_keys(&[VK_MENU]);
-            SetForegroundWindow(hwnd);
+            let _ = SetForegroundWindow(hwnd);
             if let Some(e) = st.bars[bar_index].entries.get_mut(slot) {
                 e.focused = true;
             }
-        } else if GetForegroundWindow() == hwnd || entry.focused {
+        } else if is_fg {
+            PostMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE as usize, 0);
             ShowWindowAsync(hwnd, SW_MINIMIZE);
             if let Some(e) = st.bars[bar_index].entries.get_mut(slot) {
                 e.focused = false;
             }
         } else {
-            press_keys(&[VK_MENU]);
-            SetForegroundWindow(hwnd);
+            let _ = SetForegroundWindow(hwnd);
             if let Some(e) = st.bars[bar_index].entries.get_mut(slot) {
                 e.focused = true;
             }
