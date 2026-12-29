@@ -622,26 +622,6 @@ unsafe extern "system" fn menu_wnd_proc(
             }
             0
         }
-        WM_ACTIVATE => {
-            let active = (wparam as u32 & 0xFFFF) != 0;
-            if !active {
-                let next = lparam as HWND;
-                let stay = SESSION.with(|st| {
-                    st.borrow()
-                        .as_ref()
-                        .map(|s| s.levels.iter().any(|lv| lv.hwnd == next))
-                        .unwrap_or(false)
-                });
-                if !stay {
-                    SESSION.with(|st| {
-                        if let Some(ref mut s) = *st.borrow_mut() {
-                            s.done = true;
-                        }
-                    });
-                }
-            }
-            0
-        }
         WM_KEYDOWN => {
             let vk = wparam as u16;
             if vk == VK_ESCAPE {
