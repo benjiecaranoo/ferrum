@@ -504,6 +504,8 @@ unsafe fn current_wallpaper_name() -> String {
 
 const DISPLAY_HERO_H: i32 = 166;
 const DISPLAY_HERO_GAP: i32 = 14;
+const PERSONALIZE_HERO_H: i32 = 122;
+const PERSONALIZE_HERO_GAP: i32 = 12;
 
 extern "system" {
     fn SetDeviceGammaRamp(hdc: HDC, lpramp: *mut std::ffi::c_void) -> i32;
@@ -1748,7 +1750,7 @@ fn search_rect() -> RECT {
 
 fn swatch_rect(idx: usize, scroll: i32) -> RECT {
     let l = SIDEBAR_W + 32 + idx as i32 * 40;
-    let t = 78 + 6 * (CARD_H + CARD_GAP) + 38 - scroll;
+    let t = 78 + PERSONALIZE_HERO_H + PERSONALIZE_HERO_GAP + 6 * (CARD_H + CARD_GAP) + 38 - scroll;
     RECT {
         left: l,
         top: t,
@@ -1780,6 +1782,8 @@ fn card_rect_for(page: Page, search_empty: bool, w: i32, idx: usize, scroll: i32
     }
     let extra_top = if page == Page::Display && search_empty {
         DISPLAY_HERO_H + DISPLAY_HERO_GAP
+    } else if page == Page::Personalization && search_empty {
+        PERSONALIZE_HERO_H + PERSONALIZE_HERO_GAP
     } else {
         0
     };
@@ -1802,7 +1806,7 @@ fn content_total_height(page: Page, search_empty: bool, count: usize) -> i32 {
         }
     } else {
         let extra = if page == Page::Personalization && search_empty {
-            82
+            82 + PERSONALIZE_HERO_H + PERSONALIZE_HERO_GAP
         } else if page == Page::Display && search_empty {
             DISPLAY_HERO_H + DISPLAY_HERO_GAP
         } else {
@@ -2484,9 +2488,86 @@ unsafe fn paint(hwnd: HWND) {
             }
         }
 
+        // Windows 11 Desktop & Theme preview banner on Personalization page
+        if s.page == Page::Personalization && search_empty {
+            let tray = RECT {
+                left: SIDEBAR_W + 28,
+                top: 78 - s.scroll,
+                right: w - 28,
+                bottom: 78 + PERSONALIZE_HERO_H - s.scroll,
+            };
+            round_fill(mem, &tray, 8, pal.card, Some(pal.border));
+            // Mini monitor frame
+            let screen = RECT {
+                left: tray.left + 20,
+                top: tray.top + 14,
+                right: tray.left + 196,
+                bottom: tray.bottom - 14,
+            };
+            round_fill(mem, &screen, 6, pal.accent, Some(pal.border));
+            // Mini open window
+            let win = RECT {
+                left: screen.left + 28,
+                top: screen.top + 16,
+                right: screen.right - 28,
+                bottom: screen.bottom - 22,
+            };
+            round_fill(mem, &win, 4, pal.bg, Some(pal.border));
+            // Mini floating taskbar dock
+            let dock = RECT {
+                left: screen.left + 44,
+                top: screen.bottom - 14,
+                right: screen.right - 44,
+                bottom: screen.bottom - 5,
+            };
+            round_fill(mem, &dock, 4, pal.sidebar, None);
+            // Text summary beside preview
+            let mode_str = if is_dark_theme() { "Dark mode" } else { "Light mode" };
+            let wp_name = current_wallpaper_name();
+            draw_text(
+                mem,
+                "Current desktop theme",
+                &RECT {
+                    left: screen.right + 22,
+                    top: tray.top + 28,
+                    right: tray.right - 20,
+                    bottom: tray.top + 54,
+                },
+                f_semi,
+                pal.text,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+            );
+            draw_text(
+                mem,
+                &format!("{}  ·  Wallpaper: {}", mode_str, wp_name),
+                &RECT {
+                    left: screen.right + 22,
+                    top: tray.top + 56,
+                    right: tray.right - 20,
+                    bottom: tray.top + 80,
+                },
+                f_sm,
+                pal.dim,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+            );
+            draw_text(
+                mem,
+                "Pick an accent color below or cycle your wallpaper",
+                &RECT {
+                    left: screen.right + 22,
+                    top: tray.top + 78,
+                    right: tray.right - 20,
+                    bottom: tray.top + 100,
+                },
+                f_sm,
+                pal.dim,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+            );
+        }
+
         // Accent color swatches on Personalization page
         if s.page == Page::Personalization && s.search.trim().is_empty() {
-            let lbl_y = 78 + 6 * (CARD_H + CARD_GAP) + 12 - s.scroll;
+            let lbl_y = 78 + PERSONALIZE_HERO_H + PERSONALIZE_HERO_GAP + 6 * (CARD_H + CARD_GAP) + 12 - s.scroll;
             draw_text(
                 mem,
                 "Accent color",

@@ -33,6 +33,31 @@ const KEYS: [&str; 24] = [
     "±", "0", ".", "=",
 ];
 
+const KEYS_SCI: [&str; 24] = [
+    "sin", "cos", "tan", "C",
+    "ln", "log", "π", "e",
+    "xʸ", "x²", "√x", "÷",
+    "7", "8", "9", "×",
+    "4", "5", "6", "−",
+    "1", "2", "3", "+",
+];
+const MEM_KEYS: [&str; 4] = ["MC", "MR", "M+", "M−"];
+
+fn mode_btn_rect() -> RECT {
+    RECT { left: 12, top: 8, right: 132, bottom: 36 }
+}
+
+fn mem_btn_rect(w: i32, idx: usize) -> RECT {
+    let pad = 12;
+    let gap = 6;
+    let bw = ((w - pad * 2 - gap * 3) / 4).max(36);
+    let l = pad + idx as i32 * (bw + gap);
+    RECT { left: l, top: 128, right: l + bw, bottom: 152 }
+}
+
+const HIT_MODE_BTN: i32 = 102;
+const HIT_MEM_BASE: i32 = 110;
+
 fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
 }
@@ -50,6 +75,8 @@ struct CalcState {
     hover: i32,
     history: Vec<(String, String)>,
     hist_open: bool,
+    scientific: bool,
+    memory: f64,
 }
 
 thread_local! {
@@ -62,6 +89,8 @@ thread_local! {
         hover: -1,
         history: Vec::new(),
         hist_open: false,
+        scientific: false,
+        memory: 0.0,
     });
 }
 
@@ -100,6 +129,7 @@ fn apply_op(a: f64, b: f64, op: char) -> f64 {
         '-' => a - b,
         '*' => a * b,
         '/' => if b == 0.0 { f64::NAN } else { a / b },
+        '^' => a.powf(b),
         _ => b,
     }
 }
@@ -110,6 +140,7 @@ fn op_sym(op: char) -> &'static str {
         '-' => "−",
         '*' => "×",
         '/' => "÷",
+        '^' => "^",
         _ => "",
     }
 }
@@ -196,8 +227,50 @@ fn press_key(k: &str) {
                     s.fresh = true;
                 }
             }
-            "+" | "−" | "×" | "÷" => {
-                let op_c = match k { "+" => '+', "−" => '-', "×" => '*', _ => '/' };
+            "π" => {
+                s.display = fmt_num(std::f64::consts::PI);
+                s.fresh = true;
+            }
+            "e" => {
+                s.display = fmt_num(std::f64::consts::E);
+                s.fresh = true;
+            }
+            "sin" | "cos" | "tan" | "ln" | "log" => {
+                if let Ok(v) = s.display.parse::<f64>() {
+                    let res = match k {
+                        "sin" => v.to_radians().sin(),
+                        "cos" => v.to_radians().cos(),
+                        "tan" => v.to_radians().tan(),
+                        "ln" => v.ln(),
+                        _ => v.log10(),
+                    };
+                    let expr = format!("{}({})", k, fmt_num(v));
+                    let r_str = fmt_num(res);
+                    s.expr = expr.clone();
+                    s.display = r_str.clone();
+                    s.history.insert(0, (expr, r_str));
+                    s.history.truncate(20);
+                    s.fresh = true;
+                }
+            }
+            "MC" => { s.memory = 0.0; s.expr = "Memory cleared".to_string(); }
+            "MR" => { s.display = fmt_num(s.memory); s.fresh = true; }
+            "M+" => {
+                if let Ok(v) = s.display.parse::<f64>() {
+                    s.memory += v;
+                    s.expr = format!("M = {}", fmt_num(s.memory));
+                    s.fresh = true;
+                }
+            }
+            "M−" => {
+                if let Ok(v) = s.display.parse::<f64>() {
+                    s.memory -= v;
+                    s.expr = format!("M = {}", fmt_num(s.memory));
+                    s.fresh = true;
+                }
+            }
+            "+" | "−" | "×" | "÷" | "xʸ" => {
+                let op_c = match k { "+" => '+', "−" => '-', "×" => '*', "xʸ" => '^', _ => '/' };
                 let cur = s.display.parse::<f64>().unwrap_or(0.0);
                 let next_acc = match (s.acc, s.op, s.fresh) {
                     (Some(a), Some(prev_op), false) => apply_op(a, cur, prev_op),
@@ -233,7 +306,7 @@ fn press_key(k: &str) {
 fn btn_rect(w: i32, h: i32, idx: usize) -> RECT {
     let pad = 12;
     let gap = 6;
-    let top_y = 148;
+    let top_y = 158;
     let cols = 4;
     let rows = 6;
     let bw = ((w - pad * 2 - gap * (cols - 1)) / cols).max(40);
@@ -331,10 +404,14 @@ unsafe fn paint(hwnd: HWND) {
             if s.hist_open { accent } else { text },
             DT_SINGLELINE | DT_VCENTER | DT_CENTER,
         );
+        let mb = mode_btn_rect();
+        if s.hover == HIT_MODE_BTN {
+            round_fill(mem, &mb, 6, hov_bg);
+        }
         draw_text(
             mem,
-            "Standard",
-            &RECT { left: 16, top: 8, right: w - 52, bottom: 36 },
+            if s.scientific { "Scientific ▾" } else { "Standard ▾" },
+            &RECT { left: 16, top: 8, right: 132, bottom: 36 },
             f_fn,
             text,
             DT_SINGLELINE | DT_VCENTER | DT_LEFT,
@@ -342,7 +419,7 @@ unsafe fn paint(hwnd: HWND) {
         draw_text(
             mem,
             &s.expr,
-            &RECT { left: 16, top: 36, right: w - 18, bottom: 60 },
+            &RECT { left: 16, top: 34, right: w - 18, bottom: 56 },
             f_expr,
             dim,
             DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS,
@@ -350,11 +427,26 @@ unsafe fn paint(hwnd: HWND) {
         draw_text(
             mem,
             &s.display,
-            &RECT { left: 16, top: 62, right: w - 18, bottom: 132 },
+            &RECT { left: 16, top: 56, right: w - 18, bottom: 124 },
             f_disp,
             text,
             DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS,
         );
+        for (mi, &ml) in MEM_KEYS.iter().enumerate() {
+            let mr = mem_btn_rect(w, mi);
+            if s.hover == HIT_MEM_BASE + mi as i32 {
+                round_fill(mem, &mr, 5, hov_bg);
+            }
+            let dim_m = (ml == "MC" || ml == "MR") && s.memory == 0.0;
+            draw_text(
+                mem,
+                ml,
+                &mr,
+                f_expr,
+                if dim_m { dim } else { text },
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+            );
+        }
 
         if s.hist_open {
             let panel = RECT { left: 0, top: 144, right: w, bottom: h };
@@ -411,7 +503,8 @@ unsafe fn paint(hwnd: HWND) {
                 draw_text(mem, "\u{E74D}", &cb, f_ic, text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
             }
         } else {
-            for (i, &lbl) in KEYS.iter().enumerate() {
+            let keys = if s.scientific { &KEYS_SCI } else { &KEYS };
+            for (i, &lbl) in keys.iter().enumerate() {
                 let r = btn_rect(w, h, i);
                 let is_eq = lbl == "=";
                 let is_num = matches!(lbl, "0"|"1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9"|"."|"±");
@@ -492,6 +585,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 if pt_in(&hist_btn_rect(rc.right), x, y) {
                     return HIT_HIST_BTN;
                 }
+                if pt_in(&mode_btn_rect(), x, y) {
+                    return HIT_MODE_BTN;
+                }
+                if !s.hist_open {
+                    for mi in 0..MEM_KEYS.len() {
+                        if pt_in(&mem_btn_rect(rc.right, mi), x, y) {
+                            return HIT_MEM_BASE + mi as i32;
+                        }
+                    }
+                }
                 if s.hist_open {
                     if !s.history.is_empty() && pt_in(&hist_clear_rect(rc.right, rc.bottom), x, y) {
                         return HIT_HIST_CLEAR;
@@ -534,6 +637,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
+            if pt_in(&mode_btn_rect(), x, y) {
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    s.scientific = !s.scientific;
+                    s.hist_open = false;
+                });
+                InvalidateRect(hwnd, null_mut(), FALSE);
+                return 0;
+            }
             if pt_in(&hist_btn_rect(rc.right), x, y) {
                 STATE.with(|s| {
                     let mut s = s.borrow_mut();
@@ -572,12 +684,20 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
                 return 0;
             }
-            if y >= 38 && y <= 136 {
+            if y >= 38 && y <= 124 {
                 copy_display_to_clipboard();
                 InvalidateRect(hwnd, null_mut(), FALSE);
                 return 0;
             }
-            for (i, &lbl) in KEYS.iter().enumerate() {
+            for mi in 0..MEM_KEYS.len() {
+                if pt_in(&mem_btn_rect(rc.right, mi), x, y) {
+                    press_key(MEM_KEYS[mi]);
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                    return 0;
+                }
+            }
+            let keys = STATE.with(|s| if s.borrow().scientific { &KEYS_SCI } else { &KEYS });
+            for (i, &lbl) in keys.iter().enumerate() {
                 if pt_in(&btn_rect(rc.right, rc.bottom, i), x, y) {
                     press_key(lbl);
                     InvalidateRect(hwnd, null_mut(), FALSE);

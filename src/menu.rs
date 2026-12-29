@@ -664,6 +664,96 @@ pub unsafe fn track_popup_menu(hwnd: HWND, hmenu: HMENU, bottom_align: bool) -> 
                 PostQuitMessage(msg.wParam as i32);
                 break;
             }
+            if msg.message == WM_KEYDOWN {
+                let vk = msg.wParam as u16;
+                if vk == VK_ESCAPE {
+                    SESSION.with(|st| {
+                        if let Some(ref mut s) = *st.borrow_mut() { s.done = true; }
+                    });
+                    continue;
+                } else if vk == VK_UP || vk == VK_DOWN {
+                    let step = if vk == VK_DOWN { 1i32 } else { -1i32 };
+                    let target = SESSION.with(|st| {
+                        if let Some(ref mut s) = *st.borrow_mut() {
+                            if let Some(lv) = s.levels.last_mut() {
+                                let n = lv.items.len() as i32;
+                                if n > 0 {
+                                    let mut idx = if lv.hover < 0 {
+                                        if step > 0 { -1 } else { n }
+                                    } else {
+                                        lv.hover
+                                    };
+                                    for _ in 0..n {
+                                        idx = (idx + step).rem_euclid(n);
+                                        let it = &lv.items[idx as usize];
+                                        if !it.separator && !it.disabled {
+                                            lv.hover = idx;
+                                            return Some(lv.hwnd);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        None
+                    });
+                    if let Some(h) = target {
+                        InvalidateRect(h, null_mut(), FALSE);
+                    }
+                    continue;
+                } else if vk == VK_RIGHT {
+                    let open_info = SESSION.with(|st| {
+                        let s = st.borrow();
+                        let s = s.as_ref()?;
+                        let li = s.levels.len().checked_sub(1)?;
+                        let lv = &s.levels[li];
+                        let hi = lv.hover;
+                        if hi >= 0 && lv.items.get(hi as usize).and_then(|it| it.children.as_ref()).is_some() {
+                            Some((li, hi as usize))
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some((li, ri)) = open_info {
+                        open_submenu_for(li, ri);
+                    }
+                    continue;
+                } else if vk == VK_LEFT {
+                    let depth = SESSION.with(|st| st.borrow().as_ref().map(|s| s.levels.len()).unwrap_or(0));
+                    if depth > 1 {
+                        close_from_level(depth - 1);
+                    }
+                    continue;
+                } else if vk == VK_RETURN {
+                    let act = SESSION.with(|st| {
+                        let s = st.borrow();
+                        let s = s.as_ref()?;
+                        let li = s.levels.len().checked_sub(1)?;
+                        let lv = &s.levels[li];
+                        let hi = lv.hover;
+                        if hi < 0 { return None; }
+                        let it = lv.items.get(hi as usize)?;
+                        if it.disabled || it.separator { return None; }
+                        if it.children.is_some() {
+                            Some((true, li, hi as usize, 0))
+                        } else {
+                            Some((false, li, hi as usize, it.id))
+                        }
+                    });
+                    if let Some((is_sub, li, ri, id)) = act {
+                        if is_sub {
+                            open_submenu_for(li, ri);
+                        } else {
+                            SESSION.with(|st| {
+                                if let Some(ref mut s) = *st.borrow_mut() {
+                                    s.result = id;
+                                    s.done = true;
+                                }
+                            });
+                        }
+                    }
+                    continue;
+                }
+            }
             if msg.message == WM_TIMER && msg.hwnd == root_hwnd && msg.wParam == TIMER_POLL {
                 let mut cur: POINT = std::mem::zeroed();
                 GetCursorPos(&mut cur);

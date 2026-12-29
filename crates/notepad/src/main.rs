@@ -56,6 +56,36 @@ const HIT_REPLACE_ONE: i32 = 13;
 const HIT_REPLACE_ALL: i32 = 14;
 const EM_REPLACESEL: u32 = 0x00C2;
 
+#[link(name = "uxtheme")]
+extern "system" {
+    fn SetWindowTheme(hwnd: HWND, psz_sub_app_name: *const u16, psz_sub_id_list: *const u16) -> i32;
+}
+
+unsafe fn apply_dark_scrollbar(hwnd: HWND) {
+    let _ = SetWindowTheme(hwnd, wide("DarkMode_Explorer").as_ptr(), null_mut());
+}
+
+unsafe fn confirm_discard(hwnd: HWND) -> bool {
+    let dirty = STATE.with(|s| s.borrow().dirty);
+    if !dirty {
+        return true;
+    }
+    let ans = MessageBoxW(
+        hwnd,
+        wide("Do you want to save changes to this document?").as_ptr(),
+        wide("Ferrum Notepad").as_ptr(),
+        MB_YESNOCANCEL | MB_ICONWARNING,
+    );
+    match ans {
+        IDYES => {
+            save_file(hwnd, false);
+            !STATE.with(|s| s.borrow().dirty)
+        }
+        IDNO => true,
+        _ => false,
+    }
+}
+
 fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
 }
@@ -670,6 +700,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 s.find_bg_brush = find_br;
             });
             apply_edit_font();
+            apply_dark_scrollbar(edit);
             let ui_f = make_font(13, 400, "Segoe UI Variable Text");
             SendMessageW(find_edit, WM_SETFONT, ui_f as WPARAM, 1);
             SendMessageW(find_edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, (8 << 16) | 8);
@@ -804,6 +835,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     if pt_in(&r, x, y) {
                         match id {
                             HIT_NEW => {
+                                if !confirm_discard(hwnd) {
+                                    return 0;
+                                }
                                 let edit = STATE.with(|s| s.borrow().edit);
                                 SetWindowTextW(edit, wide("").as_ptr());
                                 STATE.with(|s| {
@@ -814,7 +848,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                 });
                                 update_counts_and_title(hwnd);
                             }
-                            HIT_OPEN => open_dialog(hwnd),
+                            HIT_OPEN => {
+                                if !confirm_discard(hwnd) {
+                                    return 0;
+                                }
+                                open_dialog(hwnd);
+                            }
                             HIT_SAVE => save_file(hwnd, false),
                             HIT_SAVEAS => save_file(hwnd, true),
                             HIT_ZOUT => {
@@ -867,6 +906,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                     s.status_note = if next_wrap { "Word wrap on" } else { "Word wrap off" }.to_string();
                                 });
                                 apply_edit_font();
+                                apply_dark_scrollbar(new_edit);
                                 SendMessageW(new_edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, (16 << 16) | 16);
                                 layout_children(hwnd);
                                 InvalidateRect(hwnd, null_mut(), FALSE);
@@ -915,6 +955,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         }
                     }
                 }
+            }
+            0
+        }
+        WM_CLOSE => {
+            if confirm_discard(hwnd) {
+                DestroyWindow(hwnd);
             }
             0
         }
