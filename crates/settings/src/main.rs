@@ -45,7 +45,7 @@ const WM_RELOAD_SETTINGS: u32 = 0x8072;
 const CF_UNICODETEXT: u32 = 13;
 const SIDEBAR_W: i32 = 256;
 const CARD_H: i32 = 58;
-const CARD_GAP: i32 = 7;
+const CARD_GAP: i32 = 5;
 
 const HIT_NONE: i32 = -1;
 const HIT_SEARCH: i32 = -2;
@@ -86,15 +86,6 @@ struct Palette {
 
 fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
-}
-
-fn blend_col(a: u32, b: u32, t: f32) -> u32 {
-    let f = |s: u32| -> u8 {
-        let ca = ((a >> s) & 0xFF) as f32;
-        let cb = ((b >> s) & 0xFF) as f32;
-        (ca * t + cb * (1.0 - t)).round().clamp(0.0, 255.0) as u8
-    };
-    rgb(f(0), f(8), f(16))
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -985,11 +976,11 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
 
     match page {
         Page::Home => vec![
-            SettingCard { glyph: "\u{E7F8}", title: info.pc_name.clone(), subtitle: format!("{}  ·  {:.0} GB RAM", info.os_name, info.ram_total_gb), toggle: None, action: CardAction::GoPage(Page::About) },
+            SettingCard { glyph: "\u{E7F8}", title: info.pc_name.clone(), subtitle: format!("{}  ·  {:.0} GB", info.os_name, info.ram_total_gb), toggle: None, action: CardAction::GoPage(Page::About) },
             SettingCard { glyph: "\u{EDA2}", title: "Storage (C:)".to_string(), subtitle: format!("{:.1} GB free of {:.1} GB", info.disk_free_gb, info.disk_total_gb), toggle: None, action: CardAction::LaunchTool("winrust-cleaner.exe") },
             SettingCard { glyph: "\u{E708}", title: "Dark mode".to_string(), subtitle: "App & shell theme".to_string(), toggle: Some(dark), action: CardAction::ToggleDark },
             SettingCard { glyph: "\u{E737}", title: "Ferrum Suite".to_string(), subtitle: "Taskbar, Explorer & tools".to_string(), toggle: None, action: CardAction::GoPage(Page::Ferrum) },
-            SettingCard { glyph: "\u{E7F4}", title: "Display".to_string(), subtitle: format!("{} × {} px  ·  {} Hz  ·  Open Display settings", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), current_refresh_hz()), toggle: None, action: CardAction::GoPage(Page::System) },
+            SettingCard { glyph: "\u{E7F4}", title: "Display".to_string(), subtitle: format!("{} × {} px  ·  {} Hz", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), current_refresh_hz()), toggle: None, action: CardAction::GoPage(Page::System) },
             SettingCard { glyph: "\u{E71D}", title: "Installed apps".to_string(), subtitle: "Search & uninstall programs".to_string(), toggle: None, action: CardAction::GoPage(Page::Apps) },
             SettingCard { glyph: "\u{EA18}", title: "Privacy & security".to_string(), subtitle: "Permissions, Defender & backup".to_string(), toggle: None, action: CardAction::GoPage(Page::Security) },
             SettingCard { glyph: "\u{E895}", title: "Windows Update".to_string(), subtitle: "Check for OS & driver updates".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:windowsupdate") },
@@ -1042,7 +1033,7 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
             SettingCard { glyph: "\u{E708}", title: "Dark mode".to_string(), subtitle: "Switches app & shell theme immediately across Windows".to_string(), toggle: Some(dark), action: CardAction::ToggleDark },
             SettingCard { glyph: "\u{E790}", title: "Transparency effects".to_string(), subtitle: "Enable Acrylic & Mica translucency across Windows".to_string(), toggle: Some(transp), action: CardAction::ToggleTransparency },
             SettingCard { glyph: "\u{E8A9}", title: "Show desktop icons".to_string(), subtitle: "Toggle visibility of desktop icons".to_string(), toggle: Some(desk_ic), action: CardAction::ToggleDesktopIcons },
-            SettingCard { glyph: "\u{E915}", title: "Window animations".to_string(), subtitle: "Smooth animations & transitions across Windows".to_string(), toggle: Some(window_animations_enabled()), action: CardAction::ToggleWindowAnimations },
+            SettingCard { glyph: "\u{E8B9}", title: "Window animations".to_string(), subtitle: "Smooth animations & transitions across Windows".to_string(), toggle: Some(window_animations_enabled()), action: CardAction::ToggleWindowAnimations },
             SettingCard { glyph: "\u{EB9F}", title: "Next desktop wallpaper".to_string(), subtitle: format!("Current: {}  ·  Click to cycle built-in wallpapers", current_wallpaper_name()), toggle: None, action: CardAction::CycleWallpaper },
             SettingCard { glyph: "\u{E737}", title: "Taskbar".to_string(), subtitle: "Open Ferrum Taskbar alignment, auto-hide & button toggles".to_string(), toggle: None, action: CardAction::GoPage(Page::Ferrum) },
         ],
@@ -1267,9 +1258,11 @@ fn card_badge(page: Page, card: &SettingCard, info: &SysInfo) -> Option<String> 
         return None;
     }
     match &card.action {
-        CardAction::OpenUri("ms-settings:display") => unsafe {
+        CardAction::OpenUri("ms-settings:display") | CardAction::CycleResolution => unsafe {
             Some(format!("{} × {}", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)))
         },
+        CardAction::CycleRefreshRate => unsafe { Some(format!("{} Hz", current_refresh_hz())) },
+        CardAction::RunCmd("control.exe", "desk.cpl") => Some("Windows Display".to_string()),
         CardAction::LaunchTool("winrust-cleaner.exe") if card.title.starts_with("Storage") => {
             Some(format!("{:.0} GB free", info.disk_free_gb))
         }
@@ -1380,8 +1373,8 @@ unsafe fn make_font(px: i32, weight: i32, face: &str) -> HFONT {
 }
 
 unsafe fn draw_toggle(dc: HDC, right_x: i32, cy: i32, on: bool, pal: Palette) {
-    let tw = 42;
-    let th = 22;
+    let tw = 40;
+    let th = 20;
     let tr = RECT {
         left: right_x - tw,
         top: cy - th / 2,
@@ -1391,19 +1384,19 @@ unsafe fn draw_toggle(dc: HDC, right_x: i32, cy: i32, on: bool, pal: Palette) {
     round_fill(
         dc,
         &tr,
-        11,
+        10,
         if on { pal.accent } else { pal.toggle_off },
-        None,
+        if on { None } else { Some(pal.dim) },
     );
-    let kr = 7;
-    let kx = if on { tr.right - 11 } else { tr.left + 11 };
+    let kr = 6;
+    let kx = if on { tr.right - 10 } else { tr.left + 10 };
     let kr_rect = RECT {
         left: kx - kr,
         top: cy - kr,
         right: kx + kr,
         bottom: cy + kr,
     };
-    round_fill(dc, &kr_rect, kr, pal.knob, None);
+    round_fill(dc, &kr_rect, kr, if on { rgb(255, 255, 255) } else { pal.knob }, None);
 }
 
 unsafe fn paint(hwnd: HWND) {
@@ -1579,13 +1572,13 @@ unsafe fn paint(hwnd: HWND) {
                 Page::About => "\u{E946}",
             };
             if act {
-                round_fill(mem, &r, 6, blend_col(pal.accent, pal.card_hov, 0.14), None);
+                round_fill(mem, &r, 5, pal.card_hov, None);
                 round_fill(
                     mem,
                     &RECT {
-                        left: r.left + 3,
+                        left: r.left + 1,
                         top: r.top + 8,
-                        right: r.left + 6,
+                        right: r.left + 4,
                         bottom: r.bottom - 8,
                     },
                     2,
@@ -1659,24 +1652,10 @@ unsafe fn paint(hwnd: HWND) {
             round_fill(
                 mem,
                 &cr,
-                8,
+                6,
                 if hov { pal.card_hov } else { pal.card },
-                None,
+                Some(pal.border),
             );
-            if is_home_hero {
-                round_fill(
-                    mem,
-                    &RECT {
-                        left: cr.left + 16,
-                        top: cr.top,
-                        right: cr.right - 16,
-                        bottom: cr.top + 2,
-                    },
-                    1,
-                    blend_col(pal.accent, pal.card, 0.75),
-                    None,
-                );
-            }
             let icon_bot = if is_home_hero && vi == 1 { cr.bottom - 18 } else { cr.bottom };
             draw_text(
                 mem,
@@ -1692,8 +1671,8 @@ unsafe fn paint(hwnd: HWND) {
                 DT_SINGLELINE | DT_VCENTER | DT_CENTER,
             );
             let badge = card_badge(s.page, card, &s.info);
-            let badge_w = badge.as_ref().map(|b| (b.len() as i32 * 7 + 18).clamp(58, 112)).unwrap_or(0);
-            let right_pad = if card.toggle.is_some() { 70 } else { 38 + badge_w };
+            let badge_w = badge.as_ref().map(|b| (b.len() as i32 * 7 + 18).clamp(58, 126)).unwrap_or(0);
+            let right_pad = if card.toggle.is_some() { 104 } else { 38 + badge_w };
             let title_top = if is_home_hero { cr.top + 14 } else { cr.top + 10 };
             draw_text(
                 mem,
@@ -1762,7 +1741,21 @@ unsafe fn paint(hwnd: HWND) {
                 );
             }
             if let Some(on) = card.toggle {
-                draw_toggle(mem, cr.right - 18, (cr.top + cr.bottom) / 2, on, pal);
+                let cy = (cr.top + cr.bottom) / 2;
+                draw_text(
+                    mem,
+                    if on { "On" } else { "Off" },
+                    &RECT {
+                        left: cr.right - 104,
+                        top: cy - 11,
+                        right: cr.right - 66,
+                        bottom: cy + 11,
+                    },
+                    f_ui,
+                    if on { pal.text } else { pal.dim },
+                    DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
+                );
+                draw_toggle(mem, cr.right - 18, cy, on, pal);
             } else {
                 draw_text(
                     mem,
