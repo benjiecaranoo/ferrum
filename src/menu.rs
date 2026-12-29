@@ -617,6 +617,26 @@ unsafe extern "system" fn menu_wnd_proc(
             }
             0
         }
+        WM_ACTIVATE => {
+            let active = (wparam as u32 & 0xFFFF) != 0;
+            if !active {
+                let next = lparam as HWND;
+                let stay = SESSION.with(|st| {
+                    st.borrow()
+                        .as_ref()
+                        .map(|s| s.levels.iter().any(|lv| lv.hwnd == next))
+                        .unwrap_or(false)
+                });
+                if !stay {
+                    SESSION.with(|st| {
+                        if let Some(ref mut s) = *st.borrow_mut() {
+                            s.done = true;
+                        }
+                    });
+                }
+            }
+            0
+        }
         WM_KEYDOWN => {
             let vk = wparam as u16;
             if vk == VK_ESCAPE {
@@ -649,6 +669,7 @@ pub unsafe fn track_popup_menu(hwnd: HWND, hmenu: HMENU, bottom_align: bool) -> 
         return 0;
     };
     let root_hwnd = root.hwnd;
+    SetForegroundWindow(root_hwnd);
     SESSION.with(|st| {
         *st.borrow_mut() = Some(MenuSession {
             levels: vec![root],
@@ -794,9 +815,20 @@ pub unsafe fn track_popup_menu(hwnd: HWND, hmenu: HMENU, bottom_align: bool) -> 
                         });
                     }
                 } else {
+                    let fg = GetForegroundWindow();
+                    let still_ours = SESSION.with(|st| {
+                        st.borrow()
+                            .as_ref()
+                            .map(|s| s.levels.iter().any(|lv| lv.hwnd == fg))
+                            .unwrap_or(false)
+                    });
                     SESSION.with(|st| {
                         if let Some(ref mut s) = *st.borrow_mut() {
-                            s.down_seen = true;
+                            if !fg.is_null() && !still_ours && s.down_seen {
+                                s.done = true;
+                            } else {
+                                s.down_seen = true;
+                            }
                         }
                     });
                 }

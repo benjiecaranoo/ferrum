@@ -252,6 +252,37 @@ pub unsafe fn open_uri(uri: &str) {
     // "File system error (-2147219200)" or "The app didn't start in the required time".
     // Route directly to Ferrum Settings pages or native Control Panel tools instead.
     let explorer_shell_alive = !FindWindowW(wide("Progman").as_ptr(), std::ptr::null()).is_null();
+    if uri.starts_with("ms-windows-store:") && !explorer_shell_alive {
+        let msg = wide(
+            "Microsoft Store requires the Windows shell (explorer.exe) to open.\n\n\
+             Start Windows Explorer and open Microsoft Store now?",
+        );
+        let title = wide("Microsoft Store");
+        let ans = MessageBoxW(
+            std::ptr::null_mut(),
+            msg.as_ptr(),
+            title.as_ptr(),
+            MB_YESNO | MB_ICONQUESTION | MB_TOPMOST,
+        );
+        if ans == IDYES {
+            let _ = std::process::Command::new("explorer.exe").spawn();
+            for _ in 0..40 {
+                if !FindWindowW(wide("Progman").as_ptr(), std::ptr::null()).is_null() {
+                    break;
+                }
+                windows_sys::Win32::System::Threading::Sleep(100);
+            }
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                wide("open").as_ptr(),
+                wide(uri).as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+        return;
+    }
     if uri.starts_with("ms-settings:") && !explorer_shell_alive {
         let ferrum_page = if uri.starts_with("ms-settings:display")
             || uri.starts_with("ms-settings:nightlight")
