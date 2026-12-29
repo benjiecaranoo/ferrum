@@ -3951,28 +3951,40 @@ unsafe fn cmd_action(hwnd: HWND, id: i32) {
 }
 
 unsafe fn open_terminal_in(dir: &Path) {
-    let wt_path = std::env::var("LOCALAPPDATA")
-        .map(|l| PathBuf::from(l).join("Microsoft").join("WindowsApps").join("wt.exe"))
-        .ok()
-        .filter(|p| p.exists());
-    let dir_s = dir.to_string_lossy();
-    if let Some(wt) = wt_path {
-        let args = format!("-d \"{}\"", dir_s);
-        let _ = ShellExecuteW(
-            null_mut(),
-            wide("open").as_ptr(),
-            wide(&wt.to_string_lossy()).as_ptr(),
-            wide(&args).as_ptr(),
-            wide(&dir_s).as_ptr(),
-            SW_SHOWNORMAL,
-        );
+    let raw = dir.to_string_lossy().to_string();
+    let raw = raw.strip_prefix("\\\\?\\").unwrap_or(&raw);
+    let trimmed = raw.trim_end_matches(|c| c == '\\' || c == '/');
+    let cwd = if trimmed.ends_with(':') {
+        format!("{}\\", trimmed)
+    } else if trimmed.is_empty() {
+        "C:\\".to_string()
     } else {
+        trimmed.to_string()
+    };
+    // Avoid trailing backslash before closing quote (`"C:\"` escapes the quote).
+    let wt_arg_dir = if cwd.ends_with('\\') {
+        format!("{}.", cwd)
+    } else {
+        cwd.clone()
+    };
+    let wt_args = format!("-w 0 nt -d \"{}\"", wt_arg_dir);
+    let wt_res = ShellExecuteW(
+        null_mut(),
+        wide("open").as_ptr(),
+        wide("wt.exe").as_ptr(),
+        wide(&wt_args).as_ptr(),
+        wide(&cwd).as_ptr(),
+        SW_SHOWNORMAL,
+    ) as isize;
+    if wt_res <= 32 {
+        let escaped = cwd.replace('\'', "''");
+        let ps_args = format!("-NoExit -Command \"Set-Location -LiteralPath '{}'\"", escaped);
         let _ = ShellExecuteW(
             null_mut(),
             wide("open").as_ptr(),
             wide("powershell.exe").as_ptr(),
-            null_mut(),
-            wide(&dir_s).as_ptr(),
+            wide(&ps_args).as_ptr(),
+            wide(&cwd).as_ptr(),
             SW_SHOWNORMAL,
         );
     }
