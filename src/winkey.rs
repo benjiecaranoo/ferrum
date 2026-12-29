@@ -57,6 +57,10 @@ pub const WM_WINKEY_EMOJI: u32 = WM_APP + 0x74;
 pub const WM_WINKEY_VDESK_NEW: u32 = WM_APP + 0x75;
 pub const WM_WINKEY_VDESK_PREV: u32 = WM_APP + 0x76;
 pub const WM_WINKEY_VDESK_NEXT: u32 = WM_APP + 0x77;
+/// Posted on Alt+Tab / Alt+Shift+Tab / Alt release / Esc for custom switcher.
+pub const WM_ALTTAB_STEP: u32 = WM_APP + 0x78;
+pub const WM_ALTTAB_COMMIT: u32 = WM_APP + 0x79;
+pub const WM_ALTTAB_CANCEL: u32 = WM_APP + 0x7A;
 
 /// Virtual-key code of the S key, a Win shortcut we claim.
 const VK_S_CODE: u32 = 0x53;
@@ -119,6 +123,7 @@ static WIN_PERIOD: AtomicBool = AtomicBool::new(false);
 /// Tracked directly in the hook so `Win+Shift+S` works regardless of key order
 /// or `GetAsyncKeyState` timing.
 static SHIFT_HELD: AtomicBool = AtomicBool::new(false);
+static ALTTAB_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 fn shift_only_held() -> bool {
     unsafe {
@@ -177,6 +182,37 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
 
         if is_shift {
             SHIFT_HELD.store(down, Ordering::Relaxed);
+        }
+
+        // Custom Alt+Tab window switcher
+        let is_alt = vk == VK_LMENU as u32 || vk == VK_RMENU as u32 || vk == VK_MENU as u32;
+        if is_alt && up && ALTTAB_ACTIVE.swap(false, Ordering::Relaxed) {
+            let target = TARGET.load(Ordering::Relaxed);
+            if target != 0 {
+                PostMessageW(target as HWND, WM_ALTTAB_COMMIT, 0, 0);
+            }
+        }
+        if ALTTAB_ACTIVE.load(Ordering::Relaxed) && down && vk == VK_ESCAPE as u32 {
+            ALTTAB_ACTIVE.store(false, Ordering::Relaxed);
+            let target = TARGET.load(Ordering::Relaxed);
+            if target != 0 {
+                PostMessageW(target as HWND, WM_ALTTAB_CANCEL, 0, 0);
+            }
+            return 1;
+        }
+        if down && vk == VK_TAB_CODE && WIN_VK.load(Ordering::Relaxed) == 0 {
+            let alt_down = (kb.flags & LLKHF_ALTDOWN) != 0;
+            let ctrl_down = (GetAsyncKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
+            if alt_down && !ctrl_down {
+                ALTTAB_ACTIVE.store(true, Ordering::Relaxed);
+                let shift = SHIFT_HELD.load(Ordering::Relaxed)
+                    || (GetAsyncKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
+                let target = TARGET.load(Ordering::Relaxed);
+                if target != 0 {
+                    PostMessageW(target as HWND, WM_ALTTAB_STEP, if shift { 1 } else { 0 }, 0);
+                }
+                return 1;
+            }
         }
 
         if is_win && down {

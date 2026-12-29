@@ -1058,13 +1058,23 @@ unsafe fn paint(hwnd: HWND, st: &AppState) {
         if d_count > 1 && is_hov {
             let dcr = desk_close_rect(dr, scale);
             let mut xr = dcr;
-            draw_text(dc, "×", &mut xr, font_item, th.text_dim, true);
+            let w_x = wide("×");
+            let old_f = SelectObject(dc, font_item as HGDIOBJ);
+            SetBkMode(dc, TRANSPARENT as i32);
+            SetTextColor(dc, th.text_dim);
+            DrawTextW(dc, w_x.as_ptr(), w_x.len() as i32 - 1, &mut xr, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+            SelectObject(dc, old_f);
         }
     }
     let new_hov = d_hover == 100;
     fill_round_rect(dc, &new_r, px(8.0), if new_hov { th.panel_hover } else { th.panel_tile });
     let mut nr = new_r;
-    draw_text(dc, "+ New desktop", &mut nr, font_item, if new_hov { th.text } else { th.text_dim }, true);
+    let w_new = wide("+ New desktop");
+    let old_f = SelectObject(dc, font_item as HGDIOBJ);
+    SetBkMode(dc, TRANSPARENT as i32);
+    SetTextColor(dc, if new_hov { th.text } else { th.text_dim });
+    DrawTextW(dc, w_new.as_ptr(), w_new.len() as i32 - 1, &mut nr, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+    SelectObject(dc, old_f);
 
     BitBlt(hdc, 0, 0, w, h, dc, 0, 0, SRCCOPY);
 

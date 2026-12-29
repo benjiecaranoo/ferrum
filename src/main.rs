@@ -10,6 +10,7 @@
 //! * a clock and bell that open the Notification Center + calendar flyout
 //! * pinned launchers and drag-to-reorder
 
+mod alttab;
 mod bar;
 mod canvas;
 mod clip;
@@ -776,6 +777,18 @@ unsafe extern "system" fn controller_wnd_proc(
             if ran.is_some() {
                 render_bars();
             }
+            0
+        }
+        winkey::WM_ALTTAB_STEP => {
+            let _ = state::try_with_state(|st| alttab::step(st, wparam != 0));
+            0
+        }
+        winkey::WM_ALTTAB_COMMIT => {
+            alttab::commit();
+            0
+        }
+        winkey::WM_ALTTAB_CANCEL => {
+            alttab::cancel();
             0
         }
         winkey::WM_WINKEY_WINX => {
