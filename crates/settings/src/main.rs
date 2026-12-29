@@ -1501,6 +1501,30 @@ unsafe fn load_installed_apps() -> Vec<(String, String, String)> {
     apps
 }
 
+fn last_update_label() -> String {
+    static CACHE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let out = std::process::Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    "$h=Get-HotFix|Sort-Object InstalledOn -Descending|Select-Object -First 1; if($h){$h.HotFixID + ' (' + $h.InstalledOn.ToString('yyyy-MM-dd') + ')'}",
+                ])
+                .output();
+            if let Ok(o) = out {
+                let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return format!("Last installed: {}", s);
+                }
+            }
+            "Check for OS & driver updates".to_string()
+        })
+        .clone()
+}
+
 unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
     let dark = is_dark_theme();
     let transp = transparency_enabled();
@@ -1525,7 +1549,7 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
             SettingCard { glyph: "\u{E7F4}", title: "Display".to_string(), subtitle: format!("{} × {} px  ·  {} Hz", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), current_refresh_hz()), toggle: None, action: CardAction::GoPage(Page::Display) },
             SettingCard { glyph: "\u{E71D}", title: "Installed apps".to_string(), subtitle: "Search & uninstall programs".to_string(), toggle: None, action: CardAction::GoPage(Page::Apps) },
             SettingCard { glyph: "\u{EA18}", title: "Privacy & security".to_string(), subtitle: "Permissions, Defender & backup".to_string(), toggle: None, action: CardAction::GoPage(Page::Security) },
-            SettingCard { glyph: "\u{E895}", title: "Windows Update".to_string(), subtitle: "Check for OS & driver updates".to_string(), toggle: None, action: CardAction::CheckUpdates },
+            SettingCard { glyph: "\u{E895}", title: "Windows Update".to_string(), subtitle: last_update_label(), toggle: None, action: CardAction::CheckUpdates },
         ],
         Page::Bluetooth => {
             let speed = mouse_speed();

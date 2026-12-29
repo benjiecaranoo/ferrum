@@ -475,17 +475,13 @@ impl Canvas {
                 self.blend_px(x, y, r, g, b, 1.0);
             }
         }
-        // Subtle precision top-edge specular sheen + soft rounded border rim
-        let sheen_a = if th.light { 0.45 } else { 0.14 };
-        self.blend_hline(
-            rect.left + corner,
-            rect.right - corner,
-            rect.top + 1,
-            rgb(255, 255, 255),
-            sheen_a,
-        );
-        let rim_a = if th.light { 0.14 } else { 0.12 };
-        self.stroke_round_rect_aa(rect, corner, th.bar_top_border, rim_a);
+        // Refined Apple Liquid Glass surface: subtle cool-ice wash + razor-thin
+        // optical rounded rim matching the Triple-Island taskbar.
+        let ice = rgb(242, 246, 255);
+        let wash_a = if th.light { 0.14 } else { 0.045 };
+        self.blend_round_rect(rect, corner, ice, wash_a);
+        let rim_a = if th.light { 0.36 } else { 0.20 };
+        self.stroke_round_rect_aa(rect, corner, ice, rim_a);
     }
 
     /// Push the canvas onto the screen at the given window position.

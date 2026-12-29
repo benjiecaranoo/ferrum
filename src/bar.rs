@@ -1378,11 +1378,16 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         // cool subtle glass wash, true full-capsule curvature, and a delicate
         // razor-thin optical rim (no boxy horizontal step lines).
         let ice = crate::util::rgb(242, 246, 255);
-        let rim_a = if th.light { 0.42 } else { 0.22 };
+        let base_rim_a = if th.light { 0.42 } else { 0.22 };
+        let hov_rim_a = if th.light { 0.56 } else { 0.34 };
         let wash_a = if th.light { 0.18 } else { 0.08 };
-        for isl in [&left_island, &dock_pill, &right_island] {
-            canvas.blend_round_rect(isl, px(20), ice, wash_a);
-            canvas.stroke_round_rect_aa(isl, px(20), ice, rim_a);
+        let cur_hov = st.bars[index].hover;
+        let left_hov = matches!(cur_hov, Hover::Start | Hover::Search | Hover::TaskView);
+        let center_hov = matches!(cur_hov, Hover::Entry(_));
+        let right_hov = matches!(cur_hov, Hover::Chevron | Hover::InlineTray(_) | Hover::Quick | Hover::Clock | Hover::Bell);
+        for (isl, is_h) in [(&left_island, left_hov), (&dock_pill, center_hov), (&right_island, right_hov)] {
+            canvas.blend_round_rect(isl, px(20), ice, if is_h { wash_a + 0.03 } else { wash_a });
+            canvas.stroke_round_rect_aa(isl, px(20), ice, if is_h { hov_rim_a } else { base_rim_a });
         }
     } else if dock_mode {
         // macOS Floating Dock glass capsule rim + subtle vertical divider
