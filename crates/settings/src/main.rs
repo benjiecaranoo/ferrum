@@ -1176,6 +1176,7 @@ unsafe fn paint(hwnd: HWND) {
     let f_icon = make_font(16, 400, "Segoe Fluent Icons");
     let f_side_icon = make_font(14, 400, "Segoe Fluent Icons");
     let f_chev = make_font(11, 400, "Segoe Fluent Icons");
+    let f_avatar = make_font(19, 600, "Segoe UI Variable Text");
 
     STATE.with(|s| {
         let s = s.borrow();
@@ -1198,7 +1199,7 @@ unsafe fn paint(hwnd: HWND) {
         );
         DeleteObject(sbr as HGDIOBJ);
 
-        // User avatar + name
+        // User avatar + name (aligned with sidebar search & items)
         let initial = s
             .info
             .user
@@ -1207,17 +1208,22 @@ unsafe fn paint(hwnd: HWND) {
             .map(|c| c.to_uppercase().to_string())
             .unwrap_or_else(|| "U".to_string());
         let av = RECT {
-            left: 16,
+            left: 14,
             top: 16,
-            right: 58,
-            bottom: 58,
+            right: 54,
+            bottom: 56,
         };
-        round_fill(mem, &av, 21, pal.accent, None);
+        round_fill(mem, &av, 20, pal.accent, None);
         draw_text(
             mem,
             &initial,
-            &av,
-            f_title,
+            &RECT {
+                left: av.left,
+                top: av.top - 1,
+                right: av.right,
+                bottom: av.bottom,
+            },
+            f_avatar,
             rgb(255, 255, 255),
             DT_SINGLELINE | DT_VCENTER | DT_CENTER,
         );
@@ -1225,23 +1231,23 @@ unsafe fn paint(hwnd: HWND) {
             mem,
             &s.info.user,
             &RECT {
-                left: 70,
+                left: 66,
                 top: 18,
-                right: SIDEBAR_W - 12,
-                bottom: 38,
+                right: SIDEBAR_W - 14,
+                bottom: 36,
             },
             f_semi,
             pal.text,
-            DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
         );
         draw_text(
             mem,
             &s.info.pc_name,
             &RECT {
-                left: 70,
-                top: 37,
-                right: SIDEBAR_W - 12,
-                bottom: 55,
+                left: 66,
+                top: 36,
+                right: SIDEBAR_W - 14,
+                bottom: 54,
             },
             f_sm,
             pal.dim,
@@ -1546,7 +1552,7 @@ unsafe fn paint(hwnd: HWND) {
     });
 
     BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
-    for f in [f_title, f_semi, f_ui, f_sm, f_icon, f_side_icon, f_chev] {
+    for f in [f_title, f_semi, f_ui, f_sm, f_icon, f_side_icon, f_chev, f_avatar] {
         DeleteObject(f as HGDIOBJ);
     }
     SelectObject(mem, old_bmp);
