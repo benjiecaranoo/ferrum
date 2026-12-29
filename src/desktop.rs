@@ -60,6 +60,22 @@ const CMD_PASTE_ITEM: usize = 23;
 const CMD_PROPERTIES: usize = 24;
 const CMD_NEW_TXT: usize = 25;
 const CMD_EMPTY_RB: usize = 26;
+const CMD_NEXT_BG: usize = 27;
+const CMD_TASKBAR_SETTINGS: usize = 28;
+const CMD_SELECT_ALL: usize = 29;
+const CMD_AUTO_ARRANGE: usize = 30;
+const CMD_NEW_SHORTCUT: usize = 31;
+const CMD_NEW_BMP: usize = 32;
+const CMD_NEW_RTF: usize = 33;
+const CMD_NEW_ZIP: usize = 34;
+const CMD_RUN_ADMIN: usize = 35;
+const CMD_CREATE_SHORTCUT: usize = 36;
+const CMD_ZIP: usize = 37;
+const CMD_EXTRACT: usize = 38;
+const CMD_MANAGE_PC: usize = 39;
+const CMD_PC_PROPS: usize = 40;
+const CMD_RB_PROPS: usize = 41;
+const CMD_OPEN_TERM_ITEM: usize = 42;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ItemKind {
@@ -132,6 +148,7 @@ struct DeskState {
     sort: SortMode,
     icon_size: IconSize,
     show_icons: bool,
+    auto_arrange: bool,
     // Drag-to-rearrange
     dragging_idx: Option<usize>,
     drag_start: (i32, i32),
@@ -162,6 +179,7 @@ thread_local! {
         sort: SortMode::Name,
         icon_size: IconSize::Medium,
         show_icons: true,
+        auto_arrange: false,
         dragging_idx: None,
         drag_start: (0, 0),
         drag_cur: (0, 0),
@@ -704,26 +722,140 @@ unsafe fn paint(hwnd: HWND) {
     EndPaint(hwnd, &ps);
 }
 
+unsafe fn cycle_next_wallpaper(hwnd: HWND) {
+    let root = PathBuf::from("C:\\Windows\\Web\\Wallpaper");
+    fn walk(dir: &Path, acc: &mut Vec<PathBuf>) {
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if p.is_dir() {
+                    walk(&p, acc);
+                } else if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+                    if ext.eq_ignore_ascii_case("jpg")
+                        || ext.eq_ignore_ascii_case("jpeg")
+                        || ext.eq_ignore_ascii_case("png")
+                    {
+                        acc.push(p);
+                    }
+                }
+            }
+        }
+    }
+    let mut list = Vec::new();
+    walk(&root, &mut list);
+    if list.is_empty() {
+        return;
+    }
+    list.sort();
+    let cur = read_wallpaper_path()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+        .unwrap_or_default();
+    let cur_idx = list
+        .iter()
+        .position(|p| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().eq_ignore_ascii_case(&cur))
+                .unwrap_or(false)
+        })
+        .unwrap_or(list.len() - 1);
+    let next = &list[(cur_idx + 1) % list.len()];
+    let wpath = wide(&next.to_string_lossy());
+    SystemParametersInfoW(
+        SPI_SETDESKWALLPAPER,
+        0,
+        wpath.as_ptr() as *mut _,
+        SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+    );
+    reload_all(hwnd, true);
+}
+
+unsafe fn open_terminal_in(dir: &Path) {
+    let mut clean = dir.to_string_lossy().to_string();
+    if let Some(stripped) = clean.strip_prefix("\\\\?\\") {
+        clean = stripped.to_string();
+    }
+    while clean.len() > 3 && clean.ends_with('\\') {
+        clean.pop();
+    }
+    let wt_arg = if clean.ends_with('\\') {
+        format!("-w 0 nt -d \"{}.\"", clean)
+    } else {
+        format!("-w 0 nt -d \"{}\"", clean)
+    };
+    let rc = ShellExecuteW(
+        null_mut(),
+        wide("open").as_ptr(),
+        wide("wt.exe").as_ptr(),
+        wide(&wt_arg).as_ptr(),
+        null_mut(),
+        SW_SHOWNORMAL,
+    ) as isize;
+    if rc <= 32 {
+        let escaped = clean.replace('\'', "''");
+        let ps_arg = format!("-NoExit -Command \"Set-Location -LiteralPath '{}'\"", escaped);
+        ShellExecuteW(
+            null_mut(),
+            wide("open").as_ptr(),
+            wide("powershell.exe").as_ptr(),
+            wide(&ps_arg).as_ptr(),
+            null_mut(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
 unsafe fn show_menu(hwnd: HWND, idx: Option<usize>) {
     let menu = CreatePopupMenu();
     if menu.is_null() { return; }
-    let (show_icons, icon_size, has_clip) = DESK.with(|d| { let d = d.borrow(); (d.show_icons, d.icon_size, d.clip.is_some()) });
-    let kind_opt = idx.and_then(|i| DESK.with(|d| d.borrow().items.get(i).map(|it| it.kind)));
+    let (show_icons, auto_arrange, icon_size, sort_mode, has_clip) = DESK.with(|d| {
+        let d = d.borrow();
+        (d.show_icons, d.auto_arrange, d.icon_size, d.sort, d.clip.is_some())
+    });
+    let item_meta = idx.and_then(|i| {
+        DESK.with(|d| {
+            d.borrow().items.get(i).map(|it| (it.kind, it.path.clone(), it.is_dir, it.raw_name.clone()))
+        })
+    });
 
-    if let Some(kind) = kind_opt {
+    if let Some((kind, ref path, is_dir, _)) = item_meta {
         AppendMenuW(menu, MF_STRING, CMD_OPEN, wide("Open").as_ptr());
         if kind == ItemKind::RecycleBin {
-            AppendMenuW(menu, MF_STRING, CMD_EMPTY_RB, wide("Empty Recycle Bin").as_ptr());
+            let empty_flag = if recycle_bin_nonempty() { 0 } else { MF_GRAYED };
+            AppendMenuW(menu, MF_STRING | empty_flag, CMD_EMPTY_RB, wide("Empty Recycle Bin").as_ptr());
+            AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+            AppendMenuW(menu, MF_STRING, CMD_RB_PROPS, wide("Properties").as_ptr());
+        } else if kind == ItemKind::ThisPc {
+            AppendMenuW(menu, MF_STRING, CMD_MANAGE_PC, wide("Manage").as_ptr());
+            AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+            AppendMenuW(menu, MF_STRING, CMD_PC_PROPS, wide("Properties").as_ptr());
         } else if kind == ItemKind::File {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if is_dir {
+                AppendMenuW(menu, MF_STRING, CMD_OPEN_TERM_ITEM, wide("Open in Terminal").as_ptr());
+            }
+            if matches!(ext.as_str(), "exe" | "bat" | "cmd" | "ps1" | "lnk" | "msi") {
+                AppendMenuW(menu, MF_STRING, CMD_RUN_ADMIN, wide("Run as administrator").as_ptr());
+            }
             AppendMenuW(menu, MF_STRING, CMD_OPEN_LOC, wide("Open folder in Ferrum Files").as_ptr());
             AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
-            AppendMenuW(menu, MF_STRING, CMD_COPY_ITEM, wide("Copy  (Ctrl+C)").as_ptr());
-            AppendMenuW(menu, MF_STRING, CMD_CUT_ITEM, wide("Cut  (Ctrl+X)").as_ptr());
-            AppendMenuW(menu, MF_STRING, CMD_COPY_PATH, wide("Copy path").as_ptr());
-            AppendMenuW(menu, MF_STRING, CMD_RENAME, wide("Rename  (F2)").as_ptr());
-            AppendMenuW(menu, MF_STRING, CMD_DELETE, wide("Move to Recycle Bin  (Del)").as_ptr());
+            AppendMenuW(menu, MF_STRING, CMD_CUT_ITEM, wide("Cut\tCtrl+X").as_ptr());
+            AppendMenuW(menu, MF_STRING, CMD_COPY_ITEM, wide("Copy\tCtrl+C").as_ptr());
+            AppendMenuW(menu, MF_STRING, CMD_COPY_PATH, wide("Copy as path").as_ptr());
+            AppendMenuW(menu, MF_STRING, CMD_CREATE_SHORTCUT, wide("Create shortcut").as_ptr());
+            AppendMenuW(menu, MF_STRING, CMD_RENAME, wide("Rename\tF2").as_ptr());
+            AppendMenuW(menu, MF_STRING, CMD_DELETE, wide("Delete\tDel").as_ptr());
             AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
-            AppendMenuW(menu, MF_STRING, CMD_PROPERTIES, wide("Properties  (Alt+Enter)").as_ptr());
+            if ext == "zip" {
+                AppendMenuW(menu, MF_STRING, CMD_EXTRACT, wide("Extract All…").as_ptr());
+            } else {
+                AppendMenuW(menu, MF_STRING, CMD_ZIP, wide("Compress to ZIP file").as_ptr());
+            }
+            AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+            AppendMenuW(menu, MF_STRING, CMD_PROPERTIES, wide("Properties\tAlt+Enter").as_ptr());
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
     } else {
@@ -732,32 +864,49 @@ unsafe fn show_menu(hwnd: HWND, idx: Option<usize>) {
         AppendMenuW(view_m, MF_STRING | if icon_size == IconSize::Medium { MF_CHECKED } else { 0 }, CMD_ICON_MED, wide("Medium icons").as_ptr());
         AppendMenuW(view_m, MF_STRING | if icon_size == IconSize::Small { MF_CHECKED } else { 0 }, CMD_ICON_SMALL, wide("Small icons").as_ptr());
         AppendMenuW(view_m, MF_SEPARATOR, 0, null_mut());
+        AppendMenuW(view_m, MF_STRING | if auto_arrange { MF_CHECKED } else { 0 }, CMD_AUTO_ARRANGE, wide("Auto arrange icons").as_ptr());
         AppendMenuW(view_m, MF_STRING | if show_icons { MF_CHECKED } else { 0 }, CMD_TOGGLE_ICONS, wide("Show desktop icons").as_ptr());
         AppendMenuW(menu, MF_POPUP, view_m as usize, wide("View").as_ptr());
 
         let sort_m = CreatePopupMenu();
-        AppendMenuW(sort_m, MF_STRING, CMD_SORT_NAME, wide("Name").as_ptr());
-        AppendMenuW(sort_m, MF_STRING, CMD_SORT_TYPE, wide("Type").as_ptr());
-        AppendMenuW(sort_m, MF_STRING, CMD_SORT_DATE, wide("Date modified").as_ptr());
-        AppendMenuW(sort_m, MF_STRING, CMD_SORT_SIZE, wide("Size").as_ptr());
+        AppendMenuW(sort_m, MF_STRING | if sort_mode == SortMode::Name { MF_CHECKED } else { 0 }, CMD_SORT_NAME, wide("Name").as_ptr());
+        AppendMenuW(sort_m, MF_STRING | if sort_mode == SortMode::Size { MF_CHECKED } else { 0 }, CMD_SORT_SIZE, wide("Size").as_ptr());
+        AppendMenuW(sort_m, MF_STRING | if sort_mode == SortMode::Type { MF_CHECKED } else { 0 }, CMD_SORT_TYPE, wide("Item type").as_ptr());
+        AppendMenuW(sort_m, MF_STRING | if sort_mode == SortMode::Date { MF_CHECKED } else { 0 }, CMD_SORT_DATE, wide("Date modified").as_ptr());
         AppendMenuW(sort_m, MF_SEPARATOR, 0, null_mut());
         AppendMenuW(sort_m, MF_STRING, CMD_RESET_LAYOUT, wide("Reset icon positions").as_ptr());
         AppendMenuW(menu, MF_POPUP, sort_m as usize, wide("Sort by").as_ptr());
-        if has_clip {
-            AppendMenuW(menu, MF_STRING, CMD_PASTE_ITEM, wide("Paste  (Ctrl+V)").as_ptr());
-        }
+
+        AppendMenuW(menu, MF_STRING, CMD_REFRESH, wide("Refresh\tF5").as_ptr());
+        AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+        AppendMenuW(
+            menu,
+            MF_STRING | if has_clip { 0 } else { MF_GRAYED },
+            CMD_PASTE_ITEM,
+            wide("Paste\tCtrl+V").as_ptr(),
+        );
+        AppendMenuW(menu, MF_STRING, CMD_SELECT_ALL, wide("Select all\tCtrl+A").as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
     }
+
     let new_m = CreatePopupMenu();
     AppendMenuW(new_m, MF_STRING, CMD_NEW_FOLDER, wide("Folder").as_ptr());
+    AppendMenuW(new_m, MF_STRING, CMD_NEW_SHORTCUT, wide("Shortcut").as_ptr());
+    AppendMenuW(new_m, MF_SEPARATOR, 0, null_mut());
+    AppendMenuW(new_m, MF_STRING, CMD_NEW_BMP, wide("Bitmap image").as_ptr());
+    AppendMenuW(new_m, MF_STRING, CMD_NEW_RTF, wide("Rich Text Document").as_ptr());
     AppendMenuW(new_m, MF_STRING, CMD_NEW_TXT, wide("Text Document").as_ptr());
+    AppendMenuW(new_m, MF_STRING, CMD_NEW_ZIP, wide("Compressed (zipped) Folder").as_ptr());
     AppendMenuW(menu, MF_POPUP, new_m as usize, wide("New").as_ptr());
-    AppendMenuW(menu, MF_STRING, CMD_FILES, wide("Open Ferrum Files").as_ptr());
-    AppendMenuW(menu, MF_STRING, CMD_TERMINAL, wide("Open terminal here").as_ptr());
+
     AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
-    AppendMenuW(menu, MF_STRING, CMD_REFRESH, wide("Refresh  (F5)").as_ptr());
+    AppendMenuW(menu, MF_STRING, CMD_TERMINAL, wide("Open in Terminal").as_ptr());
+    AppendMenuW(menu, MF_STRING, CMD_FILES, wide("Open Ferrum Files").as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
     AppendMenuW(menu, MF_STRING, CMD_DISPLAY, wide("Display settings").as_ptr());
     AppendMenuW(menu, MF_STRING, CMD_WALLPAPER, wide("Personalize").as_ptr());
+    AppendMenuW(menu, MF_STRING, CMD_NEXT_BG, wide("Next desktop background").as_ptr());
+    AppendMenuW(menu, MF_STRING, CMD_TASKBAR_SETTINGS, wide("Taskbar settings").as_ptr());
 
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
@@ -766,13 +915,52 @@ unsafe fn show_menu(hwnd: HWND, idx: Option<usize>) {
     PostMessageW(hwnd, WM_NULL, 0, 0);
     DestroyMenu(menu);
 
-    let item_info = idx.and_then(|i| DESK.with(|d| d.borrow().items.get(i).map(|it| (it.kind, it.path.clone(), it.is_dir, it.raw_name.clone()))));
+    let item_info = item_meta;
+    let desktop_dir = || {
+        std::env::var("USERPROFILE")
+            .map(|p| PathBuf::from(p).join("Desktop"))
+            .unwrap_or_else(|_| PathBuf::from("C:\\"))
+    };
     match cmd {
         CMD_OPEN => if let Some(i) = idx { open_item_at(i); },
+        CMD_OPEN_TERM_ITEM => if let Some((ItemKind::File, p, true, _)) = item_info {
+            open_terminal_in(&p);
+        },
+        CMD_RUN_ADMIN => if let Some((ItemKind::File, p, _, _)) = item_info {
+            ShellExecuteW(
+                hwnd,
+                wide("runas").as_ptr(),
+                wide(&p.to_string_lossy()).as_ptr(),
+                null_mut(),
+                p.parent().map(|d| wide(&d.to_string_lossy())).as_ref().map(|v| v.as_ptr()).unwrap_or(null_mut()),
+                SW_SHOWNORMAL,
+            );
+        },
         CMD_EMPTY_RB => {
             let _ = SHEmptyRecycleBinW(hwnd, null_mut(), SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND);
             reload_all(hwnd, false);
         },
+        CMD_RB_PROPS => {
+            ShellExecuteW(
+                hwnd,
+                wide("open").as_ptr(),
+                wide("explorer.exe").as_ptr(),
+                wide("shell:::{645FF040-5081-101B-9F08-00AA002F954E}").as_ptr(),
+                null_mut(),
+                SW_SHOWNORMAL,
+            );
+        },
+        CMD_MANAGE_PC => {
+            ShellExecuteW(
+                hwnd,
+                wide("open").as_ptr(),
+                wide("mmc.exe").as_ptr(),
+                wide("compmgmt.msc").as_ptr(),
+                null_mut(),
+                SW_SHOWNORMAL,
+            );
+        },
+        CMD_PC_PROPS => crate::util::open_settings(Some("about")),
         CMD_COPY_ITEM | CMD_CUT_ITEM => {
             let paths: Vec<PathBuf> = DESK.with(|d| d.borrow().selected.iter().filter_map(|&i| d.borrow().items.get(i).filter(|it| it.kind == ItemKind::File).map(|it| it.path.clone())).collect());
             if !paths.is_empty() {
@@ -780,6 +968,66 @@ unsafe fn show_menu(hwnd: HWND, idx: Option<usize>) {
             }
         },
         CMD_PASTE_ITEM => paste_desktop(hwnd),
+        CMD_SELECT_ALL => {
+            DESK.with(|d| {
+                let mut d = d.borrow_mut();
+                d.selected.clear();
+                for i in 0..d.items.len() {
+                    d.selected.insert(i);
+                }
+            });
+            InvalidateRect(hwnd, null_mut(), FALSE);
+        },
+        CMD_CREATE_SHORTCUT => if let Some((ItemKind::File, p, _, raw)) = item_info {
+            let dir = desktop_dir();
+            let stem = Path::new(&raw).file_stem().and_then(|s| s.to_str()).unwrap_or(&raw);
+            let mut lnk = dir.join(format!("{} - Shortcut.lnk", stem));
+            let mut n = 2;
+            while lnk.exists() {
+                lnk = dir.join(format!("{} - Shortcut ({}).lnk", stem, n));
+                n += 1;
+            }
+            let ps = format!(
+                "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}');$s.TargetPath='{}';$s.Save()",
+                lnk.to_string_lossy().replace('\'', "''"),
+                p.to_string_lossy().replace('\'', "''"),
+            );
+            let _ = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+                .spawn();
+            reload_all(hwnd, false);
+        },
+        CMD_ZIP => if let Some((ItemKind::File, p, _, raw)) = item_info {
+            let parent = p.parent().unwrap_or_else(|| Path::new("C:\\"));
+            let stem = Path::new(&raw).file_stem().and_then(|s| s.to_str()).unwrap_or(&raw);
+            let mut out = parent.join(format!("{}.zip", stem));
+            let mut n = 2;
+            while out.exists() {
+                out = parent.join(format!("{} ({}).zip", stem, n));
+                n += 1;
+            }
+            let _ = std::process::Command::new("tar.exe")
+                .args(["-a", "-c", "-f"])
+                .arg(&out)
+                .arg("-C")
+                .arg(parent)
+                .arg(p.file_name().unwrap_or_default())
+                .status();
+            reload_all(hwnd, false);
+        },
+        CMD_EXTRACT => if let Some((ItemKind::File, p, _, raw)) = item_info {
+            let parent = p.parent().unwrap_or_else(|| Path::new("C:\\"));
+            let stem = Path::new(&raw).file_stem().and_then(|s| s.to_str()).unwrap_or("Extracted");
+            let dest = parent.join(stem);
+            let _ = std::fs::create_dir_all(&dest);
+            let _ = std::process::Command::new("tar.exe")
+                .args(["-xf"])
+                .arg(&p)
+                .arg("-C")
+                .arg(&dest)
+                .status();
+            reload_all(hwnd, false);
+        },
         CMD_PROPERTIES => if let Some((ItemKind::File, p, _, _)) = item_info {
             let _ = SHObjectProperties(hwnd, SHOP_FILEPATH as u32, wide(&p.to_string_lossy()).as_ptr(), null_mut());
         },
@@ -801,6 +1049,17 @@ unsafe fn show_menu(hwnd: HWND, idx: Option<usize>) {
         CMD_ICON_SMALL => { DESK.with(|d| d.borrow_mut().icon_size = IconSize::Small); InvalidateRect(hwnd, null_mut(), FALSE); },
         CMD_ICON_MED => { DESK.with(|d| d.borrow_mut().icon_size = IconSize::Medium); InvalidateRect(hwnd, null_mut(), FALSE); },
         CMD_ICON_LARGE => { DESK.with(|d| d.borrow_mut().icon_size = IconSize::Large); InvalidateRect(hwnd, null_mut(), FALSE); },
+        CMD_AUTO_ARRANGE => {
+            DESK.with(|d| {
+                let mut d = d.borrow_mut();
+                d.auto_arrange = !d.auto_arrange;
+                if d.auto_arrange {
+                    d.layout.clear();
+                    save_layout(&d.layout);
+                }
+            });
+            reload_all(hwnd, false);
+        },
         CMD_TOGGLE_ICONS => { DESK.with(|d| { let mut d = d.borrow_mut(); d.show_icons = !d.show_icons; }); InvalidateRect(hwnd, null_mut(), FALSE); },
         CMD_SORT_NAME | CMD_SORT_TYPE | CMD_SORT_DATE | CMD_SORT_SIZE => {
             let mode = match cmd { CMD_SORT_TYPE => SortMode::Type, CMD_SORT_DATE => SortMode::Date, CMD_SORT_SIZE => SortMode::Size, _ => SortMode::Name };
@@ -812,29 +1071,67 @@ unsafe fn show_menu(hwnd: HWND, idx: Option<usize>) {
             reload_all(hwnd, false);
         },
         CMD_FILES => crate::launch_winrust_explorer(),
-        CMD_TERMINAL => if let Ok(profile) = std::env::var("USERPROFILE") {
-            let d = format!("{}\\Desktop", profile);
-            ShellExecuteW(null_mut(), wide("open").as_ptr(), wide("cmd.exe").as_ptr(), null_mut(), wide(&d).as_ptr(), SW_SHOWNORMAL);
-        },
-        CMD_NEW_FOLDER => if let Ok(profile) = std::env::var("USERPROFILE") {
-            let dir = PathBuf::from(profile).join("Desktop");
+        CMD_TERMINAL => open_terminal_in(&desktop_dir()),
+        CMD_NEW_FOLDER => {
+            let dir = desktop_dir();
             let mut name = "New folder".to_string();
             let mut n = 2;
             while dir.join(&name).exists() { name = format!("New folder ({})", n); n += 1; }
             let _ = std::fs::create_dir(dir.join(&name));
             reload_all(hwnd, false);
         },
-        CMD_NEW_TXT => if let Ok(profile) = std::env::var("USERPROFILE") {
-            let dir = PathBuf::from(profile).join("Desktop");
+        CMD_NEW_SHORTCUT => {
+            let dir = desktop_dir();
+            let arg = format!("appwiz.cpl,NewLinkHere {}\\", dir.to_string_lossy().trim_end_matches('\\'));
+            ShellExecuteW(hwnd, wide("open").as_ptr(), wide("rundll32.exe").as_ptr(), wide(&arg).as_ptr(), null_mut(), SW_SHOWNORMAL);
+        },
+        CMD_NEW_TXT => {
+            let dir = desktop_dir();
             let mut name = "New Text Document.txt".to_string();
             let mut n = 2;
             while dir.join(&name).exists() { name = format!("New Text Document ({}).txt", n); n += 1; }
             let _ = std::fs::write(dir.join(&name), "");
             reload_all(hwnd, false);
         },
+        CMD_NEW_RTF => {
+            let dir = desktop_dir();
+            let mut name = "New Rich Text Document.rtf".to_string();
+            let mut n = 2;
+            while dir.join(&name).exists() { name = format!("New Rich Text Document ({}).rtf", n); n += 1; }
+            let _ = std::fs::write(dir.join(&name), "{\\rtf1\\ansi}");
+            reload_all(hwnd, false);
+        },
+        CMD_NEW_BMP => {
+            let dir = desktop_dir();
+            let mut name = "New Bitmap image.bmp".to_string();
+            let mut n = 2;
+            while dir.join(&name).exists() { name = format!("New Bitmap image ({}).bmp", n); n += 1; }
+            // Minimal valid 1x1 24-bit BMP header (58 bytes)
+            let bmp: [u8; 58] = [
+                0x42, 0x4D, 0x3A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x36, 0x00, 0x00, 0x00,
+                0x28, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00,
+                0x18, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0xFF, 0xFF, 0xFF, 0x00,
+            ];
+            let _ = std::fs::write(dir.join(&name), bmp);
+            reload_all(hwnd, false);
+        },
+        CMD_NEW_ZIP => {
+            let dir = desktop_dir();
+            let mut name = "New Compressed (zipped) Folder.zip".to_string();
+            let mut n = 2;
+            while dir.join(&name).exists() { name = format!("New Compressed (zipped) Folder ({}).zip", n); n += 1; }
+            // Empty ZIP End-of-Central-Directory record (22 bytes)
+            let zip: [u8; 22] = [0x50, 0x4B, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            let _ = std::fs::write(dir.join(&name), zip);
+            reload_all(hwnd, false);
+        },
         CMD_REFRESH => reload_all(hwnd, true),
-        CMD_DISPLAY => crate::util::open_uri("ms-settings:display"),
-        CMD_WALLPAPER => crate::util::open_uri("ms-settings:personalization-background"),
+        CMD_DISPLAY => crate::util::open_settings(Some("display")),
+        CMD_WALLPAPER => crate::util::open_settings(Some("personalization")),
+        CMD_NEXT_BG => cycle_next_wallpaper(hwnd),
+        CMD_TASKBAR_SETTINGS => crate::util::open_settings(Some("ferrum")),
         _ => {}
     }
 }
