@@ -62,7 +62,7 @@ const HIT_PIN: i32 = -8;
 const HIT_CARD_BASE: i32 = -20; // -20..-24 for CPU, MEM, DISK, NET, GPU
 const HIT_COL_BASE: i32 = -30;  // -30..-34 for Name, PID, CPU, Mem, Thr
 
-const ROW_H: i32 = 30;
+const ROW_H: i32 = 32;
 const HDR_H: i32 = 96;
 const TBL_HDR_H: i32 = 28;
 const FOOTER_H: i32 = 48;
@@ -790,7 +790,7 @@ fn card_rect(w: i32, i: i32) -> RECT {
 }
 
 fn col_bounds(w: i32) -> (i32, i32, i32, i32) {
-    (w - 310, w - 236, w - 162, w - 74)
+    (w - 348, w - 266, w - 184, w - 82)
 }
 
 fn footer_rects(w: i32, h: i32) -> (RECT, RECT, RECT, RECT, RECT, RECT) {
@@ -1014,8 +1014,8 @@ unsafe fn paint(hwnd: HWND) {
                 }
                 1 => {
                     draw_text(mem, &format!("MEM · {}", d.procs.len()), &RECT { left: c.left + 10, top: c.top + 7, right: c.right - 10, bottom: c.top + 23 }, f_title, pal.dim, DT_SINGLELINE | DT_LEFT);
-                    draw_text(mem, &format!("{}%", d.ram_pct), &RECT { left: c.left + 10, top: c.top + 24, right: c.left + 64, bottom: c.bottom - 16 }, f_big, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-                    draw_text(mem, &format!("{:.1}/{:.0}G", d.ram_used_gb, d.ram_total_gb), &RECT { left: c.left + 58, top: c.top + 26, right: c.right - 10, bottom: c.bottom - 16 }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                    draw_text(mem, &format!("{}%", d.ram_pct), &RECT { left: c.left + 10, top: c.top + 24, right: c.left + 64, bottom: c.bottom - 18 }, f_big, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                    draw_text(mem, &format!("{:.1}/{:.0}G", d.ram_used_gb, d.ram_total_gb), &RECT { left: c.left + 58, top: c.top + 24, right: c.right - 10, bottom: c.bottom - 18 }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
                     let rtrack = RECT { left: c.left + 10, top: c.bottom - 14, right: c.right - 10, bottom: c.bottom - 8 };
                     round_rect_fill(mem, &rtrack, 3, pal.bar_bg, None);
                     let fw = ((rtrack.right - rtrack.left) as f32 * (d.ram_pct as f32 / 100.0)).round() as i32;
@@ -1029,8 +1029,8 @@ unsafe fn paint(hwnd: HWND) {
                 3 => {
                     let nm = d.net_hist.iter().copied().fold(1.0f64, f64::max);
                     draw_text(mem, &format!("NET  ↓{:.1} ↑{:.1}", d.net_down_mbps, d.net_up_mbps), &RECT { left: c.left + 10, top: c.top + 7, right: c.right - 6, bottom: c.top + 23 }, f_title, pal.dim, DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS);
-                    draw_text(mem, &format!("{:.1}", d.net_mbps), &RECT { left: c.left + 10, top: c.top + 24, right: c.left + 68, bottom: c.bottom - 18 }, f_big, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-                    draw_text(mem, "Mbps", &RECT { left: c.left + 10, top: c.bottom - 19, right: c.left + 68, bottom: c.bottom - 5 }, f_title, pal.net, DT_SINGLELINE | DT_LEFT);
+                    draw_text(mem, &format!("{:.1}", d.net_mbps), &RECT { left: c.left + 10, top: c.top + 24, right: c.left + 68, bottom: c.bottom - 20 }, f_big, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                    draw_text(mem, "Mbps", &RECT { left: c.left + 10, top: c.bottom - 19, right: c.left + 68, bottom: c.bottom - 6 }, f_title, pal.net, DT_SINGLELINE | DT_LEFT);
                     draw_area_graph(mem, &sp_r, &d.net_hist, nm, pal.net, fill, None, 2);
                 }
                 _ => {
@@ -1148,11 +1148,11 @@ unsafe fn paint(hwnd: HWND) {
                 let hcol = |c: SortCol, idx: i32| {
                     if d.sort_col == c { pal.accent } else if d.hover == HIT_COL_BASE - idx { pal.text } else { pal.dim }
                 };
-                draw_text(mem, &hdr_label("Name", SortCol::Name), &RECT { left: 26, top: th_top, right: col_pid, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Name, 0), DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-                draw_text(mem, &hdr_label("PID", SortCol::Pid), &RECT { left: col_pid, top: th_top, right: col_cpu, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Pid, 1), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-                draw_text(mem, &hdr_label("CPU", SortCol::Cpu), &RECT { left: col_cpu, top: th_top, right: col_ram, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Cpu, 2), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-                draw_text(mem, &hdr_label("Memory", SortCol::Ram), &RECT { left: col_ram, top: th_top, right: col_thr, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Ram, 3), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-                draw_text(mem, &hdr_label("Threads", SortCol::Threads), &RECT { left: col_thr, top: th_top, right: w - 22, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Threads, 4), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                draw_text(mem, &hdr_label("Name", SortCol::Name), &RECT { left: 28, top: th_top, right: col_pid - 8, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Name, 0), DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                draw_text(mem, &hdr_label("PID", SortCol::Pid), &RECT { left: col_pid, top: th_top, right: col_cpu - 8, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Pid, 1), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                draw_text(mem, &hdr_label("CPU", SortCol::Cpu), &RECT { left: col_cpu, top: th_top, right: col_ram - 8, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Cpu, 2), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                draw_text(mem, &hdr_label("Memory", SortCol::Ram), &RECT { left: col_ram, top: th_top, right: col_thr - 8, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Ram, 3), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                draw_text(mem, &hdr_label("Threads", SortCol::Threads), &RECT { left: col_thr, top: th_top, right: w - 24, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Threads, 4), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
 
                 let list_top = HDR_H + TBL_HDR_H;
                 let list_bot = h - FOOTER_H;
@@ -1174,14 +1174,14 @@ unsafe fn paint(hwnd: HWND) {
                     } else if slot % 2 == 1 {
                         round_rect_fill(mem, &r_row, 4, pal.row_alt, None);
                     }
-                    let bar_w = (68.0 * (p.ram_mb / max_ram).clamp(0.0, 1.0) as f32).round() as i32;
+                    let bar_w = (76.0 * (p.ram_mb / max_ram).clamp(0.0, 1.0) as f32).round() as i32;
                     if bar_w > 2 {
-                        round_rect_fill(mem, &RECT { left: col_thr - 6 - bar_w, top: bot - 2, right: col_thr - 6, bottom: bot }, 1, pal.accent, None);
+                        round_rect_fill(mem, &RECT { left: col_thr - 8 - bar_w, top: bot - 3, right: col_thr - 8, bottom: bot - 1 }, 1, pal.accent, None);
                     }
-                    draw_text(mem, &p.name, &RECT { left: 28, top, right: col_pid - 6, bottom: bot }, if is_sel { f_semi } else { f_body }, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
-                    draw_text(mem, &format!("{}", p.pid), &RECT { left: col_pid, top, right: col_cpu - 6, bottom: bot }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-                    draw_text(mem, &format!("{:.1}%", p.cpu_pct), &RECT { left: col_cpu, top, right: col_ram - 6, bottom: bot }, f_mono, if p.cpu_pct >= 5.0 { pal.accent } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-                    draw_text(mem, &format!("{:.1} MB", p.ram_mb), &RECT { left: col_ram, top: top - 1, right: col_thr - 6, bottom: bot - 3 }, f_mono, pal.text, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                    draw_text(mem, &p.name, &RECT { left: 28, top, right: col_pid - 8, bottom: bot }, if is_sel { f_semi } else { f_body }, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+                    draw_text(mem, &format!("{}", p.pid), &RECT { left: col_pid, top, right: col_cpu - 8, bottom: bot }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                    draw_text(mem, &format!("{:.1}%", p.cpu_pct), &RECT { left: col_cpu, top, right: col_ram - 8, bottom: bot }, f_mono, if p.cpu_pct >= 5.0 { pal.accent } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                    draw_text(mem, &format!("{:.1} MB", p.ram_mb), &RECT { left: col_ram, top: top + 1, right: col_thr - 8, bottom: bot - 5 }, f_mono, pal.text, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
                     draw_text(mem, &format!("{}", p.threads), &RECT { left: col_thr, top, right: w - 24, bottom: bot }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
                 }
 

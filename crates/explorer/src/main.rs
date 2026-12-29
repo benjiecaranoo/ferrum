@@ -1624,7 +1624,7 @@ fn side_rect(i: usize) -> RECT {
 
 fn col_bounds(w: i32) -> (i32, i32, i32) {
     let cw = content_right(w);
-    (cw - 375, cw - 225, cw - 104)
+    (cw - 415, cw - 270, cw - 96)
 }
 
 fn grid_cols(w: i32) -> usize {
@@ -2017,6 +2017,7 @@ unsafe fn paint(hwnd: HWND) {
     let f_small = make_font(12, 400, "Segoe UI Variable Text");
     let f_mono = make_font(12, 400, "Cascadia Mono");
     let f_icon = make_font(14, 400, "Segoe Fluent Icons");
+    let f_chev = make_font(10, 400, "Segoe Fluent Icons");
 
     // Pre-warm thumbnails for visible image entries and the selected image
     // before borrowing STATE for painting.
@@ -2257,14 +2258,14 @@ unsafe fn paint(hwnd: HWND) {
                 if i + 1 < n {
                     draw_text(
                         mem,
-                        "›",
+                        "\u{E76C}",
                         &RECT {
                             left: cr.right,
                             top: rp.top,
                             right: cr.right + 12,
                             bottom: rp.bottom,
                         },
-                        f_ui,
+                        f_chev,
                         pal.dim,
                         DT_SINGLELINE | DT_VCENTER | DT_CENTER,
                     );
@@ -2481,15 +2482,9 @@ unsafe fn paint(hwnd: HWND) {
             } else {
                 dir_icon
             };
-            let ic_x = sr.left
-                + indent
-                + if label == "This PC" || is_drive || label == "Network" || label == "Linux" {
-                    14
-                } else {
-                    10
-                };
+            let ic_x = sr.left + indent + 12;
             if !ic.is_null() {
-                DrawIconEx(mem, ic_x, sr.top + 5, ic, 16, 16, 0, null_mut(), DI_NORMAL);
+                DrawIconEx(mem, ic_x, sr.top + (sr.bottom - sr.top - 16) / 2, ic, 16, 16, 0, null_mut(), DI_NORMAL);
             }
             if !custom_ic.is_null() {
                 let _ = DestroyIcon(custom_ic);
@@ -3289,7 +3284,7 @@ unsafe fn paint(hwnd: HWND) {
         }
     }
     BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
-    for f in [f_ui, f_semi, f_hdr, f_small, f_mono, f_icon] {
+    for f in [f_ui, f_semi, f_hdr, f_small, f_mono, f_icon, f_chev] {
         DeleteObject(f as HGDIOBJ);
     }
     SelectObject(mem, old_bmp);

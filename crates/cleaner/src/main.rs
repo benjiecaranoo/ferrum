@@ -28,7 +28,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_SCAN_DONE: u32 = WM_APP + 1;
 const HDR_H: i32 = 96;
-const ROW_H: i32 = 40;
+const ROW_H: i32 = 43;
 const FOOTER_H: i32 = 54;
 
 const HIT_NONE: i32 = -1;
@@ -387,6 +387,7 @@ unsafe fn paint(hwnd: HWND) {
     let f_ui = make_font(13, 400, "Segoe UI Variable Text");
     let f_small = make_font(11, 400, "Segoe UI Variable Text");
     let f_mono = make_font(12, 400, "Cascadia Mono");
+    let f_chk = make_font(11, 600, "Segoe Fluent Icons");
 
     STATE.with(|s| {
         let s = s.borrow();
@@ -400,9 +401,9 @@ unsafe fn paint(hwnd: HWND) {
 
         let sel_bytes: u64 = s.targets.iter().filter(|t| t.checked).map(|t| t.bytes).sum();
         let sel_files: usize = s.targets.iter().filter(|t| t.checked).map(|t| t.files).sum();
-        draw_text(mem, "Reclaimable space", &RECT { left: 30, top: 22, right: w - 200, bottom: 40 }, f_small, pal.dim, DT_SINGLELINE | DT_LEFT);
-        draw_text(mem, &fmt_size(sel_bytes), &RECT { left: 30, top: 36, right: 260, bottom: 68 }, f_big, pal.accent, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-        draw_text(mem, &s.status, &RECT { left: 190, top: 44, right: w - 30, bottom: 66 }, f_ui, if s.progress >= 1.0 { pal.ok } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS);
+        draw_text(mem, "Reclaimable space", &RECT { left: 30, top: 20, right: w - 200, bottom: 36 }, f_small, pal.dim, DT_SINGLELINE | DT_LEFT);
+        draw_text(mem, &fmt_size(sel_bytes), &RECT { left: 30, top: 35, right: 260, bottom: 67 }, f_big, pal.accent, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        draw_text(mem, &s.status, &RECT { left: 190, top: 38, right: w - 30, bottom: 66 }, f_ui, if s.progress >= 1.0 { pal.ok } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS);
 
         let track = RECT { left: 30, top: hdr.bottom - 18, right: w - 30, bottom: hdr.bottom - 12 };
         round_rect_fill(mem, &track, 3, pal.bar_bg, None);
@@ -426,18 +427,19 @@ unsafe fn paint(hwnd: HWND) {
             if s.selected == Some(i) { round_rect_fill(mem, &r, 6, pal.row_sel, None); }
             else if s.hover == i as i32 { round_rect_fill(mem, &r, 6, pal.row_hov, None); }
 
-            let cb = RECT { left: r.left + 10, top: r.top + 9, right: r.left + 28, bottom: r.top + 27 };
+            let cy = (r.top + r.bottom) / 2;
+            let cb = RECT { left: r.left + 12, top: cy - 9, right: r.left + 30, bottom: cy + 9 };
             round_rect_fill(mem, &cb, 4, if t.checked { pal.accent } else { pal.bg }, Some(if t.checked { pal.accent } else { pal.border }));
-            if t.checked { draw_text(mem, "✓", &cb, f_semi, rgb(255, 255, 255), DT_SINGLELINE | DT_VCENTER | DT_CENTER); }
+            if t.checked { draw_text(mem, "\u{E73E}", &cb, f_chk, rgb(255, 255, 255), DT_SINGLELINE | DT_VCENTER | DT_CENTER); }
 
-            draw_text(mem, &t.label, &RECT { left: cb.right + 12, top: r.top + 2, right: w - 160, bottom: r.top + 20 }, f_semi, pal.text, DT_SINGLELINE | DT_LEFT);
+            draw_text(mem, &t.label, &RECT { left: cb.right + 12, top: r.top + 3, right: w - 160, bottom: cy + 1 }, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
             let sub_line = if s.preview_mode {
                 t.path.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| "Windows Recycle Bin (all drives)".to_string())
             } else {
                 format!("{}  ·  {} items", t.desc, t.files)
             };
-            draw_text(mem, &sub_line, &RECT { left: cb.right + 12, top: r.top + 19, right: w - 160, bottom: r.bottom - 2 }, f_small, pal.dim, DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS);
-            draw_text(mem, &fmt_size(t.bytes), &RECT { left: w - 150, top: r.top, right: r.right - 12, bottom: r.bottom }, f_mono, if t.bytes > 0 { pal.text } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+            draw_text(mem, &sub_line, &RECT { left: cb.right + 12, top: cy + 1, right: w - 160, bottom: r.bottom - 3 }, f_small, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+            draw_text(mem, &fmt_size(t.bytes), &RECT { left: w - 150, top: r.top, right: r.right - 14, bottom: r.bottom }, f_mono, if t.bytes > 0 { pal.text } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
         }
 
         let (r_scan, r_all, r_prev, r_clean) = footer_rects(w, h);
@@ -459,7 +461,7 @@ unsafe fn paint(hwnd: HWND) {
     });
 
     BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
-    for f in [f_big, f_semi, f_ui, f_small, f_mono] { DeleteObject(f as HGDIOBJ); }
+    for f in [f_big, f_semi, f_ui, f_small, f_mono, f_chk] { DeleteObject(f as HGDIOBJ); }
     SelectObject(mem, old_bmp);
     DeleteObject(bmp as HGDIOBJ);
     DeleteDC(mem);
@@ -564,7 +566,7 @@ fn main() {
         let hwnd = CreateWindowExW(
             0, cls.as_ptr(), wide("Ferrum Cleaner").as_ptr(),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
-            CW_USEDEFAULT, CW_USEDEFAULT, 680, 560,
+            CW_USEDEFAULT, CW_USEDEFAULT, 680, 592,
             null_mut(), null_mut(), hinst, null_mut(),
         );
         if hwnd.is_null() { return; }

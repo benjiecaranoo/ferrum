@@ -665,6 +665,11 @@ unsafe fn gather_sys_info() -> SysInfo {
         "CurrentBuild",
     )
     .unwrap_or_default();
+    let prod = if bld.parse::<u32>().unwrap_or(0) >= 22000 {
+        prod.replace("Windows 10", "Windows 11")
+    } else {
+        prod
+    };
     let os_name = format!(
         "{}{}{}",
         prod,
@@ -1169,6 +1174,8 @@ unsafe fn paint(hwnd: HWND) {
     let f_ui = make_font(13, 400, "Segoe UI Variable Text");
     let f_sm = make_font(12, 400, "Segoe UI Variable Text");
     let f_icon = make_font(16, 400, "Segoe Fluent Icons");
+    let f_side_icon = make_font(14, 400, "Segoe Fluent Icons");
+    let f_chev = make_font(11, 400, "Segoe Fluent Icons");
 
     STATE.with(|s| {
         let s = s.borrow();
@@ -1250,19 +1257,19 @@ unsafe fn paint(hwnd: HWND) {
             pal.card,
             if s.search_focus { Some(pal.accent) } else { None },
         );
-        draw_text(
-            mem,
-            "\u{E721}",
-            &RECT {
-                left: sr.left + 8,
-                top: sr.top,
-                right: sr.left + 28,
-                bottom: sr.bottom,
-            },
-            f_icon,
-            pal.dim,
-            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
-        );
+                draw_text(
+                    mem,
+                    "\u{E721}",
+                    &RECT {
+                        left: sr.left + 9,
+                        top: sr.top,
+                        right: sr.left + 29,
+                        bottom: sr.bottom,
+                    },
+                    f_side_icon,
+                    pal.dim,
+                    DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+                );
         let stxt_owned;
         let stxt = if s.search_focus {
             stxt_owned = format!("{}|", s.search);
@@ -1314,9 +1321,9 @@ unsafe fn paint(hwnd: HWND) {
                 round_fill(
                     mem,
                     &RECT {
-                        left: r.left + 2,
+                        left: r.left + 3,
                         top: r.top + 8,
-                        right: r.left + 5,
+                        right: r.left + 6,
                         bottom: r.bottom - 8,
                     },
                     2,
@@ -1330,12 +1337,12 @@ unsafe fn paint(hwnd: HWND) {
                 mem,
                 glyph,
                 &RECT {
-                    left: r.left + 12,
+                    left: r.left + 14,
                     top: r.top,
                     right: r.left + 32,
                     bottom: r.bottom,
                 },
-                f_icon,
+                f_side_icon,
                 if act { pal.accent } else { pal.dim },
                 DT_SINGLELINE | DT_VCENTER | DT_CENTER,
             );
@@ -1343,7 +1350,7 @@ unsafe fn paint(hwnd: HWND) {
                 mem,
                 label,
                 &RECT {
-                    left: r.left + 38,
+                    left: r.left + 40,
                     top: r.top,
                     right: r.right - 10,
                     bottom: r.bottom,
@@ -1437,14 +1444,14 @@ unsafe fn paint(hwnd: HWND) {
             } else {
                 draw_text(
                     mem,
-                    "›",
+                    "\u{E76C}",
                     &RECT {
                         left: cr.right - 34,
                         top: cr.top,
-                        right: cr.right - 12,
+                        right: cr.right - 14,
                         bottom: cr.bottom,
                     },
-                    f_semi,
+                    f_chev,
                     pal.dim,
                     DT_SINGLELINE | DT_VCENTER | DT_CENTER,
                 );
@@ -1539,7 +1546,7 @@ unsafe fn paint(hwnd: HWND) {
     });
 
     BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
-    for f in [f_title, f_semi, f_ui, f_sm, f_icon] {
+    for f in [f_title, f_semi, f_ui, f_sm, f_icon, f_side_icon, f_chev] {
         DeleteObject(f as HGDIOBJ);
     }
     SelectObject(mem, old_bmp);
