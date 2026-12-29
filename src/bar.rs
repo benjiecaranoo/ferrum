@@ -45,6 +45,7 @@ const MENU_SHOW_WIDGETS: u32 = 10;
 const MENU_TASKMGR: u32 = 11;
 const MENU_TASKBAR_SETTINGS: u32 = 12;
 const MENU_DOCK_MODE: u32 = 14;
+const MENU_ISLAND_MODE: u32 = 15;
 
 // Start button (Win+X) Power User menu IDs.
 const WX_TERMINAL: u32 = 101;
@@ -389,6 +390,7 @@ pub fn layout(
     show_taskview: bool,
     show_widgets: bool,
     dock_mode: bool,
+    island_mode: bool,
 ) -> RECT {
     let scale = bar.scale;
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
@@ -417,6 +419,61 @@ pub fn layout(
         + search_w
         + tv_w
         + bar.entries.len() as i32 * px(ENTRY_WIDTH);
+
+    let tray_w = chev_w + inline_n as i32 * inline_w + quick_w + clock_w;
+    if island_mode {
+        let pad_x = px(10);
+        let gap = px(10);
+        let left_w = pad_x * 2 + px(START_BUTTON) + search_w + tv_w;
+        let center_w = pad_x * 2 + bar.entries.len() as i32 * px(ENTRY_WIDTH);
+        let right_w = pad_x * 2 + tray_w;
+        bar.desktop_rect = empty;
+        bar.bell_rect = empty;
+        bar.widgets_rect = empty;
+
+        // Left island: [Start | Search | Task View]
+        let mut lx = px(12) + pad_x;
+        bar.start_rect = RECT { left: lx, top: 0, right: lx + px(START_BUTTON), bottom: height };
+        lx += px(START_BUTTON);
+        if search_w > 0 {
+            bar.search_rect = RECT { left: lx, top: 0, right: lx + search_w, bottom: height };
+            lx += search_w;
+        } else {
+            bar.search_rect = empty;
+        }
+        if tv_w > 0 {
+            bar.taskview_rect = RECT { left: lx, top: 0, right: lx + tv_w, bottom: height };
+        } else {
+            bar.taskview_rect = empty;
+        }
+
+        // Center island: [Pinned & Running Apps]
+        let min_cx = px(12) + left_w + gap;
+        let max_cx = (width - px(12) - right_w - gap - center_w).max(min_cx);
+        let cx0 = ((width - center_w) / 2).clamp(min_cx, max_cx);
+        let mut cx = cx0 + pad_x;
+        bar.entry_rects.clear();
+        for _ in &bar.entries {
+            bar.entry_rects.push(RECT { left: cx, top: 0, right: cx + px(ENTRY_WIDTH), bottom: height });
+            cx += px(ENTRY_WIDTH);
+        }
+
+        // Right island: [Chevron | Inline Tray | Quick Settings | Clock]
+        let rx0 = width - px(12) - right_w;
+        let mut rx = rx0 + pad_x;
+        bar.chevron_rect = RECT { left: rx, top: 0, right: rx + chev_w, bottom: height };
+        rx += chev_w;
+        bar.inline_rects.clear();
+        for _ in 0..inline_n {
+            bar.inline_rects.push(RECT { left: rx, top: 0, right: rx + inline_w, bottom: height });
+            rx += inline_w;
+        }
+        bar.quick_rect = RECT { left: rx, top: 0, right: rx + quick_w, bottom: height };
+        rx += quick_w;
+        bar.clock_rect = RECT { left: rx, top: 0, right: rx + clock_w, bottom: height };
+
+        return RECT { left: cx0, top: px(1), right: cx0 + center_w, bottom: height - px(3) };
+    }
 
     if dock_mode {
         // macOS Floating Dock capsule: pack [Start | Search | Apps] + [1px divider] + [Tray | Quick | Clock]
@@ -1038,8 +1095,13 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
         label.as_ptr(),
     );
 
+    let island_mode = crate::state::try_with_state(|st| st.island_mode).unwrap_or(false);
+    let island_label = wide("Ferrum Triple-Island");
+    let island_flags = MF_STRING | if island_mode { MF_CHECKED } else { 0 };
+    AppendMenuW(menu, island_flags, MENU_ISLAND_MODE as usize, island_label.as_ptr());
+
     let dock_label = wide("macOS Floating Dock");
-    let dock_flags = MF_STRING | if dock_mode { MF_CHECKED } else { 0 };
+    let dock_flags = MF_STRING | if dock_mode && !island_mode { MF_CHECKED } else { 0 };
     AppendMenuW(menu, dock_flags, MENU_DOCK_MODE as usize, dock_label.as_ptr());
 
     AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
@@ -1074,8 +1136,16 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
 
     let cmd = track_menu(hwnd, menu) as u32;
     match cmd {
+        MENU_ISLAND_MODE => {
+            crate::state::with_state(|st| {
+                st.island_mode = !st.island_mode;
+                st.save_settings();
+            });
+            true
+        }
         MENU_DOCK_MODE => {
             crate::state::with_state(|st| {
+                st.island_mode = false;
                 st.dock_mode = !st.dock_mode;
                 st.save_settings();
             });
@@ -1210,6 +1280,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     let show_taskview = st.show_taskview;
     let show_widgets = st.show_widgets;
     let dock_mode = st.dock_mode;
+    let island_mode = st.island_mode;
     let dock_pill = layout(
         &mut st.bars[index],
         width,
@@ -1220,6 +1291,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         show_taskview,
         show_widgets,
         dock_mode,
+        island_mode,
     );
     let scale = st.bars[index].scale;
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
@@ -1271,7 +1343,40 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         wide("Segoe UI Variable Text").as_ptr(),
     );
 
-    if dock_mode {
+    let left_island = if island_mode {
+        let b = &st.bars[index];
+        let mut r_end = b.start_rect.right;
+        if b.search_rect.right > r_end { r_end = b.search_rect.right; }
+        if b.taskview_rect.right > r_end { r_end = b.taskview_rect.right; }
+        RECT {
+            left: (b.start_rect.left - px(10)).max(px(4)),
+            top: px(1),
+            right: r_end + px(10),
+            bottom: height - px(3),
+        }
+    } else {
+        RECT { left: 0, top: 0, right: 0, bottom: 0 }
+    };
+    let right_island = if island_mode {
+        let b = &st.bars[index];
+        RECT {
+            left: b.chevron_rect.left - px(10),
+            top: px(1),
+            right: (b.clock_rect.right + px(10)).min(width - px(4)),
+            bottom: height - px(3),
+        }
+    } else {
+        RECT { left: 0, top: 0, right: 0, bottom: 0 }
+    };
+    if island_mode {
+        let rim_a = if th.light { 0.24 } else { 0.18 };
+        canvas.stroke_round_rect_aa(&left_island, px(16), th.bar_top_border, rim_a);
+        canvas.stroke_round_rect_aa(&dock_pill, px(16), th.bar_top_border, rim_a);
+        canvas.stroke_round_rect_aa(&right_island, px(16), th.bar_top_border, rim_a);
+        for isl in [&left_island, &dock_pill, &right_island] {
+            canvas.blend_hline(isl.left + px(14), isl.right - px(14), isl.top + px(1), th.bar_top_border, if th.light { 0.22 } else { 0.14 });
+        }
+    } else if dock_mode {
         // macOS Floating Dock glass capsule rim + subtle vertical divider
         let rim_a = if th.light { 0.22 } else { 0.16 };
         canvas.stroke_round_rect_aa(&dock_pill, px(16), th.bar_top_border, rim_a);
@@ -1784,7 +1889,9 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
 
     DeleteObject(font as HGDIOBJ);
 
-    if dock_mode {
+    if island_mode {
+        canvas.apply_multi_pill_mask(&[left_island, dock_pill, right_island], px(16), 255);
+    } else if dock_mode {
         canvas.apply_pill_mask(&dock_pill, px(16), 255);
     } else {
         canvas.apply_shape(0, 255);

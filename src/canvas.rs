@@ -373,6 +373,58 @@ impl Canvas {
         }
     }
 
+    /// Clip the layered canvas to multiple separate anti-aliased rounded glass
+    /// islands (Ferrum Triple-Island style). Areas between islands are 100%
+    /// transparent and click-through.
+    pub unsafe fn apply_multi_pill_mask(&mut self, pills: &[RECT], radius: i32, alpha: u8) {
+        let r = radius.max(1) as f32;
+        let dst = std::slice::from_raw_parts_mut(self.bits, (self.stride * self.height) as usize);
+        for y in 0..self.height {
+            let py = y as f32 + 0.5;
+            for x in 0..self.width {
+                let px = x as f32 + 0.5;
+                let offset = (y * self.stride + x * 4) as usize;
+                let mut best = 0.0f32;
+                for pill in pills {
+                    let x0 = pill.left as f32;
+                    let y0 = pill.top as f32;
+                    let x1 = pill.right as f32;
+                    let y1 = pill.bottom as f32;
+                    if px >= x0 && px <= x1 && py >= y0 && py <= y1 {
+                        let cx = ((x0 + r).max(px)).min(x1 - r);
+                        let cy = ((y0 + r).max(py)).min(y1 - r);
+                        let dx = (px - cx).abs();
+                        let dy = (py - cy).abs();
+                        let cov = if dx > 0.0 && dy > 0.0 {
+                            (r - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0.0, 1.0)
+                        } else {
+                            1.0
+                        };
+                        if cov > best {
+                            best = cov;
+                            if best >= 1.0 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if best <= 0.001 {
+                    dst[offset] = 0;
+                    dst[offset + 1] = 0;
+                    dst[offset + 2] = 0;
+                    dst[offset + 3] = 0;
+                } else {
+                    let a = (alpha as f32 * best).round() as u8;
+                    let scale = a as f32 / 255.0;
+                    dst[offset] = (dst[offset] as f32 * scale).round() as u8;
+                    dst[offset + 1] = (dst[offset + 1] as f32 * scale).round() as u8;
+                    dst[offset + 2] = (dst[offset + 2] as f32 * scale).round() as u8;
+                    dst[offset + 3] = a;
+                }
+            }
+        }
+    }
+
     /// Paint an authentic Windows 11 Fluent 2 Acrylic surface behind a popup
     /// panel: blurred screen capture, subtle theme tint + silky grain, and a
     /// crisp 1 px translucent outer rim border.

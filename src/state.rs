@@ -418,6 +418,8 @@ pub struct AppState {
     pub show_widgets: bool,
     /// macOS-style centered floating glass dock capsule (false = full-width Win11 bar).
     pub dock_mode: bool,
+    /// Ferrum Triple-Island floating glass bar (overrides dock_mode when true).
+    pub island_mode: bool,
     /// Bitmask of the bar-anchored panels that were open on the last tick, so
     /// the bar repaints its active-button highlights when one opens or closes.
     pub panel_mask: u32,
@@ -577,6 +579,7 @@ thread_local! {
         show_taskview: false,
         show_widgets: false,
         dock_mode: true,
+        island_mode: true,
         panel_mask: 0,
     });
 }
@@ -670,6 +673,9 @@ impl AppState {
                 if let Some(v) = line.strip_prefix("dock=") {
                     self.dock_mode = v.trim() != "0";
                 }
+                if let Some(v) = line.strip_prefix("island=") {
+                    self.island_mode = v.trim() != "0";
+                }
             }
         }
     }
@@ -692,7 +698,7 @@ impl AppState {
         let _ = std::fs::write(
             self.settings_path(),
             format!(
-                "dnd={}\nautohide={}\nalign={}\nsearch={}\ntaskview={}\nwidgets={}\ndock={}\n",
+                "dnd={}\nautohide={}\nalign={}\nsearch={}\ntaskview={}\nwidgets={}\ndock={}\nisland={}\n",
                 if self.flyout.dnd { 1 } else { 0 },
                 if self.autohide { 1 } else { 0 },
                 if self.align_left {
@@ -706,6 +712,7 @@ impl AppState {
                 if self.show_taskview { 1 } else { 0 },
                 if self.show_widgets { 1 } else { 0 },
                 if self.dock_mode { 1 } else { 0 },
+                if self.island_mode { 1 } else { 0 },
             ),
         );
     }
