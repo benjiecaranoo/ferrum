@@ -1311,13 +1311,13 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             window_rect.top,
             width,
             height,
-            if island_mode || dock_mode { 18 } else { 10 },
+            if island_mode || dock_mode { 22 } else { 10 },
         );
         st.bars[index].backdrop_age = 0;
     }
     if let Some(pixels) = st.bars[index].backdrop.clone() {
         let glass_alpha = if island_mode || dock_mode {
-            if th.light { 0.30 } else { 0.36 }
+            if th.light { 0.18 } else { 0.22 }
         } else {
             th.bar_alpha
         };
@@ -1374,24 +1374,15 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         RECT { left: 0, top: 0, right: 0, bottom: 0 }
     };
     if island_mode {
-        // Apple Liquid Glass (iOS 26 / macOS Tahoe): translucent frosted body,
-        // soft upper specular sheen, bright outer refractive rim, and subtle
-        // lower inner bounce light on each floating island.
-        let white = crate::util::rgb(255, 255, 255);
-        let rim_a = if th.light { 0.50 } else { 0.38 };
+        // Refined Apple Liquid Glass: airy crystal-clear frosted body with a
+        // cool subtle glass wash, true full-capsule curvature, and a delicate
+        // razor-thin optical rim (no boxy horizontal step lines).
+        let ice = crate::util::rgb(242, 246, 255);
+        let rim_a = if th.light { 0.42 } else { 0.22 };
+        let wash_a = if th.light { 0.18 } else { 0.08 };
         for isl in [&left_island, &dock_pill, &right_island] {
-            let sheen_h = ((isl.bottom - isl.top) as f32 * 0.45).round() as i32;
-            for dy in 1..sheen_h {
-                let t = 1.0 - (dy as f32 / sheen_h as f32);
-                let a = (if th.light { 0.24 } else { 0.13 }) * t * t;
-                let inset = if dy < px(6) { px(12) - dy } else { px(6) };
-                canvas.blend_hline(isl.left + inset, isl.right - inset, isl.top + dy, white, a);
-            }
-            // Crisp specular top highlight + subtle bottom bounce rim
-            canvas.blend_hline(isl.left + px(15), isl.right - px(15), isl.top + px(1), white, if th.light { 0.55 } else { 0.34 });
-            canvas.blend_hline(isl.left + px(16), isl.right - px(16), isl.top + px(2), white, if th.light { 0.22 } else { 0.12 });
-            canvas.blend_hline(isl.left + px(16), isl.right - px(16), isl.bottom - px(2), white, if th.light { 0.16 } else { 0.10 });
-            canvas.stroke_round_rect_aa(isl, px(16), white, rim_a);
+            canvas.blend_round_rect(isl, px(20), ice, wash_a);
+            canvas.stroke_round_rect_aa(isl, px(20), ice, rim_a);
         }
     } else if dock_mode {
         // macOS Floating Dock glass capsule rim + subtle vertical divider
@@ -1940,7 +1931,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     DeleteObject(font as HGDIOBJ);
 
     if island_mode {
-        canvas.apply_multi_pill_mask(&[left_island, dock_pill, right_island], px(16), 255);
+        canvas.apply_multi_pill_mask(&[left_island, dock_pill, right_island], px(20), 255);
     } else if dock_mode {
         canvas.apply_pill_mask(&dock_pill, px(16), 255);
     } else {
