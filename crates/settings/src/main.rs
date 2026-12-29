@@ -505,6 +505,70 @@ unsafe fn current_wallpaper_name() -> String {
 const DISPLAY_HERO_H: i32 = 166;
 const DISPLAY_HERO_GAP: i32 = 14;
 
+extern "system" {
+    fn SetDeviceGammaRamp(hdc: HDC, lpramp: *mut std::ffi::c_void) -> i32;
+}
+
+static NIGHT_LIGHT_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+unsafe fn apply_night_light(on: bool) -> bool {
+    let hdc = GetDC(null_mut());
+    if hdc.is_null() {
+        return false;
+    }
+    let mut ramp = [[0u16; 256]; 3];
+    for i in 0..256 {
+        let base = (i * 257) as f32;
+        if on {
+            ramp[0][i] = base.min(65535.0) as u16;
+            ramp[1][i] = (base * 0.84).min(65535.0) as u16;
+            ramp[2][i] = (base * 0.62).min(65535.0) as u16;
+        } else {
+            ramp[0][i] = base as u16;
+            ramp[1][i] = base as u16;
+            ramp[2][i] = base as u16;
+        }
+    }
+    let ok = SetDeviceGammaRamp(hdc, ramp.as_mut_ptr() as *mut _) != 0;
+    ReleaseDC(null_mut(), hdc);
+    ok
+}
+
+unsafe fn primary_gpu_name() -> String {
+    let mut dd: DISPLAY_DEVICEW = std::mem::zeroed();
+    dd.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
+    if EnumDisplayDevicesW(null_mut(), 0, &mut dd, 0) != 0 {
+        let len = dd
+            .DeviceString
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(dd.DeviceString.len());
+        let s = String::from_utf16_lossy(&dd.DeviceString[..len]).trim().to_string();
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    "Default Display Adapter".to_string()
+}
+
+unsafe fn display_bits_per_pel() -> u32 {
+    let mut dm: DEVMODEW = std::mem::zeroed();
+    dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+    if EnumDisplaySettingsW(null_mut(), ENUM_CURRENT_SETTINGS, &mut dm) != 0 && dm.dmBitsPerPel > 0 {
+        dm.dmBitsPerPel
+    } else {
+        32
+    }
+}
+
+unsafe fn apply_scale_pct(pct: u32) -> String {
+    let dpi = ((pct as f32 / 100.0) * 96.0).round() as u32;
+    reg_write_dword(HKEY_CURRENT_USER, DESKTOP_KEY, "Win8DpiScaling", 1);
+    reg_write_dword(HKEY_CURRENT_USER, DESKTOP_KEY, "LogPixels", dpi);
+    broadcast_setting_change("Desktop");
+    format!("Scale set to {}% (sign out to apply fully)", pct)
+}
+
 unsafe fn current_scale_pct() -> u32 {
     let hdc = GetDC(null_mut());
     if hdc.is_null() {
@@ -1235,9 +1299,11 @@ enum CardAction {
     CycleWallpaper,
     CyclePowerPlan,
     CycleScreenTimeout,
+    PickScale,
     CycleResolution,
     CycleOrientation,
     CycleRefreshRate,
+    ToggleNightLight,
     ToggleFastMenus,
     ToggleZeroStartupDelay,
     MuteVolume,
@@ -1462,7 +1528,7 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
         Page::Gaming => vec![
             SettingCard { glyph: "\u{E7FC}", title: "Game Mode".to_string(), subtitle: "Optimize PC for play by pausing background tasks".to_string(), toggle: Some(game_mode_enabled()), action: CardAction::ToggleGameMode },
             SettingCard { glyph: "\u{E7FC}", title: "Xbox Game Bar".to_string(), subtitle: "Allow game capture & overlay (Win + G)".to_string(), toggle: Some(game_bar_enabled()), action: CardAction::ToggleGameBar },
-            SettingCard { glyph: "\u{E7F4}", title: "Graphics settings".to_string(), subtitle: "GPU preference & hardware-accelerated scheduling".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:display-advancedgraphics") },
+            SettingCard { glyph: "\u{E7F4}", title: "Graphics settings".to_string(), subtitle: format!("GPU: {}  ·  Open DirectX Diagnostics", primary_gpu_name()), toggle: None, action: CardAction::RunCmd("dxdiag.exe", "") },
             SettingCard { glyph: "\u{E714}", title: "Captures".to_string(), subtitle: "Recorded clips, screenshots & audio quality".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:gaming-gamedvr") },
         ],
         Page::Accessibility => vec![
@@ -1474,15 +1540,20 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
             SettingCard { glyph: "\u{E8D2}", title: "Text size & visual effects".to_string(), subtitle: "Scale text larger across Windows apps".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:easeofaccess-display") },
             SettingCard { glyph: "\u{E7F0}", title: "Captions".to_string(), subtitle: "Live captions style & language settings".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:easeofaccess-closedcaptioning") },
         ],
-        Page::Display => vec![
-            SettingCard { glyph: "\u{E8D2}", title: "Scale".to_string(), subtitle: "Change the size of text, apps, and other items".to_string(), toggle: None, action: CardAction::RunCmd("control.exe", "desk.cpl") },
-            SettingCard { glyph: "\u{E740}", title: "Display resolution".to_string(), subtitle: "Adjust the resolution to fit your connected display".to_string(), toggle: None, action: CardAction::CycleResolution },
-            SettingCard { glyph: "\u{E7AD}", title: "Display orientation".to_string(), subtitle: "Select the orientation of your display".to_string(), toggle: None, action: CardAction::CycleOrientation },
-            SettingCard { glyph: "\u{E72C}", title: "Refresh rate".to_string(), subtitle: "A higher rate gives smoother motion".to_string(), toggle: None, action: CardAction::CycleRefreshRate },
-            SettingCard { glyph: "\u{E708}", title: "Night light".to_string(), subtitle: "Use warmer colors to help block blue light".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:nightlight") },
-            SettingCard { glyph: "\u{E7FC}", title: "Graphics".to_string(), subtitle: "GPU preference & hardware-accelerated scheduling".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:display-advancedgraphics") },
-            SettingCard { glyph: "\u{E7F4}", title: "Advanced display".to_string(), subtitle: "Open classic Windows Display properties (desk.cpl)".to_string(), toggle: None, action: CardAction::RunCmd("control.exe", "desk.cpl") },
-        ],
+        Page::Display => {
+            let gpu = primary_gpu_name();
+            let bpp = display_bits_per_pel();
+            let nl = NIGHT_LIGHT_ON.load(std::sync::atomic::Ordering::Relaxed);
+            vec![
+                SettingCard { glyph: "\u{E8D2}", title: "Scale".to_string(), subtitle: "Change the size of text, apps, and other items".to_string(), toggle: None, action: CardAction::PickScale },
+                SettingCard { glyph: "\u{E740}", title: "Display resolution".to_string(), subtitle: "Adjust the resolution to fit your connected display".to_string(), toggle: None, action: CardAction::CycleResolution },
+                SettingCard { glyph: "\u{E7AD}", title: "Display orientation".to_string(), subtitle: "Select the orientation of your display".to_string(), toggle: None, action: CardAction::CycleOrientation },
+                SettingCard { glyph: "\u{E72C}", title: "Refresh rate".to_string(), subtitle: "A higher rate gives smoother motion".to_string(), toggle: None, action: CardAction::CycleRefreshRate },
+                SettingCard { glyph: "\u{E708}", title: "Night light".to_string(), subtitle: "Use warmer colors to help block blue light".to_string(), toggle: Some(nl), action: CardAction::ToggleNightLight },
+                SettingCard { glyph: "\u{E7FC}", title: "Graphics".to_string(), subtitle: format!("{}  ·  Open DirectX Diagnostics (dxdiag)", gpu), toggle: None, action: CardAction::RunCmd("dxdiag.exe", "") },
+                SettingCard { glyph: "\u{E7F4}", title: "Advanced display".to_string(), subtitle: format!("{}  ·  {}-bit SDR  ·  {} Hz  ·  Open Device Manager", gpu, bpp, current_refresh_hz()), toggle: None, action: CardAction::RunCmd("mmc.exe", "devmgmt.msc") },
+            ]
+        },
         Page::System => vec![
             SettingCard { glyph: "\u{E7F4}", title: "Display".to_string(), subtitle: format!("{} × {} px  ·  {} Hz  ·  Monitors, scale & orientation", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), current_refresh_hz()), toggle: None, action: CardAction::GoPage(Page::Display) },
             SettingCard { glyph: "\u{EA8F}", title: "Notifications".to_string(), subtitle: "Allow app toast notifications across Windows".to_string(), toggle: Some(notif), action: CardAction::ToggleNotifications },
@@ -1745,10 +1816,9 @@ fn card_badge(page: Page, card: &SettingCard, info: &SysInfo) -> Option<String> 
             Some(orientation_label(current_orientation()).to_string())
         },
         CardAction::CycleRefreshRate => unsafe { Some(format!("{} Hz", current_refresh_hz())) },
-        CardAction::RunCmd("control.exe", "desk.cpl") if card.title == "Scale" => unsafe {
-            Some(format!("{}%", current_scale_pct()))
-        },
-        CardAction::RunCmd("control.exe", "desk.cpl") => Some("Windows Display".to_string()),
+        CardAction::PickScale => unsafe { Some(format!("{}%", current_scale_pct())) },
+        CardAction::RunCmd("dxdiag.exe", _) => Some("dxdiag".to_string()),
+        CardAction::RunCmd("mmc.exe", "devmgmt.msc") => Some("Device Mgr".to_string()),
         CardAction::GoPage(Page::Display) => unsafe {
             Some(format!("{} × {}", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)))
         },
@@ -2378,7 +2448,8 @@ unsafe fn paint(hwnd: HWND) {
             } else {
                 let chev = if matches!(
                     card.action,
-                    CardAction::CycleResolution
+                    CardAction::PickScale
+                        | CardAction::CycleResolution
                         | CardAction::CycleOrientation
                         | CardAction::CycleRefreshRate
                 ) {
@@ -2504,7 +2575,7 @@ unsafe fn open_uri(uri: &str) {
     ) as isize;
     if rc <= 32 {
         let fallback = if uri.starts_with("ms-settings:display") {
-            Some(("control.exe", "desk.cpl"))
+            Some(("dxdiag.exe", ""))
         } else if uri.starts_with("ms-settings:powersleep") {
             Some(("control.exe", "powercfg.cpl"))
         } else if uri.starts_with("ms-settings:sound") {
@@ -3001,6 +3072,39 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                     SW_HIDE,
                                 );
                                 lbl
+                            }
+                            CardAction::PickScale => {
+                                let anchor = STATE.with(|s| {
+                                    let s = s.borrow();
+                                    card_rect_for(s.page, s.search.trim().is_empty(), rc.right, vi, s.scroll)
+                                });
+                                let cur = current_scale_pct();
+                                let scales = [100u32, 125, 150, 175];
+                                let items: Vec<(String, bool)> = scales
+                                    .iter()
+                                    .map(|&pct| {
+                                        let lbl = if pct == 100 {
+                                            "100% (Recommended)".to_string()
+                                        } else {
+                                            format!("{}%", pct)
+                                        };
+                                        (lbl, pct == cur)
+                                    })
+                                    .collect();
+                                if let Some(pick) = show_dropdown(hwnd, anchor, &items) {
+                                    let msg = apply_scale_pct(scales[pick]);
+                                    STATE.with(|s| s.borrow_mut().status_note = msg);
+                                }
+                                ""
+                            }
+                            CardAction::ToggleNightLight => {
+                                let next = !NIGHT_LIGHT_ON.load(std::sync::atomic::Ordering::Relaxed);
+                                if apply_night_light(next) {
+                                    NIGHT_LIGHT_ON.store(next, std::sync::atomic::Ordering::Relaxed);
+                                    if next { "Night light turned on" } else { "Night light turned off" }
+                                } else {
+                                    "Night light not supported on this display"
+                                }
                             }
                             CardAction::CycleResolution => {
                                 let anchor = STATE.with(|s| {
