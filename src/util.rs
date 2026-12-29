@@ -248,6 +248,42 @@ pub unsafe fn launch(path: &str) {
 }
 
 pub unsafe fn open_uri(uri: &str) {
+    // When Ferrum replaces explorer.exe, UWP `ms-settings:` URIs fail with
+    // "File system error (-2147219200)" or "The app didn't start in the required time".
+    // Route directly to Ferrum Settings pages or native Control Panel tools instead.
+    let explorer_shell_alive = !FindWindowW(wide("Progman").as_ptr(), std::ptr::null()).is_null();
+    if uri.starts_with("ms-settings:") && !explorer_shell_alive {
+        let ferrum_page = if uri.starts_with("ms-settings:display")
+            || uri.starts_with("ms-settings:nightlight")
+        {
+            Some("display")
+        } else if uri.starts_with("ms-settings:personalization") {
+            Some("personalization")
+        } else if uri.starts_with("ms-settings:network") {
+            Some("network")
+        } else if uri.starts_with("ms-settings:bluetooth") || uri.starts_with("ms-settings:devices") {
+            Some("bluetooth")
+        } else if uri.starts_with("ms-settings:sound") || uri.starts_with("ms-settings:powersleep") {
+            Some("system")
+        } else if uri.starts_with("ms-settings:apps") || uri.starts_with("ms-settings:startup") {
+            Some("apps")
+        } else if uri.starts_with("ms-settings:dateandtime") || uri.starts_with("ms-settings:region") {
+            Some("time")
+        } else if uri.starts_with("ms-settings:easeofaccess") {
+            Some("accessibility")
+        } else if uri.starts_with("ms-settings:gaming") {
+            Some("gaming")
+        } else if uri.starts_with("ms-settings:windowsupdate") || uri.starts_with("ms-settings:privacy") {
+            Some("security")
+        } else if uri.starts_with("ms-settings:about") {
+            Some("about")
+        } else {
+            Some("home")
+        };
+        open_settings(ferrum_page);
+        return;
+    }
+
     ShellExecuteW(
         std::ptr::null_mut(),
         wide("open").as_ptr(),
