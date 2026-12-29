@@ -1609,7 +1609,7 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
                 SettingCard { glyph: "\u{E7B5}", title: "Startup apps".to_string(), subtitle: "Manage startup programs in Ferrum Task Manager".to_string(), toggle: None, action: CardAction::LaunchTool("winrust-taskmgr.exe") },
                 SettingCard { glyph: "\u{E713}", title: "Default apps".to_string(), subtitle: "Choose defaults for browsers, images, and file types".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:defaultapps") },
                 SettingCard { glyph: "\u{E90F}", title: "Environment variables".to_string(), subtitle: "Edit PATH, user & system environment variables".to_string(), toggle: None, action: CardAction::RunCmd("rundll32.exe", "sysdm.cpl,EditEnvironmentVariables") },
-                SettingCard { glyph: "\u{E74C}", title: format!("Installed apps  ({})", apps.len()), subtitle: "Click any app below to launch its uninstaller  ·  Type to filter".to_string(), toggle: None, action: CardAction::RunCmd("appwiz.cpl", "") },
+                SettingCard { glyph: "\u{E74C}", title: format!("Installed apps  ({})", apps.len()), subtitle: "Click to open Programs and Features  ·  Or pick an app below".to_string(), toggle: None, action: CardAction::RunCmd("control.exe", "appwiz.cpl") },
             ];
             for (name, meta, uninst) in apps {
                 out.push(SettingCard {
@@ -1832,7 +1832,7 @@ fn card_badge(page: Page, card: &SettingCard, info: &SysInfo) -> Option<String> 
             Some(format!("{:.0} GB free", info.disk_free_gb))
         }
         CardAction::StepMouseSpeed(2) => unsafe { Some(format!("{} / 20", mouse_speed())) },
-        CardAction::RunCmd("appwiz.cpl", _) => Some("Control Panel".to_string()),
+        CardAction::RunCmd("control.exe", "appwiz.cpl") | CardAction::RunCmd("appwiz.cpl", _) => Some("Control Panel".to_string()),
         CardAction::GoPage(Page::About) => Some(format!("{:.0} GB RAM", info.ram_total_gb)),
         _ => None,
     }
@@ -3287,19 +3287,55 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                 "Device specs copied to clipboard"
                             }
                             CardAction::UninstallApp(app_name, cmd) => {
-                                let args = format!("/s /c \"{}\"", cmd);
-                                ShellExecuteW(
-                                    null_mut(),
-                                    wide("open").as_ptr(),
-                                    wide("cmd.exe").as_ptr(),
-                                    wide(&args).as_ptr(),
-                                    null_mut(),
-                                    SW_SHOWNORMAL,
-                                );
-                                STATE.with(|s| {
-                                    s.borrow_mut().status_note =
-                                        format!("Launched uninstaller for {}", app_name);
+                                let anchor = STATE.with(|s| {
+                                    let s = s.borrow();
+                                    card_rect_for(s.page, s.search.trim().is_empty(), rc.right, vi, s.scroll)
                                 });
+                                let opts = vec![
+                                    ("Uninstall".to_string(), false),
+                                    ("Open Programs and Features".to_string(), false),
+                                ];
+                                if let Some(pick) = show_dropdown(hwnd, anchor, &opts) {
+                                    if pick == 0 {
+                                        let fixed_cmd = if cmd.to_ascii_lowercase().contains("msiexec") && cmd.contains("/I") {
+                                            cmd.replace("/I", "/X")
+                                        } else {
+                                            cmd.clone()
+                                        };
+                                        let args = format!("/s /c \"{}\"", fixed_cmd);
+                                        let rc_sh = ShellExecuteW(
+                                            hwnd,
+                                            wide("open").as_ptr(),
+                                            wide("cmd.exe").as_ptr(),
+                                            wide(&args).as_ptr(),
+                                            null_mut(),
+                                            SW_HIDE,
+                                        ) as isize;
+                                        if rc_sh <= 32 {
+                                            ShellExecuteW(
+                                                hwnd,
+                                                wide("open").as_ptr(),
+                                                wide("control.exe").as_ptr(),
+                                                wide("appwiz.cpl").as_ptr(),
+                                                null_mut(),
+                                                SW_SHOWNORMAL,
+                                            );
+                                        }
+                                        STATE.with(|s| {
+                                            s.borrow_mut().status_note =
+                                                format!("Launching uninstaller for {}", app_name);
+                                        });
+                                    } else {
+                                        ShellExecuteW(
+                                            hwnd,
+                                            wide("open").as_ptr(),
+                                            wide("control.exe").as_ptr(),
+                                            wide("appwiz.cpl").as_ptr(),
+                                            null_mut(),
+                                            SW_SHOWNORMAL,
+                                        );
+                                    }
+                                }
                                 ""
                             }
                             CardAction::OpenUri(u) => {
