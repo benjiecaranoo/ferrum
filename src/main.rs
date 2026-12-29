@@ -1444,6 +1444,7 @@ fn main() {
         let search_hwnd = search::create(hinstance);
         let _osd_hwnd = osd::create(hinstance);
         with_state(|st| {
+            bar::sync_work_area(st);
             st.preview.hwnd = preview_hwnd;
             st.flyout.hwnd = flyout_hwnd;
             st.start.hwnd = start_hwnd;

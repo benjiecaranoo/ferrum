@@ -643,6 +643,40 @@ fn hover_alpha(bar: &crate::state::Bar, target: Hover) -> f32 {
     }
 }
 
+/// Keep Windows' desktop work area aligned with the taskbar so maximized
+/// windows end right at the top of the taskbar (or fill the full monitor when
+/// auto-hide is enabled).
+pub unsafe fn sync_work_area(st: &AppState) {
+    let Some(bar) = st.bars.first() else {
+        return;
+    };
+    let h = (bar.rc_shown.bottom - bar.rc_shown.top).max(0);
+    let mut wa = bar.rc_monitor;
+    if !st.autohide {
+        wa.bottom = (bar.rc_monitor.bottom - h).max(bar.rc_monitor.top + 100);
+    }
+    let mut cur: RECT = std::mem::zeroed();
+    if SystemParametersInfoW(
+        SPI_GETWORKAREA,
+        0,
+        &mut cur as *mut RECT as *mut core::ffi::c_void,
+        0,
+    ) != 0
+        && cur.left == wa.left
+        && cur.top == wa.top
+        && cur.right == wa.right
+        && cur.bottom == wa.bottom
+    {
+        return;
+    }
+    SystemParametersInfoW(
+        SPI_SETWORKAREA,
+        0,
+        &mut wa as *mut RECT as *mut core::ffi::c_void,
+        SPIF_SENDCHANGE,
+    );
+}
+
 /// Advance the auto-hide slide for every bar. A bar stays up while the
 /// pointer is on it or resting on the bottom edge of its monitor; once the
 /// pointer leaves it waits a short grace period, then slides below the screen
@@ -1110,6 +1144,7 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
             crate::state::with_state(|st| {
                 st.autohide = !st.autohide;
                 st.save_settings();
+                sync_work_area(st);
                 for b in st.bars.iter_mut() {
                     b.hide_at = 0;
                 }
