@@ -352,21 +352,21 @@ unsafe fn is_dark_theme() -> bool {
 fn palette_for(dark: bool) -> Palette {
     if dark {
         Palette {
-            bg: rgb(25, 25, 28),
-            surface: rgb(32, 32, 36),
-            chrome: rgb(20, 20, 23),
-            cmdbar: rgb(29, 29, 33),
-            row_alt: rgb(29, 29, 32),
-            row_hov: rgb(46, 46, 52),
-            row_sel: rgb(52, 68, 92),
-            border: rgb(58, 58, 64),
-            text: rgb(245, 245, 247),
-            dim: rgb(156, 159, 168),
+            bg: rgb(22, 22, 25),
+            surface: rgb(32, 32, 37),
+            chrome: rgb(18, 18, 21),
+            cmdbar: rgb(26, 26, 30),
+            row_alt: rgb(26, 26, 30),
+            row_hov: rgb(41, 41, 47),
+            row_sel: rgb(44, 62, 86),
+            border: rgb(44, 44, 50),
+            text: rgb(245, 245, 248),
+            dim: rgb(148, 152, 162),
             accent: rgb(96, 184, 255),
-            accent_bg: rgb(34, 54, 78),
+            accent_bg: rgb(30, 50, 74),
             danger: rgb(235, 92, 92),
             folder: rgb(245, 198, 86),
-            bar_bg: rgb(56, 56, 62),
+            bar_bg: rgb(48, 48, 55),
         }
     } else {
         Palette {
@@ -2016,6 +2016,7 @@ unsafe fn paint(hwnd: HWND) {
     let f_hdr = make_font(14, 600, "Segoe UI Semibold");
     let f_small = make_font(12, 400, "Segoe UI");
     let f_mono = make_font(12, 400, "Consolas");
+    let f_icon = make_font(14, 400, "Segoe Fluent Icons");
 
     // Pre-warm thumbnails for visible image entries and the selected image
     // before borrowing STATE for painting.
@@ -2190,10 +2191,10 @@ unsafe fn paint(hwnd: HWND) {
             .map(|t| !t.fwd.is_empty())
             .unwrap_or(false);
         for (r, lbl, hid, en) in [
-            (&rb, "←", HIT_BACK, can_back),
-            (&rf, "→", HIT_FWD, can_fwd),
-            (&ru, "↑", HIT_UP, true),
-            (&rr, "↻", HIT_REFRESH, true),
+            (&rb, "\u{E72B}", HIT_BACK, can_back),
+            (&rf, "\u{E72A}", HIT_FWD, can_fwd),
+            (&ru, "\u{E74A}", HIT_UP, true),
+            (&rr, "\u{E72C}", HIT_REFRESH, true),
         ] {
             if en && s.hover == hid {
                 round_rect_fill(mem, r, 6, pal.row_hov, None);
@@ -2202,23 +2203,23 @@ unsafe fn paint(hwnd: HWND) {
                 mem,
                 lbl,
                 r,
-                f_semi,
+                f_icon,
                 if en { pal.text } else { pal.dim },
                 DT_SINGLELINE | DT_VCENTER | DT_CENTER,
             );
         }
 
-        // Address bar
+        // Address bar (flat surface, accent ring only when focused)
         round_rect_fill(
             mem,
             &rp,
             6,
-            pal.bg,
-            Some(if s.focus == FocusMode::Path {
-                pal.accent
+            pal.surface,
+            if s.focus == FocusMode::Path {
+                Some(pal.accent)
             } else {
-                pal.border
-            }),
+                None
+            },
         );
         if s.focus == FocusMode::Path {
             let txt = format!("{}|", s.input_buf);
@@ -2290,18 +2291,31 @@ unsafe fn paint(hwnd: HWND) {
             mem,
             &rs,
             6,
-            pal.bg,
-            Some(if s.focus == FocusMode::Search {
-                pal.accent
+            pal.surface,
+            if s.focus == FocusMode::Search {
+                Some(pal.accent)
             } else {
-                pal.border
-            }),
+                None
+            },
+        );
+        draw_text(
+            mem,
+            "\u{E721}",
+            &RECT {
+                left: rs.left + 8,
+                top: rs.top,
+                right: rs.left + 26,
+                bottom: rs.bottom,
+            },
+            f_icon,
+            pal.dim,
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
         );
         draw_text(
             mem,
             s_txt,
             &RECT {
-                left: rs.left + 10,
+                left: rs.left + 28,
                 top: rs.top,
                 right: rs.right - 10,
                 bottom: rs.bottom,
@@ -2335,8 +2349,8 @@ unsafe fn paint(hwnd: HWND) {
             };
             let active_toggle = (id == HIT_CMD_HIDDEN && s.show_hidden)
                 || (id == HIT_CMD_PREVIEW && PREVIEW_OPEN.load(Ordering::Relaxed));
-            if active_toggle {
-                round_rect_fill(mem, &r, 6, pal.accent_bg, Some(pal.accent));
+            if active_toggle || (id == HIT_CMD_NEW && en) {
+                round_rect_fill(mem, &r, 6, pal.accent_bg, None);
             } else if en && s.hover == id {
                 round_rect_fill(mem, &r, 6, pal.row_hov, None);
             }
@@ -3275,7 +3289,7 @@ unsafe fn paint(hwnd: HWND) {
         }
     }
     BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
-    for f in [f_ui, f_semi, f_hdr, f_small, f_mono] {
+    for f in [f_ui, f_semi, f_hdr, f_small, f_mono, f_icon] {
         DeleteObject(f as HGDIOBJ);
     }
     SelectObject(mem, old_bmp);

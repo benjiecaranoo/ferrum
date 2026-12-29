@@ -1241,14 +1241,27 @@ unsafe fn paint(hwnd: HWND) {
             DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
         );
 
-        // Search box
+        // Search box (flat surface, accent ring only when focused)
         let sr = search_rect();
         round_fill(
             mem,
             &sr,
             6,
             pal.card,
-            Some(if s.search_focus { pal.accent } else { pal.border }),
+            if s.search_focus { Some(pal.accent) } else { None },
+        );
+        draw_text(
+            mem,
+            "\u{E721}",
+            &RECT {
+                left: sr.left + 8,
+                top: sr.top,
+                right: sr.left + 28,
+                bottom: sr.bottom,
+            },
+            f_icon,
+            pal.dim,
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
         );
         let stxt_owned;
         let stxt = if s.search_focus {
@@ -1263,7 +1276,7 @@ unsafe fn paint(hwnd: HWND) {
             mem,
             stxt,
             &RECT {
-                left: sr.left + 12,
+                left: sr.left + 32,
                 top: sr.top,
                 right: sr.right - 12,
                 bottom: sr.bottom,
@@ -1277,11 +1290,25 @@ unsafe fn paint(hwnd: HWND) {
             DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
         );
 
-        // Sidebar pages
+        // Sidebar pages (flat pills with monochrome Fluent Icons)
         for (i, (p, label, _)) in PAGES.iter().enumerate() {
             let r = side_rect(i);
             let act = s.page == *p;
             let hov = s.hover == HIT_SIDE_BASE - i as i32;
+            let glyph = match p {
+                Page::Home => "\u{E80F}",
+                Page::System => "\u{E7F4}",
+                Page::Bluetooth => "\u{E702}",
+                Page::Network => "\u{E701}",
+                Page::Personalization => "\u{E790}",
+                Page::Apps => "\u{E71D}",
+                Page::Time => "\u{E823}",
+                Page::Gaming => "\u{E7FC}",
+                Page::Accessibility => "\u{E776}",
+                Page::Security => "\u{EA18}",
+                Page::Ferrum => "\u{E737}",
+                Page::About => "\u{E946}",
+            };
             if act {
                 round_fill(mem, &r, 6, pal.card_hov, None);
                 round_fill(
@@ -1301,9 +1328,22 @@ unsafe fn paint(hwnd: HWND) {
             }
             draw_text(
                 mem,
+                glyph,
+                &RECT {
+                    left: r.left + 12,
+                    top: r.top,
+                    right: r.left + 32,
+                    bottom: r.bottom,
+                },
+                f_icon,
+                if act { pal.accent } else { pal.dim },
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+            );
+            draw_text(
+                mem,
                 label,
                 &RECT {
-                    left: r.left + 14,
+                    left: r.left + 38,
                     top: r.top,
                     right: r.right - 10,
                     bottom: r.bottom,
@@ -1350,7 +1390,7 @@ unsafe fn paint(hwnd: HWND) {
                 &cr,
                 8,
                 if hov { pal.card_hov } else { pal.card },
-                Some(pal.border),
+                None,
             );
             draw_text(
                 mem,
