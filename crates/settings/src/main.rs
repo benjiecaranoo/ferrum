@@ -24,8 +24,8 @@ use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, O
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_SZ,
+    RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_SZ,
 };
 use windows_sys::Win32::System::SystemInformation::{
     GetLocalTime, GlobalMemoryStatusEx, MEMORYSTATUSEX,
@@ -50,8 +50,8 @@ const CARD_GAP: i32 = 7;
 const HIT_NONE: i32 = -1;
 const HIT_SEARCH: i32 = -2;
 const HIT_SIDE_BASE: i32 = -100;
+const HIT_SWATCH_BASE: i32 = -3000;
 const HIT_CARD_BASE: i32 = -200;
-const HIT_SWATCH_BASE: i32 = -300;
 
 const PERSONALIZE_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 const DWM_KEY: &str = "Software\\Microsoft\\Windows\\DWM";
@@ -552,6 +552,7 @@ enum CardAction {
     LockPc,
     FlushDns,
     CopySpecs,
+    UninstallApp(String, String),
     RunCmd(&'static str, &'static str),
     OpenUri(&'static str),
     LaunchTool(&'static str),
@@ -655,6 +656,72 @@ unsafe fn gather_sys_info() -> SysInfo {
     }
 }
 
+unsafe fn load_installed_apps() -> Vec<(String, String, String)> {
+    let mut apps: Vec<(String, String, String)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let roots = [
+        (HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
+        (HKEY_LOCAL_MACHINE, "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
+        (HKEY_CURRENT_USER, "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
+    ];
+    for (root, base) in roots {
+        let mut hk = null_mut();
+        if RegOpenKeyExW(root, wide(base).as_ptr(), 0, KEY_READ, &mut hk) != 0 {
+            continue;
+        }
+        let mut idx = 0u32;
+        loop {
+            let mut name_buf = [0u16; 256];
+            let mut name_len = name_buf.len() as u32;
+            let rc = RegEnumKeyExW(
+                hk,
+                idx,
+                name_buf.as_mut_ptr(),
+                &mut name_len,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            );
+            idx += 1;
+            if rc != 0 {
+                break;
+            }
+            let subkey = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+            let full = format!("{}\\{}", base, subkey);
+            if reg_read_dword(root, &full, "SystemComponent").unwrap_or(0) == 1 {
+                continue;
+            }
+            let Some(display) = reg_read_string(root, &full, "DisplayName") else {
+                continue;
+            };
+            let display = display.trim().to_string();
+            if display.is_empty() {
+                continue;
+            }
+            let Some(uninst) = reg_read_string(root, &full, "UninstallString") else {
+                continue;
+            };
+            let uninst = uninst.trim().to_string();
+            if uninst.is_empty() || !seen.insert(display.to_lowercase()) {
+                continue;
+            }
+            let pub_name = reg_read_string(root, &full, "Publisher").unwrap_or_default();
+            let ver = reg_read_string(root, &full, "DisplayVersion").unwrap_or_default();
+            let meta = match (pub_name.is_empty(), ver.is_empty()) {
+                (false, false) => format!("{}  ·  {}", pub_name, ver),
+                (false, true) => pub_name,
+                (true, false) => format!("Version {}", ver),
+                (true, true) => "Installed app  ·  Click to uninstall".to_string(),
+            };
+            apps.push((display, meta, uninst));
+        }
+        RegCloseKey(hk);
+    }
+    apps.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    apps
+}
+
 unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
     let dark = is_dark_theme();
     let transp = transparency_enabled();
@@ -709,13 +776,25 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
             SettingCard { glyph: "\u{E72C}", title: "Flush DNS cache".to_string(), subtitle: "Clear cached DNS entries immediately (ipconfig /flushdns)".to_string(), toggle: None, action: CardAction::FlushDns },
             SettingCard { glyph: "\u{E968}", title: "Network adapters".to_string(), subtitle: "Open classic Network Connections (ncpa.cpl)".to_string(), toggle: None, action: CardAction::RunCmd("ncpa.cpl", "") },
         ],
-        Page::Apps => vec![
-            SettingCard { glyph: "\u{E7B5}", title: "Startup apps".to_string(), subtitle: "Manage startup programs in Ferrum Task Manager".to_string(), toggle: None, action: CardAction::LaunchTool("winrust-taskmgr.exe") },
-            SettingCard { glyph: "\u{E71D}", title: "Installed apps".to_string(), subtitle: "Uninstall or repair desktop & Store apps".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:appsfeatures") },
-            SettingCard { glyph: "\u{E713}", title: "Default apps".to_string(), subtitle: "Choose defaults for browsers, images, and file types".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:defaultapps") },
-            SettingCard { glyph: "\u{E74C}", title: "Programs and Features".to_string(), subtitle: "Open classic uninstall panel (appwiz.cpl)".to_string(), toggle: None, action: CardAction::RunCmd("appwiz.cpl", "") },
-            SettingCard { glyph: "\u{E90F}", title: "Environment variables".to_string(), subtitle: "Edit PATH, user & system environment variables".to_string(), toggle: None, action: CardAction::RunCmd("rundll32.exe", "sysdm.cpl,EditEnvironmentVariables") },
-        ],
+        Page::Apps => {
+            let apps = load_installed_apps();
+            let mut out = vec![
+                SettingCard { glyph: "\u{E7B5}", title: "Startup apps".to_string(), subtitle: "Manage startup programs in Ferrum Task Manager".to_string(), toggle: None, action: CardAction::LaunchTool("winrust-taskmgr.exe") },
+                SettingCard { glyph: "\u{E713}", title: "Default apps".to_string(), subtitle: "Choose defaults for browsers, images, and file types".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:defaultapps") },
+                SettingCard { glyph: "\u{E90F}", title: "Environment variables".to_string(), subtitle: "Edit PATH, user & system environment variables".to_string(), toggle: None, action: CardAction::RunCmd("rundll32.exe", "sysdm.cpl,EditEnvironmentVariables") },
+                SettingCard { glyph: "\u{E74C}", title: format!("Installed apps  ({})", apps.len()), subtitle: "Click any app below to launch its uninstaller  ·  Type to filter".to_string(), toggle: None, action: CardAction::RunCmd("appwiz.cpl", "") },
+            ];
+            for (name, meta, uninst) in apps {
+                out.push(SettingCard {
+                    glyph: "\u{E71D}",
+                    title: name.clone(),
+                    subtitle: format!("{}  ·  Uninstall", meta),
+                    toggle: None,
+                    action: CardAction::UninstallApp(name, uninst),
+                });
+            }
+            out
+        }
         Page::Time => {
             let mut now: SYSTEMTIME = std::mem::zeroed();
             GetLocalTime(&mut now);
@@ -1466,7 +1545,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         STATE.with(|s| s.borrow_mut().status_note = format!("Accent set to {}", name));
                         refresh_state(hwnd);
                     }
-                } else if h <= HIT_CARD_BASE && h > HIT_CARD_BASE - 64 {
+                } else if h <= HIT_CARD_BASE && h > HIT_CARD_BASE - 2500 {
                     let vi = (HIT_CARD_BASE - h) as usize;
                     let action = STATE.with(|s| {
                         let s = s.borrow();
@@ -1672,6 +1751,22 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                 });
                                 copy_text_to_clipboard(&specs);
                                 "Device specs copied to clipboard"
+                            }
+                            CardAction::UninstallApp(app_name, cmd) => {
+                                let args = format!("/c \"{}\"", cmd);
+                                ShellExecuteW(
+                                    null_mut(),
+                                    wide("open").as_ptr(),
+                                    wide("cmd.exe").as_ptr(),
+                                    wide(&args).as_ptr(),
+                                    null_mut(),
+                                    SW_SHOWNORMAL,
+                                );
+                                STATE.with(|s| {
+                                    s.borrow_mut().status_note =
+                                        format!("Launched uninstaller for {}", app_name);
+                                });
+                                ""
                             }
                             CardAction::OpenUri(u) => {
                                 open_uri(u);
