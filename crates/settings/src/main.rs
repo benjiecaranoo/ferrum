@@ -998,9 +998,9 @@ fn search_rect() -> RECT {
     }
 }
 
-fn swatch_rect(idx: usize) -> RECT {
+fn swatch_rect(idx: usize, scroll: i32) -> RECT {
     let l = SIDEBAR_W + 32 + idx as i32 * 40;
-    let t = 78 + 5 * (CARD_H + CARD_GAP) + 38;
+    let t = 78 + 5 * (CARD_H + CARD_GAP) + 38 - scroll;
     RECT {
         left: l,
         top: t,
@@ -1037,7 +1037,7 @@ fn visible_cards(s: &AppState) -> Vec<(usize, SettingCard)> {
         .collect()
 }
 
-fn hit_test(w: i32, x: i32, y: i32) -> i32 {
+fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
     if pt_in(&search_rect(), x, y) {
         return HIT_SEARCH;
     }
@@ -1049,7 +1049,7 @@ fn hit_test(w: i32, x: i32, y: i32) -> i32 {
         }
         return HIT_NONE;
     }
-    if y < 74 {
+    if y < 72 || y >= h - 30 {
         return HIT_NONE;
     }
     let (page, vis_count, search_empty, scroll) = STATE.with(|s| {
@@ -1063,7 +1063,7 @@ fn hit_test(w: i32, x: i32, y: i32) -> i32 {
     }
     if page == Page::Personalization && search_empty {
         for i in 0..ACCENT_SWATCHES.len() {
-            if pt_in(&swatch_rect(i), x, y) {
+            if pt_in(&swatch_rect(i, scroll), x, y) {
                 return HIT_SWATCH_BASE - i as i32;
             }
         }
@@ -1413,7 +1413,7 @@ unsafe fn paint(hwnd: HWND) {
 
         // Accent color swatches on Personalization page
         if s.page == Page::Personalization && s.search.trim().is_empty() {
-            let lbl_y = 78 + 5 * (CARD_H + CARD_GAP) + 12;
+            let lbl_y = 78 + 5 * (CARD_H + CARD_GAP) + 12 - s.scroll;
             draw_text(
                 mem,
                 "Accent color",
@@ -1428,7 +1428,7 @@ unsafe fn paint(hwnd: HWND) {
                 DT_SINGLELINE | DT_VCENTER | DT_LEFT,
             );
             for (i, &(_, r, g, b)) in ACCENT_SWATCHES.iter().enumerate() {
-                let sw = swatch_rect(i);
+                let sw = swatch_rect(i, s.scroll);
                 let col = rgb(r, g, b);
                 let is_cur = col == pal.accent;
                 let is_hov = s.hover == HIT_SWATCH_BASE - i as i32;
@@ -1567,6 +1567,21 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             paint(hwnd);
             0
         }
+        WM_SIZE => {
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+            let h = rc.bottom - rc.top;
+            STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                let count = visible_cards(&s).len() as i32;
+                let extra = if s.page == Page::Personalization && s.search.trim().is_empty() { 82 } else { 0 };
+                let total_h = count * (CARD_H + CARD_GAP) + extra;
+                let view_h = (h - 108).max(100);
+                let max_scroll = (total_h - view_h).max(0);
+                s.scroll = s.scroll.clamp(0, max_scroll);
+            });
+            0
+        }
         WM_MOUSEWHEEL => {
             let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16 as i32;
             let mut rc: RECT = std::mem::zeroed();
@@ -1575,8 +1590,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             STATE.with(|s| {
                 let mut s = s.borrow_mut();
                 let count = visible_cards(&s).len() as i32;
-                let total_h = count * (CARD_H + CARD_GAP);
-                let view_h = (h - 110).max(100);
+                let extra = if s.page == Page::Personalization && s.search.trim().is_empty() { 82 } else { 0 };
+                let total_h = count * (CARD_H + CARD_GAP) + extra;
+                let view_h = (h - 108).max(100);
                 let max_scroll = (total_h - view_h).max(0);
                 let step = if delta > 0 { -44 } else { 44 };
                 s.scroll = (s.scroll + step).clamp(0, max_scroll);
@@ -1589,7 +1605,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
-            let h = hit_test(rc.right, x, y);
+            let h = hit_test(rc.right, rc.bottom, x, y);
             let changed = STATE.with(|s| {
                 let mut s = s.borrow_mut();
                 if s.hover != h {
@@ -1619,7 +1635,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
-            let h = hit_test(rc.right, x, y);
+            let h = hit_test(rc.right, rc.bottom, x, y);
             if h == HIT_SEARCH {
                 STATE.with(|s| s.borrow_mut().search_focus = true);
             } else {
@@ -1759,6 +1775,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                             CardAction::ToggleProxy => {
                                 let next = if proxy_enabled() { 0 } else { 1 };
                                 reg_write_dword(HKEY_CURRENT_USER, PROXY_KEY, "ProxyEnable", next);
+                                broadcast_setting_change("Internet Settings");
                                 if next == 1 { "Manual proxy enabled" } else { "Manual proxy disabled" }
                             }
                             CardAction::ToggleClock24h => {
@@ -1770,6 +1787,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                             CardAction::ToggleClockSeconds => {
                                 let next = if clock_seconds_enabled() { 0 } else { 1 };
                                 reg_write_dword(HKEY_CURRENT_USER, EXPLORER_ADV_KEY, "ShowSecondsInSystemClock", next);
+                                broadcast_setting_change("TraySettings");
                                 if next == 1 { "Clock seconds shown" } else { "Clock seconds hidden" }
                             }
                             CardAction::ToggleClipboardHistory => {
@@ -1888,7 +1906,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                 "Device specs copied to clipboard"
                             }
                             CardAction::UninstallApp(app_name, cmd) => {
-                                let args = format!("/c \"{}\"", cmd);
+                                let args = format!("/s /c \"{}\"", cmd);
                                 ShellExecuteW(
                                     null_mut(),
                                     wide("open").as_ptr(),
@@ -1916,6 +1934,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                     let mut s = s.borrow_mut();
                                     s.page = p;
                                     s.scroll = 0;
+                                    s.search.clear();
+                                    s.status_note.clear();
                                 });
                                 ""
                             }
