@@ -1108,6 +1108,11 @@ unsafe fn show_dropdown(hwnd: HWND, anchor_client: RECT, items: &[(String, bool)
         if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
             break;
         }
+        // Dismiss immediately on any click outside the popup BEFORE dispatching
+        // it, so clicking another app row never orphans this dropdown window.
+        if (msg.message == WM_LBUTTONDOWN || msg.message == WM_RBUTTONDOWN) && msg.hwnd != dd {
+            break;
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
