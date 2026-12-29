@@ -107,18 +107,92 @@ pub fn tick(st: &mut AppState) {
         }
         return;
     }
+
+    let mut pt: POINT = unsafe { std::mem::zeroed() };
+    let have_cursor = unsafe { GetCursorPos(&mut pt) != 0 };
+
+    let in_preview = if have_cursor && st.preview.visible && !st.preview.hwnd.is_null() {
+        let mut prc: RECT = unsafe { std::mem::zeroed() };
+        let ok = unsafe { GetWindowRect(st.preview.hwnd, &mut prc) != 0 };
+        ok && pt.x >= prc.left && pt.x < prc.right && pt.y >= prc.top && pt.y < prc.bottom
+    } else {
+        false
+    };
+
+    // Recover if WM_MOUSELEAVE was missed on the preview card.
+    if POINTER_IN_PREVIEW.load(Ordering::Relaxed) && !in_preview {
+        POINTER_IN_PREVIEW.store(false, Ordering::Relaxed);
+        CLOSE_HOVER.store(false, Ordering::Relaxed);
+        st.preview.hover_tick = st.tick;
+        if !st.preview.hwnd.is_null() {
+            unsafe { InvalidateRect(st.preview.hwnd, null_mut(), FALSE) };
+        }
+    }
+
+    let in_entry = if have_cursor {
+        if let Hover::Entry(slot) = st.preview.target {
+            st.bars
+                .get(st.preview.bar)
+                .and_then(|bar| {
+                    let r = bar.entry_rects.get(slot)?;
+                    let left = bar.rc_shown.left + r.left;
+                    let top = bar.rc_shown.top + r.top;
+                    let right = bar.rc_shown.left + r.right;
+                    let bottom = bar.rc_shown.top + r.bottom;
+                    Some(pt.x >= left && pt.x < right && pt.y >= top && pt.y < bottom)
+                })
+                .unwrap_or(false)
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    // Hide immediately if the previewed window no longer exists.
+    if st.preview.visible {
+        let alive = st
+            .preview
+            .task
+            .and_then(|i| st.tasks.get(i))
+            .map(|t| unsafe { IsWindow(t.hwnd) != 0 })
+            .unwrap_or(false);
+        if !alive {
+            hide(st);
+            return;
+        }
+    }
+
+    // Recover if the taskbar missed WM_MOUSELEAVE.
+    if matches!(st.preview.target, Hover::Entry(_)) && !in_entry {
+        st.preview.target = Hover::None;
+        if let Some(bar) = st.bars.get_mut(st.preview.bar) {
+            if matches!(bar.hover, Hover::Entry(_)) {
+                bar.hover = Hover::None;
+                if !bar.hwnd.is_null() {
+                    unsafe { InvalidateRect(bar.hwnd, null_mut(), FALSE) };
+                }
+            }
+        }
+        st.preview.hover_tick = st.tick;
+    }
+
     match st.preview.target {
         Hover::Entry(_) => {
-            if !st.preview.visible && st.tick.saturating_sub(st.preview.hover_tick) >= DWELL_TICKS {
+            if in_entry
+                && !st.preview.visible
+                && st.tick.saturating_sub(st.preview.hover_tick) >= DWELL_TICKS
+            {
                 unsafe { show(st) };
             }
         }
         _ => {
-            // Grace period so the pointer can travel from the taskbar up into
-            // the preview card without dismissing it.
+            // Short grace period so the pointer can travel from the taskbar up
+            // into the preview card without dismissing it.
             if st.preview.visible
+                && !in_preview
                 && !POINTER_IN_PREVIEW.load(Ordering::Relaxed)
-                && st.tick.saturating_sub(st.preview.hover_tick) >= 6
+                && st.tick.saturating_sub(st.preview.hover_tick) >= 4
             {
                 hide(st);
             }
