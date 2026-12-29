@@ -1304,6 +1304,7 @@ enum CardAction {
     CycleOrientation,
     CycleRefreshRate,
     ToggleNightLight,
+    CheckUpdates,
     ToggleFastMenus,
     ToggleZeroStartupDelay,
     MuteVolume,
@@ -1511,7 +1512,7 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
             SettingCard { glyph: "\u{E7F4}", title: "Display".to_string(), subtitle: format!("{} × {} px  ·  {} Hz", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), current_refresh_hz()), toggle: None, action: CardAction::GoPage(Page::Display) },
             SettingCard { glyph: "\u{E71D}", title: "Installed apps".to_string(), subtitle: "Search & uninstall programs".to_string(), toggle: None, action: CardAction::GoPage(Page::Apps) },
             SettingCard { glyph: "\u{EA18}", title: "Privacy & security".to_string(), subtitle: "Permissions, Defender & backup".to_string(), toggle: None, action: CardAction::GoPage(Page::Security) },
-            SettingCard { glyph: "\u{E895}", title: "Windows Update".to_string(), subtitle: "Check for OS & driver updates".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:windowsupdate") },
+            SettingCard { glyph: "\u{E895}", title: "Windows Update".to_string(), subtitle: "Check for OS & driver updates".to_string(), toggle: None, action: CardAction::CheckUpdates },
         ],
         Page::Bluetooth => {
             let speed = mouse_speed();
@@ -1640,7 +1641,9 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
             SettingCard { glyph: "\u{E707}", title: "Location access".to_string(), subtitle: "Allow apps to access your device location".to_string(), toggle: Some(consent_allowed("location")), action: CardAction::ToggleConsent("location", "Location") },
             SettingCard { glyph: "\u{E722}", title: "Camera access".to_string(), subtitle: "Allow apps to access your camera".to_string(), toggle: Some(consent_allowed("webcam")), action: CardAction::ToggleConsent("webcam", "Camera") },
             SettingCard { glyph: "\u{E720}", title: "Microphone access".to_string(), subtitle: "Allow apps to access your microphone".to_string(), toggle: Some(consent_allowed("microphone")), action: CardAction::ToggleConsent("microphone", "Microphone") },
-            SettingCard { glyph: "\u{E895}", title: "Windows Update".to_string(), subtitle: "Check for OS & driver updates".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:windowsupdate") },
+            SettingCard { glyph: "\u{E895}", title: "Windows Update".to_string(), subtitle: "Scan for OS & driver updates (UsoClient)".to_string(), toggle: None, action: CardAction::CheckUpdates },
+            SettingCard { glyph: "\u{E896}", title: "Install pending updates".to_string(), subtitle: "Trigger installation of downloaded Windows updates".to_string(), toggle: None, action: CardAction::RunCmd("UsoClient.exe", "StartInstall") },
+            SettingCard { glyph: "\u{E81C}", title: "Update history".to_string(), subtitle: "View installed Windows updates & hotfixes".to_string(), toggle: None, action: CardAction::RunCmd("control.exe", "appwiz.cpl,,2") },
             SettingCard { glyph: "\u{EA18}", title: "Windows Security".to_string(), subtitle: "Virus & threat protection, firewall, device security".to_string(), toggle: None, action: CardAction::OpenUri("windowsdefender:") },
             SettingCard { glyph: "\u{E90F}", title: "Recovery".to_string(), subtitle: "Reset, advanced startup, go back".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:recovery") },
         ],
@@ -1819,6 +1822,9 @@ fn card_badge(page: Page, card: &SettingCard, info: &SysInfo) -> Option<String> 
         CardAction::PickScale => unsafe { Some(format!("{}%", current_scale_pct())) },
         CardAction::RunCmd("dxdiag.exe", _) => Some("dxdiag".to_string()),
         CardAction::RunCmd("mmc.exe", "devmgmt.msc") => Some("Device Mgr".to_string()),
+        CardAction::CheckUpdates => Some("Check now".to_string()),
+        CardAction::RunCmd("control.exe", "appwiz.cpl,,2") => Some("History".to_string()),
+        CardAction::RunCmd("UsoClient.exe", "StartInstall") => Some("Install".to_string()),
         CardAction::GoPage(Page::Display) => unsafe {
             Some(format!("{} × {}", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)))
         },
@@ -3138,6 +3144,17 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                     STATE.with(|s| s.borrow_mut().status_note = msg);
                                 }
                                 ""
+                            }
+                            CardAction::CheckUpdates => {
+                                ShellExecuteW(
+                                    null_mut(),
+                                    wide("open").as_ptr(),
+                                    wide("UsoClient.exe").as_ptr(),
+                                    wide("StartInteractiveScan").as_ptr(),
+                                    null_mut(),
+                                    SW_HIDE,
+                                );
+                                "Windows Update scan started (UsoClient)"
                             }
                             CardAction::ToggleNightLight => {
                                 let next = !NIGHT_LIGHT_ON.load(std::sync::atomic::Ordering::Relaxed);
