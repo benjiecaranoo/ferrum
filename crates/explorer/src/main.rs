@@ -11,6 +11,8 @@
 //! and tabs), system CF_HDROP clipboard interop, Undo (Ctrl+Z), Recycle Bin
 //! and permanent delete, F2 inline Unicode rename, and live folder search.
 
+mod menu;
+
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::os::windows::fs::MetadataExt;
@@ -3420,10 +3422,7 @@ unsafe fn show_new_menu(hwnd: HWND, x: i32, y: i32) {
     AppendMenuW(menu, MF_STRING, CMD_NEW_JSON, wide("JSON File (.json)").as_ptr());
     let mut pt = POINT { x, y };
     ClientToScreen(hwnd, &mut pt);
-    SetForegroundWindow(hwnd);
-    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, null_mut()) as usize;
-    PostMessageW(hwnd, WM_NULL, 0, 0);
-    DestroyMenu(menu);
+    let cmd = menu::track_popup_menu(hwnd, menu, pt.x, pt.y);
     match cmd {
         CMD_NEW_FOLDER => create_new_folder(hwnd),
         CMD_NEW_TXT => create_new_file(hwnd, "New Text Document", "txt"),
@@ -3452,10 +3451,7 @@ unsafe fn show_sort_menu(hwnd: HWND, x: i32, y: i32) {
     AppendMenuW(menu, MF_STRING | chk(desc), CMD_SORT_DESC, wide("Descending").as_ptr());
     let mut pt = POINT { x, y };
     ClientToScreen(hwnd, &mut pt);
-    SetForegroundWindow(hwnd);
-    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, null_mut()) as usize;
-    PostMessageW(hwnd, WM_NULL, 0, 0);
-    DestroyMenu(menu);
+    let cmd = menu::track_popup_menu(hwnd, menu, pt.x, pt.y);
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         match cmd {
@@ -3564,10 +3560,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
 
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
-    SetForegroundWindow(hwnd);
-    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, null_mut()) as usize;
-    PostMessageW(hwnd, WM_NULL, 0, 0);
-    DestroyMenu(menu);
+    let cmd = menu::track_popup_menu(hwnd, menu, pt.x, pt.y);
 
     match cmd {
         CMD_NEW_FOLDER => create_new_folder(hwnd),
