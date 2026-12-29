@@ -48,6 +48,7 @@ pub const BLUETOOTH: u8 = 30;
 pub const AIRPLANE: u8 = 31;
 pub const LEAF: u8 = 32;
 pub const CHEVRON_RIGHT: u8 = 33;
+pub const ACCESSIBILITY: u8 = 34;
 
 const SUPERSAMPLE: i32 = 8;
 
@@ -143,6 +144,7 @@ unsafe fn rasterize(id: u8, size: i32, color: u32, opacity: u8) -> Vec<u8> {
         AIRPLANE => draw_airplane(tmp.dc, white, c, c, big),
         LEAF => draw_leaf(tmp.dc, white, c, c, big),
         CHEVRON_RIGHT => draw_chevron_right(tmp.dc, white, c, c, big),
+        ACCESSIBILITY => draw_accessibility(tmp.dc, white, c, c, big),
         _ => draw_placeholder(tmp.dc, white, c, c, big),
     }
 
@@ -1197,6 +1199,50 @@ unsafe fn draw_placeholder(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
     RoundRect(hdc, fx(cxf - ext), fx(cyf - ext), fx(cxf + ext), fx(cyf + ext), corner, corner);
     MoveToEx(hdc, fx(cxf - ext), fx(cyf - 0.10 * f), std::ptr::null_mut());
     LineTo(hdc, fx(cxf + ext), fx(cyf - 0.10 * f));
+
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen as HGDIOBJ);
+}
+
+/// The Windows "universal access" symbol: a head, outstretched arms and two
+/// legs. Used for the Accessibility quick action.
+unsafe fn draw_accessibility(hdc: HDC, color: u32, cx: i32, cy: i32, s: i32) {
+    let f = s as f32;
+    let cxf = cx as f32;
+    let cyf = cy as f32;
+    let pen = CreatePen(PS_SOLID, ((f * 0.075).round() as i32).max(2), color);
+    let old_pen = SelectObject(hdc, pen as HGDIOBJ);
+    let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH) as HGDIOBJ);
+
+    // Head.
+    let head_r = 0.115 * f;
+    let hy = cyf - 0.27 * f;
+    let brush = CreateSolidBrush(color);
+    let old_b = SelectObject(hdc, brush as HGDIOBJ);
+    let old_p = SelectObject(hdc, GetStockObject(NULL_PEN) as HGDIOBJ);
+    Ellipse(
+        hdc,
+        fx(cxf - head_r),
+        fx(hy - head_r),
+        fx(cxf + head_r),
+        fx(hy + head_r),
+    );
+    SelectObject(hdc, old_p);
+    SelectObject(hdc, old_b);
+    DeleteObject(brush as HGDIOBJ);
+
+    // Arms.
+    MoveToEx(hdc, fx(cxf - 0.36 * f), fx(cyf - 0.05 * f), std::ptr::null_mut());
+    LineTo(hdc, fx(cxf + 0.36 * f), fx(cyf - 0.05 * f));
+    // Torso.
+    MoveToEx(hdc, fx(cxf), fx(cyf - 0.15 * f), std::ptr::null_mut());
+    LineTo(hdc, fx(cxf), fx(cyf + 0.06 * f));
+    // Legs.
+    MoveToEx(hdc, fx(cxf), fx(cyf + 0.06 * f), std::ptr::null_mut());
+    LineTo(hdc, fx(cxf - 0.21 * f), fx(cyf + 0.35 * f));
+    MoveToEx(hdc, fx(cxf), fx(cyf + 0.06 * f), std::ptr::null_mut());
+    LineTo(hdc, fx(cxf + 0.21 * f), fx(cyf + 0.35 * f));
 
     SelectObject(hdc, old_brush);
     SelectObject(hdc, old_pen);

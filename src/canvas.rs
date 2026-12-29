@@ -2,6 +2,8 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+use crate::util::rgb;
+
 /// A 32-bit top-down DIB we can draw into with plain GDI and then hand to
 /// `UpdateLayeredWindow`, which is what gives the bar its per-pixel shape.
 pub struct Canvas {
@@ -131,7 +133,9 @@ impl Canvas {
         let g = ((color >> 8) & 0xFF) as f32;
         let b = ((color >> 16) & 0xFF) as f32;
         let min_dim = (rect.right - rect.left).min(rect.bottom - rect.top).max(1);
-        let rad = if radius * 2 >= min_dim && min_dim <= 36 { radius.max(0) as f32 } else { 0.0 };
+        // A radius never exceeds half the shorter side, but it is otherwise
+        // honoured: Windows 11 rounds every card, tile and hover highlight.
+        let rad = (radius.max(0) as f32).min(min_dim as f32 / 2.0);
         let l = rect.left as f32;
         let t = rect.top as f32;
         let ri = rect.right as f32;
@@ -161,7 +165,7 @@ impl Canvas {
         let g = ((color >> 8) & 0xFF) as f32;
         let b = ((color >> 16) & 0xFF) as f32;
         let min_dim = (rect.right - rect.left).min(rect.bottom - rect.top).max(1);
-        let rad = if radius * 2 >= min_dim && min_dim <= 36 { radius.max(0) as f32 } else { 0.0 };
+        let rad = (radius.max(0) as f32).min(min_dim as f32 / 2.0);
         let l = rect.left as f32;
         let t = rect.top as f32;
         let ri = rect.right as f32;
@@ -329,7 +333,7 @@ impl Canvas {
         &mut self,
         hwnd: HWND,
         rect: &RECT,
-        _corner: i32,
+        corner: i32,
         tint_dark: f32,
         tint_light: f32,
     ) {
@@ -344,8 +348,36 @@ impl Canvas {
         } else {
             crate::util::fill_panel(self.dc, rect, th.panel_bg);
         }
+        // The rim follows the panel's corner radius, so it does not run square
+        // into the clipped corners the way a hard rectangle would.
         let rim_a = if th.light { 0.14 } else { 0.16 };
-        self.stroke_round_rect_aa(rect, 0, th.bar_top_border, rim_a);
+        self.stroke_round_rect_aa(rect, corner, th.bar_top_border, rim_a);
+    }
+
+    /// Paint a Windows 11 **Mica** surface: an almost opaque panel with a
+    /// subtle top-to-bottom luminance gradient and a 1 px rim that follows
+    /// the corner radius.
+    ///
+    /// Quick Settings and the Notification Center use Mica in Windows 11 —
+    /// unlike the Start menu's acrylic, they never show the content that is
+    /// behind them.
+    pub unsafe fn paint_mica_panel(&mut self, rect: &RECT, corner: i32) {
+        let th = crate::theme::current();
+        let top = if th.light { rgb(249, 249, 251) } else { rgb(32, 32, 36) };
+        let bottom = if th.light { rgb(240, 240, 244) } else { rgb(26, 26, 30) };
+        let h = (rect.bottom - rect.top).max(1);
+        for y in rect.top.max(0)..rect.bottom.min(self.height) {
+            let t = (y - rect.top) as f32 / (h as f32 - 1.0).max(1.0);
+            let c = crate::util::mix(top, bottom, t);
+            let r = (c & 0xFF) as f32;
+            let g = ((c >> 8) & 0xFF) as f32;
+            let b = ((c >> 16) & 0xFF) as f32;
+            for x in rect.left.max(0)..rect.right.min(self.width) {
+                self.blend_px(x, y, r, g, b, 1.0);
+            }
+        }
+        let rim_a = if th.light { 0.16 } else { 0.18 };
+        self.stroke_round_rect_aa(rect, corner, th.bar_top_border, rim_a);
     }
 
     /// Push the canvas onto the screen at the given window position.

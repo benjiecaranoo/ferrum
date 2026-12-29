@@ -503,7 +503,7 @@ unsafe fn make_font(pt: i32, dpi: i32, weight: i32, face: &str) -> HFONT {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_QUALITY as u32,
+        ANTIALIASED_QUALITY as u32,
         DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
         face_w.as_ptr(),
     )
@@ -1123,8 +1123,9 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let font_mid = make_font(11, dpi, 400, "Segoe UI");
     let font_val = make_font(14, dpi, 600, "Segoe UI Semibold");
 
-    // Panel background: Windows 11 Acrylic frosted glass + 1 px rim border.
-    canvas.paint_acrylic_panel(hwnd, &client, px(12), 0.76, 0.82);
+    // Panel background: Windows 11 Mica surface + 1 px rim border.
+    // The Widgets board is a Mica surface in Windows 11.
+    canvas.paint_mica_panel(&client, px(10));
 
     let now = {
         let mut n: SYSTEMTIME = std::mem::zeroed();

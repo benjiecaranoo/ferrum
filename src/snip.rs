@@ -13,6 +13,7 @@ use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, SetFocus, VK_ESCAPE,
 };
@@ -58,11 +59,21 @@ unsafe fn save_bmp_as_png(hbm: HBITMAP) {
         .map(|p| std::path::PathBuf::from(p).join("Pictures").join("Screenshots"))
         .unwrap_or_else(|_| std::env::temp_dir());
     let _ = std::fs::create_dir_all(&dir);
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let path = dir.join(format!("Ferrum-Snip-{}.png", ts));
+    // Windows 11 names snips "Screenshot YYYY-MM-DD HH-MM-SS.png".
+    let mut now: SYSTEMTIME = std::mem::zeroed();
+    unsafe {
+        GetLocalTime(&mut now);
+    }
+    let name = format!(
+        "Screenshot {}-{:02}-{:02} {:02}-{:02}-{:02}.png",
+        now.wYear,
+        now.wMonth,
+        now.wDay,
+        now.wHour,
+        now.wMinute,
+        now.wSecond
+    );
+    let path = dir.join(name);
 
     let input = GdiplusStartupInput {
         version: 1,
@@ -256,7 +267,7 @@ unsafe fn paint(hwnd: HWND) {
                 let font = CreateFontW(
                     -12, 0, 0, 0, 600, 0, 0, 0,
                     DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32,
-                    CLEARTYPE_QUALITY as u32, DEFAULT_PITCH as u32, wide("Segoe UI").as_ptr(),
+                    ANTIALIASED_QUALITY as u32, DEFAULT_PITCH as u32, wide("Segoe UI").as_ptr(),
                 );
                 let of = SelectObject(mem, font as HGDIOBJ);
                 SetTextColor(mem, 0x00FFFFFF);
@@ -275,7 +286,7 @@ unsafe fn paint(hwnd: HWND) {
             let font = CreateFontW(
                 -13, 0, 0, 0, 600, 0, 0, 0,
                 DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32,
-                CLEARTYPE_QUALITY as u32, DEFAULT_PITCH as u32, wide("Segoe UI").as_ptr(),
+                ANTIALIASED_QUALITY as u32, DEFAULT_PITCH as u32, wide("Segoe UI").as_ptr(),
             );
             let of = SelectObject(mem, font as HGDIOBJ);
             SetTextColor(mem, 0x00FFFFFF);

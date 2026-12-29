@@ -221,7 +221,6 @@ fn compute_layout(width: i32, scale: f64, rows: &[JumpRow]) -> Layout {
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
     let pad = px(8);
     let header_h = px(56);
-    let heading_h = px(26);
     let row_h = px(36);
     let divider_h = px(9);
 
@@ -234,34 +233,23 @@ fn compute_layout(width: i32, scale: f64, rows: &[JumpRow]) -> Layout {
     };
     y += header_h;
 
-    let mut headings = Vec::new();
+    let headings: Vec<(u8, RECT)> = Vec::new();
     let mut row_rects = Vec::new();
     let mut dividers = Vec::new();
     let mut last: Option<u8> = None;
     for (i, row) in rows.iter().enumerate() {
         if Some(row.section) != last {
-            if row.section == SECTION_TASKS {
-                if i > 0 {
-                    let top = y + px(4);
-                    dividers.push(RECT {
-                        left: px(16),
-                        top,
-                        right: width - px(16),
-                        bottom: top + 1,
-                    });
-                    y += divider_h;
-                }
-            } else {
-                headings.push((
-                    row.section,
-                    RECT {
-                        left: 0,
-                        top: y,
-                        right: width,
-                        bottom: y + heading_h,
-                    },
-                ));
-                y += heading_h;
+            // Windows 11's jump list has no "Recent" or "Windows" captions:
+            // the groups are separated by a thin divider line instead.
+            if i > 0 {
+                let top = y + px(4);
+                dividers.push(RECT {
+                    left: px(16),
+                    top,
+                    right: width - px(16),
+                    bottom: top + 1,
+                });
+                y += divider_h;
             }
             last = Some(row.section);
         }
@@ -1016,7 +1004,7 @@ unsafe fn make_font(pt: i32, dpi: i32, weight: i32, face: &str) -> HFONT {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_QUALITY as u32,
+        ANTIALIASED_QUALITY as u32,
         DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
         face_w.as_ptr(),
     )

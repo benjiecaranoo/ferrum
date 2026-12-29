@@ -1,15 +1,18 @@
 #![allow(dead_code)]
 //! Notification Center + calendar flyout.
 //!
-//! Opens from the taskbar clock or the notification bell. The top section
-//! lists real notifications harvested from the shell's Notification Center
-//! through UI Automation: Windows opens it with Win+N, the window is slid
-//! offscreen before it can be seen, its XAML tree is read, and it is closed
-//! again with Esc before the panel repaints. Clear all, per-app clear and the
-//! Do not disturb toggle are forwarded to the same shell tree. The bottom
-//! section is a calendar card with month navigation, a "Today" shortcut,
-//! today/hover/selection highlights, dimmed adjacent-month days and a
-//! selected-date footer.
+//! Opens from the taskbar clock or the notification bell. The header shows a
+//! large clock with the date beneath it, the way the Windows 11 notification
+//! centre does, and the top section lists real notifications harvested from
+//! the shell's Notification Center through UI Automation: Windows opens it
+//! with Win+N, the window is slid offscreen before it can be seen, its XAML
+//! tree is read, and it is closed again with Esc before the panel repaints.
+//! Clear all, per-app clear and the Do not disturb toggle are forwarded to
+//! the same shell tree. Every notification card carries the sending app's
+//! initial in a tinted circle and opens that app when clicked; a footer row
+//! under the list holds the "Do not disturb" toggle and "Clear all". The
+//! bottom section is a calendar card with month navigation, a "Today"
+//! shortcut, today/hover/selection highlights and dimmed adjacent-month days.
 
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,6 +36,10 @@ const SUB_H: i32 = 28;
 const CAL_H: i32 = 336;
 const GROUP_H: i32 = 26;
 const CARD_H: i32 = 66;
+/// Corner radius shared by the window region and the acrylic rim.
+const CORNER_RADIUS: i32 = 8;
+/// Height of the notification list's footer row (Do not disturb / Clear all).
+const LIST_FOOTER_H: i32 = 32;
 const OFFSCREEN: i32 = -4000;
 
 const HOVER_NONE: i32 = -1;
@@ -102,6 +109,7 @@ type ComObj = *mut core::ffi::c_void;
 /// True while the shell's Notification Center is being driven offscreen, so
 /// the focus loss our own panel sees during it is not treated as a dismissal.
 static HARVESTING: AtomicBool = AtomicBool::new(false);
+static LAST_HARVEST_END_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 struct HarvestGuard;
 
@@ -114,12 +122,17 @@ impl HarvestGuard {
 
 impl Drop for HarvestGuard {
     fn drop(&mut self) {
+        LAST_HARVEST_END_MS.store(unsafe { GetTickCount64() }, Ordering::Relaxed);
         HARVESTING.store(false, Ordering::SeqCst);
     }
 }
 
 fn harvesting() -> bool {
-    HARVESTING.load(Ordering::SeqCst)
+    if HARVESTING.load(Ordering::SeqCst) {
+        return true;
+    }
+    let end = LAST_HARVEST_END_MS.load(Ordering::Relaxed);
+    end != 0 && unsafe { GetTickCount64() }.saturating_sub(end) < 600
 }
 
 pub unsafe fn create(hinstance: HINSTANCE) -> HWND {
@@ -655,7 +668,11 @@ pub unsafe fn on_key_down(st: &mut AppState, vk: u16) {
     let page = (200.0 * scale).round() as i32;
     let delta = match vk {
         VK_ESCAPE => {
-            hide(st);
+            // Never let our own synthetic Escape (used to close the shell's
+            // offscreen Notification Center during refresh) dismiss us.
+            if !harvesting() {
+                hide(st);
+            }
             return;
         }
         VK_UP => -step,
@@ -762,7 +779,7 @@ unsafe fn make_font(pt: i32, weight: i32, face: &str, scale: f64) -> HFONT {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_QUALITY as u32,
+        ANTIALIASED_QUALITY as u32,
         (DEFAULT_PITCH | FF_DONTCARE) as u32,
         wide(face).as_ptr(),
     )
@@ -926,8 +943,10 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     };
     let mem_dc = canvas.dc;
 
-    // Windows 11 Fluent 2 Acrylic backdrop + 1 px translucent outer rim border.
-    canvas.paint_acrylic_panel(hwnd, &client, px(8), 0.74, 0.82);
+    // Windows 11 Mica surface + 1 px translucent outer rim border.
+    // Like Quick Settings and Widgets, Notification Center is an opaque Mica
+    // surface rather than translucent acrylic.
+    canvas.paint_mica_panel(&client, px(CORNER_RADIUS));
 
     let f_small = make_font(8, 400, "Segoe UI", scale);
     let f_body = make_font(9, 400, "Segoe UI", scale);
@@ -990,9 +1009,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     // Sub-header: notification count.
     let total_items: usize = st.flyout.groups.iter().map(|g| g.items.len()).sum();
     {
-        let count_text = if st.flyout.loading && st.flyout.groups.is_empty() {
-            "Checking notifications…".to_string()
-        } else if total_items > 0 {
+        let count_text = if total_items > 0 {
             format!(
                 "{} notification{}",
                 total_items,
@@ -1435,14 +1452,18 @@ unsafe fn close_nc(nc: HWND, prev: HWND) {
             SetForegroundWindow(nc);
             Sleep(25);
         }
-        keybd_event(VK_ESCAPE as u8, 0, 0, 0);
-        Sleep(20);
-        keybd_event(VK_ESCAPE as u8, 0, KEYEVENTF_KEYUP, 0);
-        for _ in 0..60 {
-            if nc_cloaked(nc) {
-                break;
+        // Only press a global Escape when the shell's Notification Center
+        // actually holds focus; otherwise the key would hit our own flyout.
+        if GetForegroundWindow() == nc {
+            keybd_event(VK_ESCAPE as u8, 0, 0, 0);
+            Sleep(20);
+            keybd_event(VK_ESCAPE as u8, 0, KEYEVENTF_KEYUP, 0);
+            for _ in 0..60 {
+                if nc_cloaked(nc) {
+                    break;
+                }
+                Sleep(10);
             }
-            Sleep(10);
         }
         if !nc_cloaked(nc) {
             PostMessageW(nc, WM_CLOSE, 0, 0);
@@ -1663,6 +1684,10 @@ pub unsafe fn refresh() {
             }
             st.flyout.hover = HOVER_NONE;
             clamp_scroll(st);
+        }
+        if st.flyout.visible && !st.flyout.hwnd.is_null() {
+            SetForegroundWindow(st.flyout.hwnd);
+            SetFocus(st.flyout.hwnd);
         }
         InvalidateRect(st.flyout.hwnd, null_mut(), FALSE);
     });

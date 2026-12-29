@@ -1,9 +1,9 @@
 //! Own Start menu.
 //!
-//! A dark, rounded popup anchored above the Start button: a search field, a
-//! scrollable grid of every shortcut in the Start Menu Programs folders, an
-//! alphabetical all-apps list, and a footer with the user name and a power
-//! button that locks, signs out, shuts down or restarts the machine.
+//! A dark, rounded popup anchored above the Start button: a search field, the
+//! two sections real Windows 11 24H2 has ("Pinned" and "Recommended" plus an
+//! "All apps >" button), an alphabetical all-apps list, and a footer with the
+//! user avatar and name on the left and a single power button on the right.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -37,24 +37,25 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const PANEL_WIDTH: i32 = 780;
 const PANEL_MAX_HEIGHT: i32 = 720;
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+/// Top of the Recommended grid, and the height of one of its rows.
+const REC_TOP: i32 = 390;
+const REC_ROW_H: i32 = 53;
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const HOVER_NONE: i32 = -1;
 const HOVER_SEARCH: i32 = -2;
-const HOVER_ALL: i32 = -3;
 const HOVER_POWER: i32 = -4;
-const HOVER_SETTINGS: i32 = -5;
-const HOVER_DOCS: i32 = -6;
-const HOVER_DOWNLOADS: i32 = -7;
-const HOVER_NETWORK: i32 = -10;
-const HOVER_PERSONAL: i32 = -11;
 const HOVER_PROFILE: i32 = -12;
-const HOVER_EXPLORER: i32 = -8;
 const HOVER_OPEN_MATCH: i32 = -9;
 const HOVER_WEB_SEARCH: i32 = -13;
+/// "All apps >" button in the Pinned header.
+const HOVER_ALL_APPS: i32 = -14;
+/// Back chevron shown at the top-left of the All apps list.
+const HOVER_BACK: i32 = -15;
+/// "More >" / "Less <" toggle in the Recommended header.
+const HOVER_REC_MORE: i32 = -16;
 const HOVER_REC_BASE: i32 = 10000;
-const HOVER_CAT_BASE: i32 = 20000;
-const HOVER_POPUP_BASE: i32 = 30000;
 const HOVER_SETTING_BASE: i32 = 40000;
 
 const SEARCH_SETTINGS: &[(&str, &str, &str)] = &[
@@ -118,13 +119,6 @@ fn setting_rect_at(lay: &Layout, scale: f64, idx: usize) -> RECT {
     }
 }
 
-const CAT_NAMES: [&str; 4] = [
-    "Productivity",
-    "Developer Tools",
-    "Other",
-    "Utilities & Tools",
-];
-
 use std::sync::{Mutex, OnceLock};
 
 /// Real recently opened files from `%APPDATA%\Microsoft\Windows\Recent`.
@@ -183,121 +177,12 @@ fn recent_file_at(slot: usize) -> Option<(String, String)> {
     recent_files().lock().ok().and_then(|g| g.get(slot).cloned())
 }
 
-/// Currently open category filter in `ViewMode::List` (0 = none, 1..=4 = category).
-static SELECTED_CAT: AtomicU8 = AtomicU8::new(0);
 /// True when the user clicked the Start menu search pill or started typing.
 static SEARCH_FOCUSED: AtomicBool = AtomicBool::new(false);
 /// Keyboard-selected result index in Search / List mode.
 static SELECTED_MATCH: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
-
-/// Classify a Start menu app into one of the four Windows 11 25H2 categories:
-/// 0 = Productivity, 1 = Developer Tools, 2 = Other, 3 = Utilities & Tools.
-fn app_category(key: &str) -> u8 {
-    if [
-        "antigravity",
-        "visual studio",
-        "vscode",
-        "vs code",
-        "android studio",
-        "git",
-        "wsl",
-        "docker",
-        "mariadb",
-        "mysql",
-        "postgres",
-        "terminal",
-        "powershell",
-        "command prompt",
-        "python",
-        "node",
-        "rust",
-        "cargo",
-        "cc switch",
-        "minimax",
-        "t3 code",
-        "filezilla",
-        "heidisql",
-        "postman",
-        "sdk",
-        "cmake",
-        "jdk",
-        "mingw",
-    ]
-    .iter()
-    .any(|kw| key.contains(kw))
-    {
-        return 1;
-    }
-    if [
-        "word",
-        "excel",
-        "powerpoint",
-        "outlook",
-        "onenote",
-        "teams",
-        "office",
-        "mail",
-        "calendar",
-        "notepad",
-        "sticky",
-        "pdf",
-        "libreoffice",
-        "chrome",
-        "edge",
-        "brave",
-        "firefox",
-        "file explorer",
-        "remote desktop",
-        "acrobat",
-        "obsidian",
-        "notion",
-    ]
-    .iter()
-    .any(|kw| key.contains(kw))
-    {
-        return 0;
-    }
-    if [
-        "settings",
-        "control panel",
-        "task manager",
-        "snipping",
-        "calculator",
-        "character map",
-        "administrative",
-        "computer management",
-        "component services",
-        "defrag",
-        "dfrgui",
-        "disk",
-        "registry",
-        "paint",
-        "photos",
-        "camera",
-        "sound",
-        "defender",
-        "security",
-        "winrar",
-        "7-zip",
-        "system",
-        "services",
-        "event viewer",
-        "resource monitor",
-        "performance",
-        "odbc",
-        "recovery",
-        "windows backup",
-        "magnifier",
-        "narrator",
-        "on-screen",
-    ]
-    .iter()
-    .any(|kw| key.contains(kw))
-    {
-        return 3;
-    }
-    2
-}
+/// True when the Recommended section is expanded ("More >" was clicked).
+static REC_EXPANDED: AtomicBool = AtomicBool::new(false);
 
 pub enum StartAction {
     None,
@@ -319,23 +204,19 @@ struct Layout {
     content: RECT,
     rec_heading: RECT,
     rec_content: RECT,
-    cat_heading: RECT,
-    cat_content: RECT,
+    rec_more_btn: RECT,
     footer: RECT,
-    docs: RECT,
-    downloads: RECT,
-    network: RECT,
-    personal: RECT,
-    explorer: RECT,
-    settings: RECT,
     power: RECT,
     avatar: RECT,
     name_rect: RECT,
+    back_btn: RECT,
     pad: i32,
     grid_cols: i32,
     cell_w: i32,
     cell_h: i32,
     row_h: i32,
+    /// Number of rows the Recommended grid shows (2 collapsed, 4 expanded).
+    rec_rows: i32,
 }
 
 pub unsafe fn create(hinstance: HINSTANCE) -> HWND {
@@ -492,6 +373,56 @@ fn scale_of(st: &AppState) -> f64 {
         .max(0.5)
 }
 
+/// One entry of the Recommended grid: a pinned app or a recent document.
+#[derive(Clone, Copy)]
+enum RecItem {
+    App(usize),
+    Recent(usize),
+}
+
+/// Windows 11 shows two rows of Recommended items by default; "More >"
+/// expands the section to four rows.
+fn rec_row_count() -> i32 {
+    if REC_EXPANDED.load(Ordering::Relaxed) {
+        4
+    } else {
+        2
+    }
+}
+
+/// The Recommended grid contents, three columns wide. The first row holds
+/// recently added apps, the second recently opened documents, and the extra
+/// rows shown when the section is expanded hold further apps.
+fn rec_items(st: &AppState, rows: i32) -> Vec<Option<RecItem>> {
+    let mut out: Vec<Option<RecItem>> = Vec::with_capacity((rows * 3) as usize);
+    for slot in 0..(rows * 3) as usize {
+        // The second row holds the recently opened documents; every other
+        // row holds apps that follow the pinned ones.
+        if (3..6).contains(&slot) {
+            let col = slot - 3;
+            if recent_file_at(col).is_some() {
+                out.push(Some(RecItem::Recent(col)));
+                continue;
+            }
+        }
+        let idx = 18 + slot;
+        if idx < st.start.apps.len() {
+            out.push(Some(RecItem::App(idx)));
+        } else {
+            out.push(None);
+        }
+    }
+    out
+}
+
+/// The All apps list is alphabetical; the Pinned grid keeps the taskbar
+/// pin order, so the two views index the app list differently.
+fn list_order(st: &AppState) -> Vec<usize> {
+    let mut idx: Vec<usize> = (0..st.start.apps.len()).collect();
+    idx.sort_by(|&a, &b| st.start.apps[a].key.cmp(&st.start.apps[b].key));
+    idx
+}
+
 fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
     let margin = px(32);
@@ -508,6 +439,8 @@ fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
         right: width,
         bottom: height,
     };
+    // Header row: the section title on the left, the "All apps >" button on
+    // the far right, exactly like Windows 11.
     let heading = RECT {
         left: margin,
         top: px(74),
@@ -519,6 +452,13 @@ fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
         top: px(72),
         right: width - margin,
         bottom: px(100),
+    };
+    // Back chevron, shown at the top-left of the All apps list.
+    let back_btn = RECT {
+        left: margin,
+        top: px(22),
+        right: margin + px(28),
+        bottom: px(58),
     };
     let pad = px(8);
     let grid_cols = 6;
@@ -534,23 +474,22 @@ fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
         right: width - margin,
         bottom: px(384),
     };
+    let rec_more_btn = RECT {
+        left: width - margin - px(92),
+        top: px(358),
+        right: width - margin,
+        bottom: px(386),
+    };
+    // The Recommended grid grows from two rows to four when "More >" is
+    // clicked, so its height follows the row count; on a short panel the
+    // grid is clipped to the space above the footer.
+    let rec_space = (footer.top - px(10) - px(REC_TOP)).max(px(REC_ROW_H));
+    let rec_rows = rec_row_count().min((rec_space / px(REC_ROW_H)).max(1));
     let rec_content = RECT {
         left: margin,
-        top: px(390),
+        top: px(REC_TOP),
         right: width - margin,
-        bottom: px(496),
-    };
-    let cat_heading = RECT {
-        left: margin,
-        top: px(504),
-        right: width - margin,
-        bottom: px(528),
-    };
-    let cat_content = RECT {
-        left: margin,
-        top: px(534),
-        right: width - margin,
-        bottom: (footer.top - px(10)).max(px(546)),
+        bottom: px(REC_TOP + rec_rows * REC_ROW_H),
     };
     let cy = footer.top + footer_h / 2;
     let avatar_s = px(30);
@@ -560,54 +499,18 @@ fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
         right: margin + avatar_s,
         bottom: cy - avatar_s / 2 + avatar_s,
     };
+    // Windows 11 22H2+ has exactly one footer control on the right: power.
     let btn_s = px(34);
-    let gap = px(8);
     let power = RECT {
         left: width - margin - btn_s,
         top: cy - btn_s / 2,
         right: width - margin,
         bottom: cy - btn_s / 2 + btn_s,
     };
-    let settings = RECT {
-        left: power.left - gap - btn_s,
-        top: cy - btn_s / 2,
-        right: power.left - gap,
-        bottom: cy - btn_s / 2 + btn_s,
-    };
-    let explorer = RECT {
-        left: settings.left - gap - btn_s,
-        top: cy - btn_s / 2,
-        right: settings.left - gap,
-        bottom: cy - btn_s / 2 + btn_s,
-    };
-    let personal = RECT {
-        left: explorer.left - gap - btn_s,
-        top: cy - btn_s / 2,
-        right: explorer.left - gap,
-        bottom: cy - btn_s / 2 + btn_s,
-    };
-    let network = RECT {
-        left: personal.left - gap - btn_s,
-        top: cy - btn_s / 2,
-        right: personal.left - gap,
-        bottom: cy - btn_s / 2 + btn_s,
-    };
-    let downloads = RECT {
-        left: network.left - gap - btn_s,
-        top: cy - btn_s / 2,
-        right: network.left - gap,
-        bottom: cy - btn_s / 2 + btn_s,
-    };
-    let docs = RECT {
-        left: downloads.left - gap - btn_s,
-        top: cy - btn_s / 2,
-        right: downloads.left - gap,
-        bottom: cy - btn_s / 2 + btn_s,
-    };
     let name_rect = RECT {
         left: avatar.right + px(12),
         top: footer.top,
-        right: docs.left - px(12),
+        right: (avatar.right + px(12) + px(150)).min(power.left - px(16)),
         bottom: footer.bottom,
     };
     let cell_w = ((content.right - content.left - pad * 2) / grid_cols).max(px(40));
@@ -617,19 +520,13 @@ fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
     Layout {
         search,
         all_btn,
+        back_btn,
         heading,
         content,
         rec_heading,
+        rec_more_btn,
         rec_content,
-        cat_heading,
-        cat_content,
         footer,
-        docs,
-        downloads,
-        network,
-        personal,
-        explorer,
-        settings,
         power,
         avatar,
         name_rect,
@@ -638,30 +535,17 @@ fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
         cell_w,
         cell_h,
         row_h,
+        rec_rows,
     }
 }
 
 fn view_mode(st: &AppState) -> ViewMode {
-    if !st.start.query.is_empty() || (st.start.all_apps && SELECTED_CAT.load(Ordering::Relaxed) == 0)
-    {
+    // Real Windows 11 has no category browser: the flyout either shows the
+    // Pinned/Recommended grid or the flat alphabetical All apps list.
+    if !st.start.query.is_empty() || st.start.all_apps {
         ViewMode::List
     } else {
         ViewMode::Grid
-    }
-}
-
-/// Centered floating category popup card rect (matches Windows 11 25H2).
-fn cat_popup_rect(width: i32, height: i32, scale: f64) -> RECT {
-    let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
-    let pw = px(520).min(width - px(48));
-    let ph = px(440).min(height - px(120));
-    let left = (width - pw) / 2;
-    let top = (height - ph) / 2 - px(10);
-    RECT {
-        left,
-        top,
-        right: left + pw,
-        bottom: top + ph,
     }
 }
 
@@ -681,14 +565,8 @@ fn search_open_rect(lay: &Layout, scale: f64) -> RECT {
     }
 }
 
-fn app_matches_filter(app: &StartApp, q: &str, cat: u8) -> bool {
-    if !q.is_empty() {
-        return app.key.contains(q);
-    }
-    if cat > 0 {
-        return app_category(&app.key) == (cat - 1);
-    }
-    true
+fn app_matches_filter(app: &StartApp, q: &str) -> bool {
+    q.is_empty() || app.key.contains(q)
 }
 
 /// Unfiltered app lookup used by the background Grid view so opening a
@@ -703,14 +581,13 @@ fn raw_app_idx(st: &AppState, pos: usize) -> Option<usize> {
 
 fn match_count(st: &AppState) -> usize {
     let q = st.start.query.to_lowercase();
-    let cat = SELECTED_CAT.load(Ordering::Relaxed);
-    if q.is_empty() && cat == 0 {
+    if q.is_empty() {
         st.start.apps.len()
     } else {
         st.start
             .apps
             .iter()
-            .filter(|a| app_matches_filter(a, &q, cat))
+            .filter(|a| app_matches_filter(a, &q))
             .count()
     }
 }
@@ -718,24 +595,30 @@ fn match_count(st: &AppState) -> usize {
 /// App index of the pos-th visible item in the current view.
 fn match_at(st: &AppState, pos: usize) -> Option<usize> {
     let q = st.start.query.to_lowercase();
-    let cat = SELECTED_CAT.load(Ordering::Relaxed);
-    if q.is_empty() && cat == 0 {
-        return if pos < st.start.apps.len() {
-            Some(pos)
-        } else {
-            None
-        };
-    }
-    let mut n = 0usize;
-    for (i, app) in st.start.apps.iter().enumerate() {
-        if app_matches_filter(app, &q, cat) {
-            if n == pos {
-                return Some(i);
+    if !q.is_empty() {
+        let mut n = 0usize;
+        for (i, app) in st.start.apps.iter().enumerate() {
+            if app_matches_filter(app, &q) {
+                if n == pos {
+                    return Some(i);
+                }
+                n += 1;
             }
-            n += 1;
+        }
+        return None;
+    }
+    match view_mode(st) {
+        // The All apps list is alphabetical.
+        ViewMode::List => list_order(st).get(pos).copied(),
+        // The Pinned grid follows the taskbar pin order.
+        ViewMode::Grid => {
+            if pos < st.start.apps.len() {
+                Some(pos)
+            } else {
+                None
+            }
         }
     }
-    None
 }
 
 fn max_scroll(lay: &Layout, mode: ViewMode, count: usize) -> i32 {
@@ -794,6 +677,22 @@ fn item_at(lay: &Layout, st: &AppState, x: i32, y: i32, count: usize) -> Option<
     }
 }
 
+/// Layout for the current state: the list view claims the whole content
+/// area, and the All apps page shifts the search pill right to make room
+/// for the back chevron.
+fn layout_for_state(st: &AppState, width: i32, height: i32) -> Layout {
+    let scale = scale_of(st);
+    let mut lay = compute_layout(width, height, scale);
+    if view_mode(st) == ViewMode::List {
+        lay.content.bottom =
+            (lay.footer.top - (8.0 * scale).round() as i32).max(lay.content.top + 40);
+    }
+    if st.start.all_apps {
+        lay.search.left = lay.back_btn.right + (8.0 * scale).round() as i32;
+    }
+    lay
+}
+
 unsafe fn layout_for(hwnd: HWND, st: &AppState) -> Option<(i32, i32, Layout)> {
     let mut client: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut client);
@@ -802,63 +701,13 @@ unsafe fn layout_for(hwnd: HWND, st: &AppState) -> Option<(i32, i32, Layout)> {
     if width <= 0 || height <= 0 {
         return None;
     }
-    let mut lay = compute_layout(width, height, scale_of(st));
-    if view_mode(st) == ViewMode::List {
-        lay.content.bottom = (lay.footer.top - (8.0 * scale_of(st)).round() as i32)
-            .max(lay.content.top + 40);
-    }
+    let lay = layout_for_state(st, width, height);
     Some((width, height, lay))
-}
-
-fn rec_all_btn(lay: &Layout, scale: f64) -> RECT {
-    let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
-    RECT {
-        left: lay.rec_heading.right - px(92),
-        top: lay.rec_heading.top - px(2),
-        right: lay.rec_heading.right,
-        bottom: lay.rec_heading.bottom + px(2),
-    }
 }
 
 fn hit(lay: &Layout, st: &AppState, x: i32, y: i32) -> i32 {
     let scale = scale_of(st);
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
-    let active_cat = SELECTED_CAT.load(Ordering::Relaxed);
-
-    // Floating Category Popup intercepts hits while open.
-    if active_cat > 0 && st.start.query.is_empty() {
-        let mut client_w = 0;
-        let mut client_h = 0;
-        unsafe {
-            let mut rc: RECT = std::mem::zeroed();
-            if GetClientRect(st.start.hwnd, &mut rc) != 0 {
-                client_w = rc.right - rc.left;
-                client_h = rc.bottom - rc.top;
-            }
-        }
-        if client_w > 0 && client_h > 0 {
-            let pr = cat_popup_rect(client_w, client_h, scale);
-            if !point_in(&pr, x, y) {
-                return HOVER_NONE;
-            }
-            let grid_l = pr.left + px(24);
-            let grid_r = pr.right - px(24);
-            let grid_t = pr.top + px(68);
-            let cell_w = ((grid_r - grid_l) / 4).max(1);
-            let cell_h = px(92);
-            if x >= grid_l && x < grid_r && y >= grid_t && y < pr.bottom - px(16) {
-                let col = (x - grid_l) / cell_w;
-                let row = (y - grid_t) / cell_h;
-                if (0..4).contains(&col) && row >= 0 {
-                    let pos = (row * 4 + col) as usize;
-                    if pos < match_count(st).min(12) {
-                        return HOVER_POPUP_BASE + pos as i32;
-                    }
-                }
-            }
-            return HOVER_NONE;
-        }
-    }
 
     if point_in(&lay.search, x, y) {
         return HOVER_SEARCH;
@@ -889,82 +738,64 @@ fn hit(lay: &Layout, st: &AppState, x: i32, y: i32) -> i32 {
         }
         return HOVER_NONE;
     }
-    if st.start.query.is_empty() && point_in(&lay.all_btn, x, y) {
-        return HOVER_ALL;
-    }
-    if view_mode(st) == ViewMode::Grid
-        && st.start.query.is_empty()
-        && point_in(&rec_all_btn(lay, scale_of(st)), x, y)
-    {
-        return HOVER_ALL;
+
+    // The All apps page carries a back chevron at the top-left; the Pinned
+    // grid carries the "All apps >" button in its header instead.
+    if st.start.all_apps {
+        if point_in(&lay.back_btn, x, y) {
+            return HOVER_BACK;
+        }
+    } else {
+        if point_in(&lay.all_btn, x, y) {
+            return HOVER_ALL_APPS;
+        }
+        if point_in(&lay.rec_more_btn, x, y) {
+            return HOVER_REC_MORE;
+        }
     }
     if point_in(&lay.avatar, x, y) || point_in(&lay.name_rect, x, y) {
         return HOVER_PROFILE;
     }
-    if point_in(&lay.docs, x, y) {
-        return HOVER_DOCS;
-    }
-    if point_in(&lay.downloads, x, y) {
-        return HOVER_DOWNLOADS;
-    }
-    if point_in(&lay.network, x, y) {
-        return HOVER_NETWORK;
-    }
-    if point_in(&lay.personal, x, y) {
-        return HOVER_PERSONAL;
-    }
-    if point_in(&lay.explorer, x, y) {
-        return HOVER_EXPLORER;
-    }
-    if point_in(&lay.settings, x, y) {
-        return HOVER_SETTINGS;
-    }
     if point_in(&lay.power, x, y) {
         return HOVER_POWER;
     }
+
     let count = match_count(st);
-    let mode = view_mode(st);
-    if mode == ViewMode::Grid {
-        let pinned_count = count.min(18);
-        if let Some(pos) = item_at(lay, st, x, y, pinned_count) {
-            return pos as i32;
-        }
-        // Recommended 3x2 section: row 0 = apps (18..21), row 1 = real recent files (0..3).
-        if point_in(&lay.rec_content, x, y) {
-            let rec_w = (lay.rec_content.right - lay.rec_content.left) / 3;
-            let rec_h = (lay.rec_content.bottom - lay.rec_content.top) / 2;
-            if rec_w > 0 && rec_h > 0 {
-                let col = (x - lay.rec_content.left) / rec_w;
-                let row = (y - lay.rec_content.top) / rec_h;
-                if (0..3).contains(&col) && (0..2).contains(&row) {
-                    let slot = (row * 3 + col) as usize;
-                    if row == 1 && recent_file_at(col as usize).is_some() {
-                        return HOVER_REC_BASE + 500 + col;
-                    }
-                    let idx = 18 + slot;
-                    if idx < count {
-                        return HOVER_REC_BASE + idx as i32;
+    match view_mode(st) {
+        ViewMode::Grid => {
+            let pinned_count = count.min(18);
+            if let Some(pos) = item_at(lay, st, x, y, pinned_count) {
+                return pos as i32;
+            }
+            // Recommended grid: three columns of apps and recent documents.
+            if point_in(&lay.rec_content, x, y) {
+                let rec_w = (lay.rec_content.right - lay.rec_content.left) / 3;
+                let rec_h = (lay.rec_content.bottom - lay.rec_content.top) / lay.rec_rows.max(1);
+                if rec_w > 0 && rec_h > 0 {
+                    let col = (x - lay.rec_content.left) / rec_w;
+                    let row = (y - lay.rec_content.top) / rec_h;
+                    if (0..3).contains(&col) && (0..lay.rec_rows).contains(&row) {
+                        let slot = (row * 3 + col) as usize;
+                        let items = rec_items(st, lay.rec_rows);
+                        match items.get(slot).copied().flatten() {
+                            Some(RecItem::App(idx)) => return HOVER_REC_BASE + idx as i32,
+                            Some(RecItem::Recent(slot)) => {
+                                return HOVER_REC_BASE + 500 + slot as i32
+                            }
+                            None => {}
+                        }
                     }
                 }
             }
+            HOVER_NONE
         }
-        // All category cards: hit-test each of the 4 cards individually.
-        if point_in(&lay.cat_content, x, y) {
-            let gap = (12.0 * scale_of(st)).round() as i32;
-            let card_w = ((lay.cat_content.right - lay.cat_content.left - gap * 3) / 4).max(1);
-            let rel = x - lay.cat_content.left;
-            let idx = rel / (card_w + gap);
-            if (0..4).contains(&idx) {
-                return HOVER_CAT_BASE + idx;
+        ViewMode::List => {
+            if let Some(pos) = item_at(lay, st, x, y, count) {
+                return pos as i32;
             }
+            HOVER_NONE
         }
-        if point_in(&lay.cat_heading, x, y) {
-            return HOVER_ALL;
-        }
-    } else if let Some(pos) = item_at(lay, st, x, y, count) {
-        return pos as i32;
     }
-    HOVER_NONE
 }
 
 /// Open the Start menu above the Start button, or close it when open.
@@ -1040,8 +871,8 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
     crate::search::hide(st);
     st.start.bar = bar_index;
     st.start.query.clear();
-    SELECTED_CAT.store(0, Ordering::Relaxed);
     SEARCH_FOCUSED.store(false, Ordering::Relaxed);
+    REC_EXPANDED.store(false, Ordering::Relaxed);
     st.start.all_apps = false;
     st.start.scroll = 0;
     st.start.hover = HOVER_NONE;
@@ -1056,17 +887,28 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
     let width = px(PANEL_WIDTH);
     let avail = (bar_rect.top - work.top - px(12)).max(px(260));
     let height = px(PANEL_MAX_HEIGHT).min(avail);
-    let mut x = if st.align_left {
-        work.left + px(12)
-    } else {
-        // Real Windows 11 centers the Start menu on the monitor when centered.
-        work.left + (work.right - work.left - width) / 2
-    };
-    let min_x = work.left + px(8);
-    let max_x = work.right - width - px(8);
-    if max_x >= min_x {
-        x = x.clamp(min_x, max_x);
+    // Real Windows 11 centres the Start menu horizontally on the monitor in
+    // the default centred taskbar mode, and hugs the left side of the Start
+    // button when the taskbar is left-aligned.
+    let mut start_left = bar_rect.left + bar.start_rect.left;
+    let mut start_right = bar_rect.left + bar.start_rect.right;
+    if start_right <= start_left {
+        // The bar has not been laid out yet; fall back to the work area.
+        start_left = work.left;
+        start_right = work.left + px(44);
     }
+    let _ = start_right;
+    let mut x = if st.align_left {
+        // Left-aligned taskbar: the panel hugs the Start button.
+        start_left
+    } else {
+        // Centred taskbar: centre the panel on the monitor's work area.
+        (work.left + work.right) / 2 - width / 2
+    };
+    // Never let the panel run off the monitor.
+    let min_x = work.left + px(8);
+    let max_x = (work.right - width - px(8)).max(min_x);
+    x = x.clamp(min_x, max_x);
     let mut y = bar_rect.top - height - px(12);
     if y < work.top + px(8) {
         y = work.top + px(8);
@@ -1377,14 +1219,6 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> StartAction {
         return StartAction::None;
     };
     let h = hit(&lay, st, x, y);
-    // Clicking outside the floating Category popup closes just the popup.
-    if SELECTED_CAT.load(Ordering::Relaxed) > 0 && st.start.query.is_empty() && h == HOVER_NONE {
-        SELECTED_CAT.store(0, Ordering::Relaxed);
-        st.start.all_apps = false;
-        st.start.hover = HOVER_NONE;
-        InvalidateRect(hwnd, null_mut(), FALSE);
-        return StartAction::None;
-    }
     match h {
         HOVER_OPEN_MATCH => {
             let count = match_count(st);
@@ -1411,14 +1245,6 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> StartAction {
                 open_uri(uri);
             }
         }
-        p if (HOVER_POPUP_BASE..HOVER_REC_BASE.max(HOVER_POPUP_BASE + 1000)).contains(&p) => {
-            let pos = (p - HOVER_POPUP_BASE) as usize;
-            if let Some(app_idx) = match_at(st, pos) {
-                let path = st.start.apps[app_idx].path.clone();
-                hide(st);
-                return StartAction::Launch(path);
-            }
-        }
         HOVER_SEARCH => {
             // Focus the inline search pill visually and for keyboard input.
             SEARCH_FOCUSED.store(true, Ordering::Relaxed);
@@ -1426,54 +1252,25 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> StartAction {
             SetFocus(hwnd);
             InvalidateRect(hwnd, null_mut(), FALSE);
         }
-        HOVER_ALL => {
-            SELECTED_CAT.store(0, Ordering::Relaxed);
-            st.start.all_apps = !st.start.all_apps;
+        HOVER_ALL_APPS => {
+            // "All apps >" opens the flat alphabetical list.
+            st.start.all_apps = true;
             st.start.scroll = 0;
             st.start.hover = HOVER_NONE;
             InvalidateRect(hwnd, null_mut(), FALSE);
         }
-        c if (HOVER_CAT_BASE..HOVER_CAT_BASE + 4).contains(&c) => {
-            let cat_idx = (c - HOVER_CAT_BASE) as u8;
-            SELECTED_CAT.store(cat_idx + 1, Ordering::Relaxed);
+        HOVER_BACK => {
+            // The back chevron returns to the Pinned / Recommended grid.
             st.start.all_apps = false;
             st.start.scroll = 0;
             st.start.hover = HOVER_NONE;
             InvalidateRect(hwnd, null_mut(), FALSE);
         }
-        HOVER_DOCS => {
-            hide(st);
-            if let Ok(profile) = std::env::var("USERPROFILE") {
-                open_explorer(&format!("{}\\Documents", profile));
-            } else {
-                open_explorer("shell:Personal");
-            }
-        }
-        HOVER_DOWNLOADS => {
-            hide(st);
-            if let Ok(profile) = std::env::var("USERPROFILE") {
-                open_explorer(&format!("{}\\Downloads", profile));
-            } else {
-                open_explorer("shell:Downloads");
-            }
-        }
-        HOVER_NETWORK => {
-            hide(st);
-            open_explorer("shell:NetworkPlacesFolder");
-        }
-        HOVER_PERSONAL => {
-            hide(st);
-            if let Ok(profile) = std::env::var("USERPROFILE") {
-                open_explorer(&profile);
-            }
-        }
-        HOVER_EXPLORER => {
-            hide(st);
-            crate::launch_winrust_explorer();
-        }
-        HOVER_SETTINGS => {
-            hide(st);
-            open_uri("ms-settings:");
+        HOVER_REC_MORE => {
+            // "More >" / "Less <" expands the Recommended section in place.
+            REC_EXPANDED.store(!REC_EXPANDED.load(Ordering::Relaxed), Ordering::Relaxed);
+            st.start.hover = HOVER_NONE;
+            InvalidateRect(hwnd, null_mut(), FALSE);
         }
         HOVER_PROFILE => {
             return StartAction::Profile;
@@ -1552,9 +1349,9 @@ pub unsafe fn on_key_down(st: &mut AppState, vk: u16) -> StartAction {
                 st.start.hover = HOVER_NONE;
                 SELECTED_MATCH.store(0, Ordering::Relaxed);
                 InvalidateRect(st.start.hwnd, null_mut(), FALSE);
-            } else if SELECTED_CAT.load(Ordering::Relaxed) > 0 {
-                SELECTED_CAT.store(0, Ordering::Relaxed);
+            } else if st.start.all_apps {
                 st.start.all_apps = false;
+                st.start.scroll = 0;
                 st.start.hover = HOVER_NONE;
                 InvalidateRect(st.start.hwnd, null_mut(), FALSE);
             } else {
@@ -1640,25 +1437,18 @@ enum RightTarget {
 unsafe fn right_click_target(st: &AppState, x: i32, y: i32) -> Option<RightTarget> {
     let (_, _, lay) = layout_for(st.start.hwnd, st)?;
     let h = hit(&lay, st, x, y);
-    if h >= HOVER_POPUP_BASE && h < HOVER_REC_BASE.max(HOVER_POPUP_BASE + 1000) {
-        let cat = SELECTED_CAT.load(Ordering::Relaxed);
-        let pos = (h - HOVER_POPUP_BASE) as usize;
-        if cat > 0 {
-            let target_cat = cat - 1;
-            if let Some(app_idx) = (0..st.start.apps.len())
-                .filter(|&i| app_category(&st.start.apps[i].key) == target_cat)
-                .nth(pos)
-            {
-                let app = &st.start.apps[app_idx];
-                return Some(RightTarget::App(app.name.clone(), app.path.clone()));
-            }
+    // Recommended grid: recently opened documents first, then apps.
+    if h >= HOVER_REC_BASE + 500 && h < HOVER_REC_BASE + 600 {
+        let slot = (h - HOVER_REC_BASE - 500) as usize;
+        if let Some((_, path)) = recent_file_at(slot) {
+            return Some(RightTarget::Recent(path));
         }
         return None;
     }
-    if h >= HOVER_REC_BASE && h < HOVER_REC_BASE + 100 {
-        let rec_idx = (h - HOVER_REC_BASE) as usize;
-        if let Some((_, path)) = recent_file_at(rec_idx) {
-            return Some(RightTarget::Recent(path));
+    if h >= HOVER_REC_BASE && h < HOVER_REC_BASE + 500 {
+        let idx = (h - HOVER_REC_BASE) as usize;
+        if let Some(app) = st.start.apps.get(idx) {
+            return Some(RightTarget::App(app.name.clone(), app.path.clone()));
         }
         return None;
     }
@@ -1816,28 +1606,6 @@ unsafe fn recent_context_menu(hwnd: HWND, path: &str) {
         }
         _ => {}
     }
-}
-
-unsafe fn open_explorer(target: &str) {
-    let trimmed = target.trim();
-    if !trimmed.to_ascii_lowercase().starts_with("shell:") {
-        if let Some(p) = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.join("winrust-explorer.exe")))
-            .filter(|p| p.exists())
-        {
-            let _ = std::process::Command::new(p).arg(trimmed).spawn();
-            return;
-        }
-    }
-    windows_sys::Win32::UI::Shell::ShellExecuteW(
-        null_mut(),
-        wide("open").as_ptr(),
-        wide("explorer.exe").as_ptr(),
-        wide(target).as_ptr(),
-        std::ptr::null(),
-        SW_SHOWNORMAL,
-    );
 }
 
 /// Popup menu anchored above the Start menu user profile button, matching
@@ -2154,7 +1922,7 @@ unsafe fn make_font(pt: i32, dpi: i32, weight: i32, face: &str) -> HFONT {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_QUALITY as u32,
+        ANTIALIASED_QUALITY as u32,
         DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
         face_w.as_ptr(),
     )
@@ -2284,12 +2052,9 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         }
     }
 
-    // Heading and the Show all toggle button.
-    let active_cat = SELECTED_CAT.load(Ordering::Relaxed);
+    // Section heading, plus the "All apps >" button in the Pinned header.
     let heading = if !st.start.query.is_empty() {
         "Search results".to_string()
-    } else if st.start.all_apps && active_cat > 0 && (active_cat as usize) <= CAT_NAMES.len() {
-        CAT_NAMES[(active_cat - 1) as usize].to_string()
     } else if st.start.all_apps {
         "All apps".to_string()
     } else {
@@ -2304,33 +2069,33 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         th.text,
         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
     );
-    if st.start.query.is_empty() {
+    if st.start.query.is_empty() && !st.start.all_apps {
         let r = lay.all_btn;
-        let hov = st.start.hover == HOVER_ALL;
+        let hov = st.start.hover == HOVER_ALL_APPS;
         if hov {
             canvas.blend_round_rect(&r, px(5), th.bar_hover, 0.12);
         }
         let col = if hov { th.text } else { th.text_dim };
         let cy = (r.top + r.bottom) / 2;
-        if st.start.all_apps {
-            let mut br = RECT {
-                left: r.left + px(22),
-                top: r.top,
-                right: r.right - px(10),
-                bottom: r.bottom,
-            };
-            draw_text_flags(dc, "Back", &mut br, font_body, col, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-            draw_inline_chevron(dc, r.right - px(46), cy, px(4), col, 2);
-        } else {
-            let mut br = RECT {
-                left: r.left + px(4),
-                top: r.top,
-                right: r.right - px(24),
-                bottom: r.bottom,
-            };
-            draw_text_flags(dc, "Show all", &mut br, font_body, col, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-            draw_inline_chevron(dc, r.right - px(13), cy, px(4), col, 0);
+        let mut br = RECT {
+            left: r.left + px(4),
+            top: r.top,
+            right: r.right - px(24),
+            bottom: r.bottom,
+        };
+        draw_text_flags(dc, "All apps", &mut br, font_body, col, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+        draw_inline_chevron(dc, r.right - px(13), cy, px(4), col, 1);
+    }
+
+    // Back chevron at the top-left of the All apps page.
+    if st.start.all_apps && st.start.query.is_empty() {
+        let r = lay.back_btn;
+        let hov = st.start.hover == HOVER_BACK;
+        if hov {
+            canvas.blend_round_rect(&r, px(5), th.bar_hover, 0.12);
         }
+        let col = if hov { th.text } else { th.text_dim };
+        draw_inline_chevron(dc, (r.left + r.right) / 2, (r.top + r.bottom) / 2, px(5), col, 2);
     }
 
     // Content: grid of apps, alphabetical list, or search results.
@@ -2669,8 +2434,9 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         RestoreDC(dc, saved);
     }
 
-    // Recommended 2x2 section + All Category cards (new Windows 11 Start layout).
-    if mode == ViewMode::Grid && st.start.apps.len() > 18 {
+    // Recommended section: a 3-column grid of apps and recent documents,
+    // with a "More >" / "Less <" toggle in its header.
+    if mode == ViewMode::Grid && (st.start.apps.len() > 18 || recent_file_at(0).is_some()) {
         let mut rh = lay.rec_heading;
         draw_text_flags(
             dc,
@@ -2680,59 +2446,70 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             th.text,
             DT_SINGLELINE | DT_VCENTER | DT_LEFT,
         );
-        let mut r_all = rec_all_btn(&lay, scale);
-        let hov = st.start.hover == HOVER_ALL;
+        let mut r_more = lay.rec_more_btn;
+        let hov = st.start.hover == HOVER_REC_MORE;
         if hov {
-            canvas.blend_round_rect(&r_all, px(5), th.bar_hover, 0.12);
+            canvas.blend_round_rect(&r_more, px(5), th.bar_hover, 0.12);
         }
         let col = if hov { th.text } else { th.text_dim };
-        let cy = (r_all.top + r_all.bottom) / 2;
-        r_all.right -= px(24);
+        let cy = (r_more.top + r_more.bottom) / 2;
+        let expanded = REC_EXPANDED.load(Ordering::Relaxed);
+        r_more.right -= px(24);
         draw_text_flags(
             dc,
-            "Show all",
-            &mut r_all,
+            if expanded { "Less" } else { "More" },
+            &mut r_more,
             font_body,
             col,
             DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
         );
-        draw_inline_chevron(dc, lay.rec_heading.right - px(13), cy, px(4), col, 1);
+        // "More" points right, "Less" points left.
+        draw_inline_chevron(
+            dc,
+            lay.rec_more_btn.right - px(13),
+            cy,
+            px(4),
+            col,
+            if expanded { 2 } else { 1 },
+        );
+
         let rec_w = (lay.rec_content.right - lay.rec_content.left) / 3;
-        let rec_h = (lay.rec_content.bottom - lay.rec_content.top) / 2;
-        for slot in 0..6usize {
-            let col = (slot % 3) as i32;
-            let row = (slot / 3) as i32;
-            let recent_opt = if row == 1 {
-                recent_file_at(col as usize)
-            } else {
-                None
+        let rec_h = (lay.rec_content.bottom - lay.rec_content.top) / lay.rec_rows.max(1);
+        let items = rec_items(st, lay.rec_rows);
+        for (slot, item) in items.iter().enumerate() {
+            let Some(item) = *item else {
+                continue;
             };
+            let col_i = (slot % 3) as i32;
+            let row_i = (slot / 3) as i32;
             let cell = RECT {
-                left: lay.rec_content.left + col * rec_w,
-                top: lay.rec_content.top + row * rec_h + px(2),
-                right: lay.rec_content.left + (col + 1) * rec_w - px(8),
-                bottom: lay.rec_content.top + (row + 1) * rec_h - px(2),
+                left: lay.rec_content.left + col_i * rec_w,
+                top: lay.rec_content.top + row_i * rec_h + px(2),
+                right: lay.rec_content.left + (col_i + 1) * rec_w - px(8),
+                bottom: lay.rec_content.top + (row_i + 1) * rec_h - px(2),
             };
             let icon_size = px(32);
             let icon_x = cell.left + px(8);
             let icon_y = (cell.top + cell.bottom) / 2 - icon_size / 2;
-            let (name, sub_text, icon_opt, hover_id) = if let Some((rname, rpath)) = recent_opt {
-                (
-                    rname,
-                    "Recently opened",
-                    AppIcon::for_shell_path(&rpath),
-                    HOVER_REC_BASE + 500 + col,
-                )
-            } else {
-                let idx = 18 + slot;
-                if idx >= st.start.apps.len() {
-                    break;
+            let (name, sub_text, icon_opt, hover_id) = match item {
+                RecItem::Recent(slot) => {
+                    let Some((rname, rpath)) = recent_file_at(slot) else {
+                        continue;
+                    };
+                    (
+                        rname,
+                        "Recently opened",
+                        AppIcon::for_shell_path(&rpath),
+                        HOVER_REC_BASE + 500 + slot as i32,
+                    )
                 }
-                let Some(app_idx) = raw_app_idx(st, idx) else {
-                    continue;
-                };
-                let (aname, aicon) = app_icon_for(st, app_idx);
-                (aname, "Recently added", aicon, HOVER_REC_BASE + idx as i32)
+                RecItem::App(idx) => {
+                    let Some(app_idx) = raw_app_idx(st, idx) else {
+                        continue;
+                    };
+                    let (aname, aicon) = app_icon_for(st, app_idx);
+                    (aname, "Recently added", aicon, HOVER_REC_BASE + idx as i32)
+                }
             };
             if st.start.hover == hover_id {
                 canvas.blend_round_rect(&cell, px(6), th.bar_hover, 0.09);
@@ -2781,112 +2558,6 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 DT_SINGLELINE | DT_TOP | DT_LEFT | DT_END_ELLIPSIS,
             );
         }
-
-        // All section with 3-column translucent Category preview cards.
-        let mut ch = lay.cat_heading;
-        draw_text_flags(
-            dc,
-            "All",
-            &mut ch,
-            font_semi,
-            th.text,
-            DT_SINGLELINE | DT_VCENTER | DT_LEFT,
-        );
-        let mut c_view = RECT {
-            left: lay.cat_heading.right - px(140),
-            top: lay.cat_heading.top,
-            right: lay.cat_heading.right - px(24),
-            bottom: lay.cat_heading.bottom,
-        };
-        draw_text_flags(
-            dc,
-            "View: Category",
-            &mut c_view,
-            font_body,
-            th.text_dim,
-            DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
-        );
-        draw_inline_chevron(
-            dc,
-            lay.cat_heading.right - px(13),
-            (lay.cat_heading.top + lay.cat_heading.bottom) / 2,
-            px(4),
-            th.text_dim,
-            0,
-        );
-        let card_gap = px(12);
-        let card_w = ((lay.cat_content.right - lay.cat_content.left - card_gap * 3) / 4).max(px(60));
-        let card_h = (lay.cat_content.bottom - lay.cat_content.top - px(20)).max(px(54));
-        for c_idx in 0..4i32 {
-            let card = RECT {
-                left: lay.cat_content.left + c_idx * (card_w + card_gap),
-                top: lay.cat_content.top,
-                right: lay.cat_content.left + c_idx * (card_w + card_gap) + card_w,
-                bottom: lay.cat_content.top + card_h,
-            };
-            let card_hov = st.start.hover == HOVER_CAT_BASE + c_idx;
-            let bg_a = if th.light { 0.62 } else { 0.075 } + if card_hov { 0.055 } else { 0.0 };
-            canvas.blend_round_rect(&card, px(12), th.bar_hover, bg_a);
-            canvas.stroke_round_rect_aa(&card, px(12), th.bar_top_border, if card_hov { 0.14 } else { 0.06 });
-
-            // Real 2x2 icons belonging to THIS category; when > 4 apps exist,
-            // the 4th slot becomes a tiny 2x2 mini-cluster like Windows 11 25H2.
-            let cat_apps: Vec<usize> = st
-                .start
-                .apps
-                .iter()
-                .enumerate()
-                .filter(|(_, a)| app_category(&a.key) == c_idx as u8)
-                .map(|(i, _)| i)
-                .take(7)
-                .collect();
-            let mini = px(28);
-            let cell_cw = (card.right - card.left) / 2;
-            let cell_ch = (card.bottom - card.top) / 2;
-            let has_cluster = cat_apps.len() > 4;
-            let single_count = if has_cluster { 3 } else { cat_apps.len().min(4) };
-            for (sub, &app_idx) in cat_apps.iter().take(single_count).enumerate() {
-                let sc = (sub % 2) as i32;
-                let sr = (sub / 2) as i32;
-                let ix = card.left + sc * cell_cw + (cell_cw - mini) / 2;
-                let iy = card.top + sr * cell_ch + (cell_ch - mini) / 2;
-                let (_, icon) = app_icon_for(st, app_idx);
-                if let Some(icon) = icon {
-                    let pixels = icon.bitmap(mini);
-                    canvas.blend_icon(&pixels, mini, ix, iy);
-                }
-            }
-            if has_cluster {
-                let tiny = px(13);
-                let cgap = px(2);
-                let base_x = card.left + cell_cw + (cell_cw - (tiny * 2 + cgap)) / 2;
-                let base_y = card.top + cell_ch + (cell_ch - (tiny * 2 + cgap)) / 2;
-                for (k, &app_idx) in cat_apps.iter().skip(3).take(4).enumerate() {
-                    let kc = (k % 2) as i32;
-                    let kr = (k / 2) as i32;
-                    let (_, icon) = app_icon_for(st, app_idx);
-                    if let Some(icon) = icon {
-                        let pixels = icon.bitmap(tiny);
-                        canvas.blend_icon(&pixels, tiny, base_x + kc * (tiny + cgap), base_y + kr * (tiny + cgap));
-                    }
-                }
-            }
-            // Subtle category caption under each card.
-            let mut lr = RECT {
-                left: card.left,
-                top: card.bottom + px(2),
-                right: card.right,
-                bottom: card.bottom + px(18),
-            };
-            draw_text_flags(
-                dc,
-                CAT_NAMES[c_idx as usize],
-                &mut lr,
-                font_body,
-                if card_hov { th.text } else { th.text_dim },
-                DT_SINGLELINE | DT_VCENTER | DT_CENTER,
-            );
-        }
     }
 
     // Thin scrollbar on the right edge of the content when it overflows.
@@ -2917,7 +2588,9 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         );
     }
 
-    // Footer: translucent darker strip + 1 px top divider + avatar + Settings + Power.
+    // Footer: translucent darker strip + 1 px top divider. Windows 11 22H2+
+    // shows the user avatar and name on the left and a single power button
+    // on the right; the Windows 10 quick-launch icon row is gone.
     canvas.blend_round_rect(&lay.footer, 0, rgb(0, 0, 0), if th.light { 0.04 } else { 0.16 });
     canvas.blend_hline(0, width, lay.footer.top, th.bar_top_border, if th.light { 0.08 } else { 0.09 });
 
@@ -2925,7 +2598,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         let prof_r = RECT {
             left: lay.avatar.left - px(6),
             top: lay.avatar.top - px(6),
-            right: (lay.name_rect.right).min(lay.docs.left - px(8)),
+            right: lay.name_rect.right,
             bottom: lay.avatar.bottom + px(6),
         };
         canvas.blend_round_rect(&prof_r, px(6), th.bar_hover, 0.10);
@@ -2962,17 +2635,11 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         th.text,
         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
     );
-    // All 7 footer quick-launch icons matching original Windows 11 25H2 Start.
-    for (hover_id, rect, glyph_id) in [
-        (HOVER_DOCS, lay.docs, glyphs::DOC),
-        (HOVER_DOWNLOADS, lay.downloads, glyphs::DOWNLOAD),
-        (HOVER_NETWORK, lay.network, glyphs::GLOBE),
-        (HOVER_PERSONAL, lay.personal, glyphs::USER_FOLDER),
-        (HOVER_EXPLORER, lay.explorer, glyphs::FOLDER),
-        (HOVER_SETTINGS, lay.settings, glyphs::GEAR),
-        (HOVER_POWER, lay.power, glyphs::POWER),
-    ] {
-        let hov = st.start.hover == hover_id;
+
+    // The only footer control on the right: the power button.
+    {
+        let rect = lay.power;
+        let hov = st.start.hover == HOVER_POWER;
         if hov {
             let r = RECT {
                 left: rect.left + px(1),
@@ -2985,68 +2652,12 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         }
         glyphs::paint(
             &mut canvas,
-            glyph_id,
+            glyphs::POWER,
             (rect.left + rect.right) / 2,
             (rect.top + rect.bottom) / 2,
             px(16),
             if hov { th.text } else { th.text_secondary },
         );
-    }
-
-    // Floating Category Popup overlay (matches Windows 11 25H2).
-    if active_cat > 0 && st.start.query.is_empty() && (active_cat as usize) <= CAT_NAMES.len() {
-        canvas.blend_round_rect(&client, px(10), rgb(0, 0, 0), 0.45);
-        let pr = cat_popup_rect(width, height, scale);
-        let card_bg = if th.light { rgb(245, 245, 248) } else { rgb(38, 38, 42) };
-        canvas.blend_round_rect(&pr, px(12), card_bg, 1.0);
-        canvas.stroke_round_rect_aa(&pr, px(12), th.bar_top_border, 0.16);
-
-        let mut phr = RECT {
-            left: pr.left + px(24),
-            top: pr.top + px(18),
-            right: pr.right - px(24),
-            bottom: pr.top + px(54),
-        };
-        draw_text_flags(
-            dc,
-            CAT_NAMES[(active_cat - 1) as usize],
-            &mut phr,
-            font_head,
-            th.text,
-            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
-        );
-
-        let grid_l = pr.left + px(24);
-        let grid_r = pr.right - px(24);
-        let grid_t = pr.top + px(68);
-        let cell_w = ((grid_r - grid_l) / 4).max(1);
-        let cell_h = px(92);
-        let pop_count = count.min(12);
-        for pos in 0..pop_count {
-            let Some(app_idx) = match_at(st, pos) else {
-                continue;
-            };
-            let col = (pos % 4) as i32;
-            let row = (pos / 4) as i32;
-            let left = grid_l + col * cell_w + px(4);
-            let right = left + cell_w - px(8);
-            let top = grid_t + row * cell_h + px(4);
-            let bottom = top + cell_h - px(8);
-            if st.start.hover == HOVER_POPUP_BASE + pos as i32 {
-                let hr = RECT { left, top, right, bottom };
-                canvas.blend_round_rect(&hr, px(8), th.bar_hover, 0.10);
-                canvas.stroke_round_rect_aa(&hr, px(8), th.bar_top_border, 0.08);
-            }
-            let icon_size = px(36);
-            let ix = (left + right) / 2 - icon_size / 2;
-            let iy = top + px(8);
-            let (name, icon) = app_icon_for(st, app_idx);
-            if let Some(icon) = icon {
-                let pixels = icon.bitmap(icon_size);
-                canvas.blend_icon(&pixels, icon_size, ix, iy);
-            }
-            draw_grid_label(dc, &name, left + px(2), right - px(2), iy + icon_size + px(4), px(16), font_body, th.text);
-        }
     }
 
     BitBlt(hdc, 0, 0, width, height, dc, 0, 0, SRCCOPY);

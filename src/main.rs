@@ -22,6 +22,7 @@ mod osd;
 mod preview;
 mod quick;
 mod search;
+mod snap;
 mod snip;
 mod start;
 mod state;
@@ -251,6 +252,9 @@ unsafe fn watchdog(parent_pid: u32) {
 }
 const TIMER_ANIMATE: usize = 1;
 const TIMER_REFRESH: usize = 2;
+/// Fast timer for the audio level, so the volume OSD follows the media keys
+/// immediately instead of waiting for the once-a-second refresh.
+const TIMER_AUDIO: usize = 3;
 
 /// Counts refresh ticks so inline tray icons are re-harvested every other
 /// second rather than on every tick.
@@ -349,13 +353,18 @@ unsafe extern "system" fn bar_wnd_proc(
             let mut pt: POINT = std::mem::zeroed();
             GetCursorPos(&mut pt);
             ScreenToClient(hwnd, &mut pt);
-            let inline = state::try_with_state(|st| {
+            let no_activate = state::try_with_state(|st| {
                 st.bar_index_of(hwnd)
-                    .map(|i| matches!(bar::hit_test(&st.bars[i], pt.x, pt.y), Hover::InlineTray(_)))
+                    .map(|i| {
+                        matches!(
+                            bar::hit_test(&st.bars[i], pt.x, pt.y),
+                            Hover::InlineTray(_) | Hover::Clock | Hover::Bell
+                        )
+                    })
                     .unwrap_or(false)
             })
             .unwrap_or(false);
-            if inline {
+            if no_activate {
                 MA_NOACTIVATE as LRESULT
             } else {
                 DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -384,8 +393,16 @@ unsafe extern "system" fn bar_wnd_proc(
             // Opening the Notification Center flyout harvests the shell's
             // notifications through UI Automation, which must not hold the
             // state borrow.
-            let flyout_refresh = state::try_with_state(|st| st.flyout.refresh).unwrap_or(false);
-            if flyout_refresh {
+            let flyout_refresh = state::try_with_state(|st| {
+                if st.flyout.refresh {
+                    Some(st.flyout.hwnd)
+                } else {
+                    None
+                }
+            })
+            .flatten();
+            if let Some(fh) = flyout_refresh {
+                windows_sys::Win32::Graphics::Gdi::UpdateWindow(fh);
                 flyout::refresh();
             }
             render_bars();
@@ -595,15 +612,39 @@ unsafe extern "system" fn controller_wnd_proc(
                             || st.autohide
                             || st.bars.iter().any(|b| !matches!(b.hover, Hover::None));
                     });
+                    let snap_moved = snap::tick_group();
+                    let snap_fast = snap_moved || snap::has_active_group();
                     if ran.is_some() && redraw {
                         render_bars();
                     }
-                    // Adaptive timer: 33 ms while animating/hovering, 120 ms when idle.
-                    static FAST_ANIM: AtomicBool = AtomicBool::new(true);
-                    if active != FAST_ANIM.load(Ordering::Relaxed) {
-                        FAST_ANIM.store(active, Ordering::Relaxed);
-                        SetTimer(hwnd, TIMER_ANIMATE, if active { 33 } else { 120 }, None);
+                    // Adaptive timer: 16 ms (~60 FPS) when resizing a Snap Group,
+                    // 33 ms while animating/hovering, 120 ms when idle.
+                    static FAST_MODE: std::sync::atomic::AtomicU8 =
+                        std::sync::atomic::AtomicU8::new(1);
+                    let mode: u8 = if snap_fast {
+                        2
+                    } else if active {
+                        1
+                    } else {
+                        0
+                    };
+                    if mode != FAST_MODE.load(Ordering::Relaxed) {
+                        FAST_MODE.store(mode, Ordering::Relaxed);
+                        let ms = match mode {
+                            2 => 16,
+                            1 => 33,
+                            _ => 120,
+                        };
+                        SetTimer(hwnd, TIMER_ANIMATE, ms, None);
                     }
+                }
+                TIMER_AUDIO => {
+                    // Poll the audio endpoint often so the volume OSD tracks
+                    // the media keys the way Windows 11 does.
+                    state::try_with_state(|st| quick::refresh_audio(st));
+                    // Detect pointer dwell on any window's maximize/restore
+                    // button to surface the Windows 11 Snap Layouts popup.
+                    snap::tick();
                 }
                 TIMER_REFRESH => {
                     if HIDE_SHELL.load(Ordering::Relaxed) {
@@ -628,9 +669,6 @@ unsafe extern "system" fn controller_wnd_proc(
                             st.wifi = util::network_is_wifi();
                         }
                         st.refresh_tasks();
-                        if refresh_tick % 2 == 0 {
-                            quick::refresh_audio(st);
-                        }
                         if st.show_taskview || st.taskview.visible {
                             taskview::refresh(st);
                         }
@@ -690,8 +728,58 @@ unsafe extern "system" fn controller_wnd_proc(
             snip::start();
             0
         }
+        winkey::WM_WINKEY_SNAP => {
+            snap::toggle();
+            0
+        }
+        winkey::WM_WINKEY_SNAP_LEFT => {
+            snap::snap_foreground(snap::SnapDir::Left);
+            0
+        }
+        winkey::WM_WINKEY_SNAP_RIGHT => {
+            snap::snap_foreground(snap::SnapDir::Right);
+            0
+        }
+        winkey::WM_WINKEY_SNAP_UP => {
+            snap::snap_foreground(snap::SnapDir::Up);
+            0
+        }
+        winkey::WM_WINKEY_SNAP_DOWN => {
+            snap::snap_foreground(snap::SnapDir::Down);
+            0
+        }
         winkey::WM_WINKEY_DESKTOP => {
             state::try_with_state(|st| bar::show_desktop(st));
+            0
+        }
+        winkey::WM_WINKEY_QUICK => {
+            let ran = state::try_with_state(|st| {
+                if st.taskview.visible {
+                    taskview::hide(st);
+                }
+                widgets::hide(st);
+                if !st.bars.is_empty() {
+                    quick::toggle(st, 0);
+                }
+            });
+            if ran.is_some() {
+                render_bars();
+            }
+            0
+        }
+        winkey::WM_WINKEY_NOTIF => {
+            let ran = state::try_with_state(|st| {
+                if st.taskview.visible {
+                    taskview::hide(st);
+                }
+                widgets::hide(st);
+                if !st.bars.is_empty() {
+                    flyout::toggle_flyout(st, 0);
+                }
+            });
+            if ran.is_some() {
+                render_bars();
+            }
             0
         }
         winkey::WM_WINKEY_EXPLORER => {
@@ -1285,6 +1373,7 @@ fn main() {
 
         SetTimer(controller, TIMER_ANIMATE, 33, None);
         SetTimer(controller, TIMER_REFRESH, 1000, None);
+        SetTimer(controller, TIMER_AUDIO, 150, None);
         install_win_hooks(controller);
 
         // A standalone Windows-key press opens our Start menu, not the

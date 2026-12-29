@@ -1,47 +1,245 @@
 #![windows_subsystem = "windows"]
 #![allow(non_snake_case)]
 
-//! winrust-explorer: sleek Windows 11 style native Win32 File Explorer in Rust.
-//! Features real Shell icons, Home view (Quick Access + Drives with free-space bars),
-//! multi-tabs, Back/Forward/Up navigation, clickable breadcrumb bar, Command bar,
-//! sortable Name/Date modified/Type/Size columns, custom scrollbar,Recycle Bin delete,
-//! Ctrl+C/X/V copy/cut/paste, F2 inline rename, and live folder search.
+//! winrust-explorer: Windows 11 style native Win32 File Explorer in Rust.
+//! Features real Shell icons (small + large), rounded Fluent surfaces,
+//! Home view (Quick Access + Drives with free-space bars), multi-tabs,
+//! Back/Forward/Up navigation, clickable breadcrumb bar, Command bar with
+//! `+ New` and `Sort` dropdown menus, Details & Icons view modes, Show/Hide
+//! hidden items, multi-selection (Ctrl/Shift/Ctrl+A + marquee lasso),
+//! internal & external drag-and-drop (onto subfolders, sidebar, breadcrumbs,
+//! and tabs), system CF_HDROP clipboard interop, Undo (Ctrl+Z), Recycle Bin
+//! and permanent delete, F2 inline Unicode rename, and live folder search.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+#[repr(C)]
+struct GdiplusStartupInput {
+    version: u32,
+    debug_event_callback: *mut core::ffi::c_void,
+    suppress_background_thread: i32,
+    suppress_external_codecs: i32,
+}
+
+#[link(name = "gdiplus")]
+extern "system" {
+    fn GdiplusStartup(
+        token: *mut usize,
+        input: *const GdiplusStartupInput,
+        output: *mut core::ffi::c_void,
+    ) -> i32;
+    fn GdiplusShutdown(token: usize);
+    fn GdipCreateBitmapFromFile(
+        filename: *const u16,
+        bitmap: *mut *mut core::ffi::c_void,
+    ) -> i32;
+    fn GdipCreateBitmapFromScan0(
+        width: i32,
+        height: i32,
+        stride: i32,
+        format: i32,
+        scan0: *mut u8,
+        bitmap: *mut *mut core::ffi::c_void,
+    ) -> i32;
+    fn GdipGetImageWidth(image: *mut core::ffi::c_void, width: *mut u32) -> i32;
+    fn GdipGetImageHeight(image: *mut core::ffi::c_void, height: *mut u32) -> i32;
+    fn GdipGetImageGraphicsContext(
+        image: *mut core::ffi::c_void,
+        graphics: *mut *mut core::ffi::c_void,
+    ) -> i32;
+    fn GdipSetInterpolationMode(graphics: *mut core::ffi::c_void, mode: i32) -> i32;
+    fn GdipDrawImageRectI(
+        graphics: *mut core::ffi::c_void,
+        image: *mut core::ffi::c_void,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    ) -> i32;
+    fn GdipDeleteGraphics(graphics: *mut core::ffi::c_void) -> i32;
+    fn GdipCreateHBITMAPFromBitmap(
+        bitmap: *mut core::ffi::c_void,
+        hbm_return: *mut HBITMAP,
+        background: u32,
+    ) -> i32;
+    fn GdipDisposeImage(image: *mut core::ffi::c_void) -> i32;
+}
+
+static GDIPLUS_TOKEN: AtomicUsize = AtomicUsize::new(0);
+static PREVIEW_OPEN: AtomicBool = AtomicBool::new(false);
+const PREVIEW_W: i32 = 264;
+const THUMB_MAX: u32 = 240;
+
+#[derive(Clone, Copy)]
+struct ThumbEntry {
+    hbm: HBITMAP,
+    w: i32,
+    h: i32,
+    orig_w: u32,
+    orig_h: u32,
+}
+
+fn is_image_ext(ext: &str) -> bool {
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "bmp" | "gif" | "tif" | "tiff" | "ico"
+    )
+}
+
+unsafe fn load_thumbnail(path: &Path) -> Option<ThumbEntry> {
+    if GDIPLUS_TOKEN.load(Ordering::Relaxed) == 0 {
+        return None;
+    }
+    let wp = wide(&path.to_string_lossy());
+    let mut src: *mut core::ffi::c_void = null_mut();
+    if GdipCreateBitmapFromFile(wp.as_ptr(), &mut src) != 0 || src.is_null() {
+        return None;
+    }
+    let mut orig_w: u32 = 0;
+    let mut orig_h: u32 = 0;
+    GdipGetImageWidth(src, &mut orig_w);
+    GdipGetImageHeight(src, &mut orig_h);
+    if orig_w == 0 || orig_h == 0 {
+        GdipDisposeImage(src);
+        return None;
+    }
+    let longest = orig_w.max(orig_h);
+    let (tw, th) = if longest > THUMB_MAX {
+        let s = THUMB_MAX as f64 / longest as f64;
+        (
+            (orig_w as f64 * s).round().max(1.0) as i32,
+            (orig_h as f64 * s).round().max(1.0) as i32,
+        )
+    } else {
+        (orig_w as i32, orig_h as i32)
+    };
+    let mut dst: *mut core::ffi::c_void = null_mut();
+    // PixelFormat32bppARGB = 0x0026200A
+    if GdipCreateBitmapFromScan0(tw, th, 0, 0x0026200A, null_mut(), &mut dst) != 0 || dst.is_null()
+    {
+        GdipDisposeImage(src);
+        return None;
+    }
+    let mut gfx: *mut core::ffi::c_void = null_mut();
+    if GdipGetImageGraphicsContext(dst, &mut gfx) == 0 && !gfx.is_null() {
+        // InterpolationModeHighQualityBicubic = 7
+        GdipSetInterpolationMode(gfx, 7);
+        GdipDrawImageRectI(gfx, src, 0, 0, tw, th);
+        GdipDeleteGraphics(gfx);
+    }
+    let mut hbm: HBITMAP = null_mut();
+    let ok = GdipCreateHBITMAPFromBitmap(dst, &mut hbm, 0x00000000);
+    GdipDisposeImage(dst);
+    GdipDisposeImage(src);
+    if ok != 0 || hbm.is_null() {
+        return None;
+    }
+    Some(ThumbEntry {
+        hbm,
+        w: tw,
+        h: th,
+        orig_w,
+        orig_h,
+    })
+}
+
+unsafe fn draw_thumb_fit(
+    hdc: HDC,
+    thumb: ThumbEntry,
+    box_r: &RECT,
+    border_col: Option<u32>,
+) {
+    let bw = (box_r.right - box_r.left).max(1);
+    let bh = (box_r.bottom - box_r.top).max(1);
+    let scale = (bw as f64 / thumb.w.max(1) as f64).min(bh as f64 / thumb.h.max(1) as f64);
+    let dw = (thumb.w as f64 * scale).round().max(1.0) as i32;
+    let dh = (thumb.h as f64 * scale).round().max(1.0) as i32;
+    let dx = box_r.left + (bw - dw) / 2;
+    let dy = box_r.top + (bh - dh) / 2;
+
+    let src_dc = CreateCompatibleDC(hdc);
+    if src_dc.is_null() {
+        return;
+    }
+    let old_b = SelectObject(src_dc, thumb.hbm as HGDIOBJ);
+    SetStretchBltMode(hdc, HALFTONE as i32);
+    SetBrushOrgEx(hdc, 0, 0, null_mut());
+    StretchBlt(
+        hdc, dx, dy, dw, dh, src_dc, 0, 0, thumb.w, thumb.h, SRCCOPY,
+    );
+    SelectObject(src_dc, old_b);
+    DeleteDC(src_dc);
+
+    if let Some(bc) = border_col {
+        let pen = CreatePen(PS_SOLID, 1, bc);
+        let op = SelectObject(hdc, pen as HGDIOBJ);
+        let ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        Rectangle(hdc, dx, dy, dx + dw, dy + dh);
+        SelectObject(hdc, ob);
+        SelectObject(hdc, op);
+        DeleteObject(pen as HGDIOBJ);
+    }
+}
+
+fn content_right(w: i32) -> i32 {
+    if PREVIEW_OPEN.load(Ordering::Relaxed) {
+        (w - PREVIEW_W).max(SIDEBAR_W + 260)
+    } else {
+        w
+    }
+}
 
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceExW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
+    GetDiskFreeSpaceExW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_SYSTEM,
+};
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
+    SetClipboardData,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY_CURRENT_USER, KEY_READ,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DELETE,
-    VK_DOWN, VK_ESCAPE, VK_F2, VK_MENU, VK_RETURN, VK_SHIFT, VK_UP,
+    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK,
+    VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F2, VK_F5, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT,
+    VK_SHIFT, VK_UP,
 };
 use windows_sys::Win32::UI::Shell::{
-    ExtractIconExW, SHFileOperationW, SHGetFileInfoW, SHObjectProperties, ShellExecuteW,
-    FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE, SHFILEINFOW, SHFILEOPSTRUCTW,
-    SHGFI_ICON, SHGFI_SMALLICON, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SHOP_FILEPATH,
+    DragAcceptFiles, DragFinish, DragQueryFileW, DragQueryPoint, ExtractIconExW, SHFileOperationW,
+    SHGetFileInfoW, SHObjectProperties, ShellExecuteW, DROPFILES, FOF_ALLOWUNDO,
+    FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE, HDROP, SHFILEINFOW, SHFILEOPSTRUCTW, SHGFI_ICON,
+    SHGFI_LARGEICON, SHGFI_SMALLICON, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SHOP_FILEPATH,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
-const TAB_BAR_H: i32 = 36;
-const NAV_BAR_H: i32 = 42;
-const CMD_BAR_H: i32 = 38;
-const SIDEBAR_W: i32 = 180;
-const COL_HDR_H: i32 = 28;
-const ROW_H: i32 = 28;
-const STATUS_H: i32 = 26;
+const WM_DROPFILES: u32 = 0x0233;
+const CF_HDROP: u32 = 15;
+const CF_UNICODETEXT: u32 = 13;
+const DROPEFFECT_COPY: u32 = 1;
+const DROPEFFECT_MOVE: u32 = 2;
+
+const TAB_BAR_H: i32 = 38;
+const NAV_BAR_H: i32 = 44;
+const CMD_BAR_H: i32 = 42;
+const SIDEBAR_W: i32 = 192;
+const COL_HDR_H: i32 = 30;
+const ROW_H: i32 = 30;
+const GRID_CELL_W: i32 = 112;
+const GRID_CELL_H: i32 = 104;
+const STATUS_H: i32 = 28;
 
 const HIT_NONE: i32 = -1;
 const HIT_BACK: i32 = -2;
@@ -59,14 +257,17 @@ const HIT_CMD_PASTE: i32 = -23;
 const HIT_CMD_RENAME: i32 = -24;
 const HIT_CMD_DELETE: i32 = -25;
 const HIT_CMD_SORT: i32 = -26;
+const HIT_CMD_VIEW: i32 = -27;
+const HIT_CMD_HIDDEN: i32 = -28;
+const HIT_CMD_PREVIEW: i32 = -29;
 
-const HIT_COL_BASE: i32 = -40;        // -40..-43
-const HIT_TAB_BASE: i32 = -100;       // -100 - idx
+const HIT_COL_BASE: i32 = -40; // -40..-43
+const HIT_TAB_BASE: i32 = -100; // -100 - idx
 const HIT_TAB_CLOSE_BASE: i32 = -200; // -200 - idx
-const HIT_SIDE_BASE: i32 = -300;      // -300 - idx
-const HIT_CRUMB_BASE: i32 = -400;     // -400 - idx
-const HIT_HOME_QA_BASE: i32 = -500;   // -500 - idx
-const HIT_HOME_DRV_BASE: i32 = -600;  // -600 - idx
+const HIT_SIDE_BASE: i32 = -300; // -300 - idx
+const HIT_CRUMB_BASE: i32 = -400; // -400 - idx
+const HIT_HOME_QA_BASE: i32 = -500; // -500 - idx
+const HIT_HOME_DRV_BASE: i32 = -600; // -600 - idx
 
 const CMD_OPEN: usize = 1;
 const CMD_NEW_TAB: usize = 2;
@@ -77,9 +278,22 @@ const CMD_PASTE_ITEM: usize = 6;
 const CMD_COPY_PATH: usize = 7;
 const CMD_RENAME: usize = 8;
 const CMD_DELETE: usize = 9;
-const CMD_NEW_FOLDER: usize = 10;
-const CMD_NEW_TXT: usize = 11;
-const CMD_PROPERTIES: usize = 12;
+const CMD_PERM_DELETE: usize = 10;
+const CMD_NEW_FOLDER: usize = 11;
+const CMD_NEW_TXT: usize = 12;
+const CMD_NEW_MD: usize = 13;
+const CMD_NEW_JSON: usize = 14;
+const CMD_PROPERTIES: usize = 15;
+const CMD_SELECT_ALL: usize = 16;
+const CMD_UNDO: usize = 17;
+const CMD_TOGGLE_HIDDEN: usize = 18;
+const CMD_TOGGLE_VIEW: usize = 19;
+const CMD_SORT_NAME: usize = 20;
+const CMD_SORT_DATE: usize = 21;
+const CMD_SORT_TYPE: usize = 22;
+const CMD_SORT_SIZE: usize = 23;
+const CMD_SORT_ASC: usize = 24;
+const CMD_SORT_DESC: usize = 25;
 
 #[derive(Clone, Copy)]
 struct Palette {
@@ -94,6 +308,7 @@ struct Palette {
     text: u32,
     dim: u32,
     accent: u32,
+    accent_bg: u32,
     danger: u32,
     folder: u32,
     bar_bg: u32,
@@ -125,49 +340,66 @@ unsafe fn is_dark_theme() -> bool {
         &mut size,
     );
     RegCloseKey(hkey);
-    if ok == 0 { data == 0 } else { true }
+    if ok == 0 {
+        data == 0
+    } else {
+        true
+    }
 }
 
 fn palette_for(dark: bool) -> Palette {
     if dark {
         Palette {
-            bg: rgb(25, 25, 25),
-            surface: rgb(32, 32, 32),
-            chrome: rgb(20, 20, 20),
-            cmdbar: rgb(28, 28, 28),
-            row_alt: rgb(28, 28, 28),
-            row_hov: rgb(44, 44, 44),
-            row_sel: rgb(52, 66, 86),
-            border: rgb(52, 52, 52),
-            text: rgb(244, 244, 244),
-            dim: rgb(156, 158, 164),
+            bg: rgb(25, 25, 28),
+            surface: rgb(32, 32, 36),
+            chrome: rgb(20, 20, 23),
+            cmdbar: rgb(29, 29, 33),
+            row_alt: rgb(29, 29, 32),
+            row_hov: rgb(46, 46, 52),
+            row_sel: rgb(52, 68, 92),
+            border: rgb(58, 58, 64),
+            text: rgb(245, 245, 247),
+            dim: rgb(156, 159, 168),
             accent: rgb(96, 184, 255),
-            danger: rgb(232, 86, 86),
+            accent_bg: rgb(34, 54, 78),
+            danger: rgb(235, 92, 92),
             folder: rgb(245, 198, 86),
-            bar_bg: rgb(52, 52, 52),
+            bar_bg: rgb(56, 56, 62),
         }
     } else {
         Palette {
-            bg: rgb(243, 243, 243),
-            surface: rgb(252, 252, 252),
+            bg: rgb(243, 243, 245),
+            surface: rgb(252, 252, 253),
             chrome: rgb(232, 236, 242),
             cmdbar: rgb(247, 248, 250),
-            row_alt: rgb(248, 249, 250),
-            row_hov: rgb(234, 238, 244),
+            row_alt: rgb(248, 249, 251),
+            row_hov: rgb(234, 238, 245),
             row_sel: rgb(208, 228, 252),
-            border: rgb(216, 220, 226),
-            text: rgb(28, 28, 28),
-            dim: rgb(96, 100, 108),
+            border: rgb(214, 218, 224),
+            text: rgb(28, 28, 30),
+            dim: rgb(96, 100, 110),
             accent: rgb(0, 103, 192),
+            accent_bg: rgb(218, 236, 255),
             danger: rgb(196, 43, 28),
             folder: rgb(214, 158, 30),
-            bar_bg: rgb(224, 228, 234),
+            bar_bg: rgb(222, 226, 232),
         }
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SortCol { Name, Date, Type, Size }
+enum SortCol {
+    Name,
+    Date,
+    Type,
+    Size,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ViewMode {
+    Details,
+    Icons,
+}
 
 #[derive(Clone, PartialEq, Eq)]
 enum Location {
@@ -179,6 +411,7 @@ enum Location {
 #[derive(Clone)]
 struct Entry {
     is_dir: bool,
+    is_hidden: bool,
     name: String,
     path: PathBuf,
     size: u64,
@@ -211,18 +444,59 @@ struct TabState {
     entries: Vec<Entry>,
     filtered: Vec<usize>,
     search: String,
-    selected: i32,
+    selected: BTreeSet<usize>,
+    anchor: i32,
+    focused: i32,
     scroll: i32,
 }
 
+impl TabState {
+    fn select_only(&mut self, idx: i32) {
+        self.selected.clear();
+        if idx >= 0 && (idx as usize) < self.filtered.len() {
+            self.selected.insert(idx as usize);
+            self.anchor = idx;
+            self.focused = idx;
+        } else {
+            self.anchor = -1;
+            self.focused = -1;
+        }
+    }
+
+    fn primary_selected(&self) -> Option<usize> {
+        if self.focused >= 0 && self.selected.contains(&(self.focused as usize)) {
+            Some(self.focused as usize)
+        } else {
+            self.selected.iter().next().copied()
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum FocusMode { List, Path, Search, Rename }
+enum FocusMode {
+    List,
+    Path,
+    Search,
+    Rename,
+}
 
 #[derive(Clone)]
-struct ClipItem { path: PathBuf, cut: bool }
+struct ClipState {
+    paths: Vec<PathBuf>,
+    cut: bool,
+}
+
+#[derive(Clone)]
+enum UndoOp {
+    Rename { from: PathBuf, to: PathBuf },
+    Move { pairs: Vec<(PathBuf, PathBuf)> }, // (original, moved_to)
+    Copy { created: Vec<PathBuf> },
+    Created { path: PathBuf },
+}
 
 struct IconEntry {
-    hicon: HICON,
+    small: HICON,
+    large: HICON,
     type_name: String,
 }
 
@@ -235,12 +509,31 @@ struct ExState {
     home_drives: Vec<DriveInfo>,
     sort_col: SortCol,
     sort_desc: bool,
+    view: ViewMode,
+    show_hidden: bool,
     focus: FocusMode,
     input_buf: String,
     hover: i32,
-    clip: Option<ClipItem>,
+    clip: Option<ClipState>,
     status_note: String,
     icons: HashMap<String, IconEntry>,
+    thumbs: HashMap<PathBuf, Option<ThumbEntry>>,
+    undo: Vec<UndoOp>,
+
+    // Internal drag-and-drop
+    drag_pending: Option<(POINT, Vec<PathBuf>)>,
+    dragging: bool,
+    drag_paths: Vec<PathBuf>,
+    drag_pos: POINT,
+    drop_hit: i32,
+    drag_copy: bool,
+
+    // Marquee (rubber-band) selection
+    lasso_pending: bool,
+    lasso_active: bool,
+    lasso_start: POINT,
+    lasso_cur: POINT,
+    lasso_base: BTreeSet<usize>,
 }
 
 thread_local! {
@@ -253,17 +546,45 @@ thread_local! {
         home_drives: Vec::new(),
         sort_col: SortCol::Name,
         sort_desc: false,
+        view: ViewMode::Details,
+        show_hidden: false,
         focus: FocusMode::List,
         input_buf: String::new(),
         hover: HIT_NONE,
         clip: None,
         status_note: String::new(),
         icons: HashMap::new(),
+        thumbs: HashMap::new(),
+        undo: Vec::new(),
+        drag_pending: None,
+        dragging: false,
+        drag_paths: Vec::new(),
+        drag_pos: POINT { x: 0, y: 0 },
+        drop_hit: HIT_NONE,
+        drag_copy: false,
+        lasso_pending: false,
+        lasso_active: false,
+        lasso_start: POINT { x: 0, y: 0 },
+        lasso_cur: POINT { x: 0, y: 0 },
+        lasso_base: BTreeSet::new(),
     });
 }
 
-unsafe fn query_shell_icon(key: &str, is_dir: bool) -> (HICON, String) {
-    let mut sfi: SHFILEINFOW = std::mem::zeroed();
+fn ctrl_down() -> bool {
+    unsafe { (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0 }
+}
+
+fn shift_down() -> bool {
+    unsafe { (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0 }
+}
+
+fn alt_down() -> bool {
+    unsafe { (GetKeyState(VK_MENU as i32) as u16 & 0x8000) != 0 }
+}
+
+unsafe fn query_shell_icons(key: &str, is_dir: bool) -> (HICON, HICON, String) {
+    let mut sfi_sm: SHFILEINFOW = std::mem::zeroed();
+    let mut sfi_lg: SHFILEINFOW = std::mem::zeroed();
     let sample = if key == "__DRIVE__" {
         "C:\\".to_string()
     } else if is_dir {
@@ -278,53 +599,94 @@ unsafe fn query_shell_icon(key: &str, is_dir: bool) -> (HICON, String) {
     } else {
         FILE_ATTRIBUTE_NORMAL
     };
-    let flags = if key == "__DRIVE__" {
-        SHGFI_ICON | SHGFI_SMALLICON | SHGFI_TYPENAME
+    let base_flags = if key == "__DRIVE__" {
+        SHGFI_ICON | SHGFI_TYPENAME
     } else {
-        SHGFI_ICON | SHGFI_SMALLICON | SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES
+        SHGFI_ICON | SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES
     };
-    let ok = SHGetFileInfoW(
-        wide(&sample).as_ptr(),
+    let wsample = wide(&sample);
+    let ok_sm = SHGetFileInfoW(
+        wsample.as_ptr(),
         attrs,
-        &mut sfi,
+        &mut sfi_sm,
         std::mem::size_of::<SHFILEINFOW>() as u32,
-        flags,
+        base_flags | SHGFI_SMALLICON,
     );
-    if ok != 0 {
-        let tlen = sfi.szTypeName.iter().position(|&c| c == 0).unwrap_or(sfi.szTypeName.len());
-        let tn = String::from_utf16_lossy(&sfi.szTypeName[..tlen]).trim().to_string();
-        (sfi.hIcon, if tn.is_empty() { if is_dir { "File folder".to_string() } else { "File".to_string() } } else { tn })
+    let ok_lg = SHGetFileInfoW(
+        wsample.as_ptr(),
+        attrs,
+        &mut sfi_lg,
+        std::mem::size_of::<SHFILEINFOW>() as u32,
+        (base_flags & !SHGFI_TYPENAME) | SHGFI_LARGEICON,
+    );
+    let tname = if ok_sm != 0 {
+        let tlen = sfi_sm
+            .szTypeName
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(sfi_sm.szTypeName.len());
+        let tn = String::from_utf16_lossy(&sfi_sm.szTypeName[..tlen])
+            .trim()
+            .to_string();
+        if tn.is_empty() {
+            if is_dir {
+                "File folder".to_string()
+            } else {
+                "File".to_string()
+            }
+        } else {
+            tn
+        }
+    } else if is_dir {
+        "File folder".to_string()
     } else {
-        (null_mut(), if is_dir { "File folder".to_string() } else { "File".to_string() })
-    }
+        "File".to_string()
+    };
+    let small = if ok_sm != 0 { sfi_sm.hIcon } else { null_mut() };
+    let large = if ok_lg != 0 { sfi_lg.hIcon } else { small };
+    (small, large, tname)
 }
 
-unsafe fn get_icon_and_type(key: &str, is_dir: bool) -> (HICON, String) {
+unsafe fn get_icon_and_type(key: &str, is_dir: bool) -> (HICON, HICON, String) {
     let cached = STATE.with(|s| {
-        s.borrow().icons.get(key).map(|e| (e.hicon, e.type_name.clone()))
+        s.borrow()
+            .icons
+            .get(key)
+            .map(|e| (e.small, e.large, e.type_name.clone()))
     });
-    if let Some(pair) = cached {
-        return pair;
+    if let Some(t) = cached {
+        return t;
     }
-    let (hicon, type_name) = query_shell_icon(key, is_dir);
+    let (small, large, type_name) = query_shell_icons(key, is_dir);
     STATE.with(|s| {
         s.borrow_mut().icons.insert(
             key.to_string(),
-            IconEntry { hicon, type_name: type_name.clone() },
+            IconEntry {
+                small,
+                large,
+                type_name: type_name.clone(),
+            },
         );
     });
-    (hicon, type_name)
+    (small, large, type_name)
 }
 
 fn fmt_size(bytes: u64) -> String {
-    if bytes < 1024 { format!("{} B", bytes) }
-    else if bytes < 1024 * 1024 { format!("{:.1} KB", bytes as f64 / 1024.0) }
-    else if bytes < 1024 * 1024 * 1024 { format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0)) }
-    else { format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0)) }
+    if bytes < 1024 {
+        format!("{} B", bytes)
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else if bytes < 1024 * 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    }
 }
 
 fn fmt_mtime(st: SystemTime) -> (u64, String) {
-    let Ok(dur) = st.duration_since(UNIX_EPOCH) else { return (0, String::new()); };
+    let Ok(dur) = st.duration_since(UNIX_EPOCH) else {
+        return (0, String::new());
+    };
     let secs = dur.as_secs();
     let days = (secs as i64).div_euclid(86_400);
     let rem = (secs as i64).rem_euclid(86_400);
@@ -344,11 +706,15 @@ fn fmt_mtime(st: SystemTime) -> (u64, String) {
 }
 
 fn user_sub(sub: &str) -> PathBuf {
-    std::env::var("USERPROFILE").map(|p| PathBuf::from(p).join(sub)).unwrap_or_else(|_| PathBuf::from("C:\\"))
+    std::env::var("USERPROFILE")
+        .map(|p| PathBuf::from(p).join(sub))
+        .unwrap_or_else(|_| PathBuf::from("C:\\"))
 }
 
 fn count_items_fast(dir: &Path) -> usize {
-    std::fs::read_dir(dir).map(|rd| rd.take(999).count()).unwrap_or(0)
+    std::fs::read_dir(dir)
+        .map(|rd| rd.take(999).count())
+        .unwrap_or(0)
 }
 
 unsafe fn disk_space_gb(root: &Path) -> (f64, f64) {
@@ -371,8 +737,18 @@ unsafe fn disk_space_gb(root: &Path) -> (f64, f64) {
 
 unsafe fn shell32_small_icon(idx: i32) -> HICON {
     let mut small: HICON = null_mut();
-    let n = ExtractIconExW(wide("C:\\Windows\\System32\\shell32.dll").as_ptr(), idx, null_mut(), &mut small, 1);
-    if n > 0 && !small.is_null() { small } else { null_mut() }
+    let n = ExtractIconExW(
+        wide("C:\\Windows\\System32\\shell32.dll").as_ptr(),
+        idx,
+        null_mut(),
+        &mut small,
+        1,
+    );
+    if n > 0 && !small.is_null() {
+        small
+    } else {
+        null_mut()
+    }
 }
 
 unsafe fn path_small_icon(path: &Path) -> HICON {
@@ -398,11 +774,22 @@ unsafe fn load_places() -> (Vec<(String, Location)>, Vec<QaInfo>, Vec<DriveInfo>
         side.push(("Gallery".to_string(), Location::Dir(pics.clone())));
     }
     let mut qa = Vec::new();
-    for label in ["Desktop", "Downloads", "Documents", "Pictures", "Music", "Videos"] {
+    for label in [
+        "Desktop",
+        "Downloads",
+        "Documents",
+        "Pictures",
+        "Music",
+        "Videos",
+    ] {
         let p = user_sub(label);
         if p.exists() {
             side.push((label.to_string(), Location::Dir(p.clone())));
-            qa.push(QaInfo { label: label.to_string(), items: count_items_fast(&p), path: p });
+            qa.push(QaInfo {
+                label: label.to_string(),
+                items: count_items_fast(&p),
+                path: p,
+            });
         }
     }
     let shots = pics.join("Screenshots");
@@ -417,15 +804,29 @@ unsafe fn load_places() -> (Vec<(String, Location)>, Vec<QaInfo>, Vec<DriveInfo>
             let (free_gb, total_gb) = disk_space_gb(&p);
             let lbl = format!("Local Disk ({}:)", c as char);
             side.push((lbl.clone(), Location::Dir(p.clone())));
-            drives.push(DriveInfo { label: lbl, path: p, free_gb, total_gb });
+            drives.push(DriveInfo {
+                label: lbl,
+                path: p,
+                free_gb,
+                total_gb,
+            });
         }
     }
-    side.push(("Network".to_string(), Location::ShellUri("shell:NetworkPlacesFolder".to_string())));
+    side.push((
+        "Network".to_string(),
+        Location::ShellUri("shell:NetworkPlacesFolder".to_string()),
+    ));
     if Path::new("C:\\Windows\\System32\\wsl.exe").exists() {
         side.push(("Linux".to_string(), Location::ShellUri("\\\\wsl$".to_string())));
     }
-    side.push(("Recycle Bin".to_string(), Location::ShellUri("shell:RecycleBinFolder".to_string())));
-    side.push(("Control Panel".to_string(), Location::ShellUri("control.exe".to_string())));
+    side.push((
+        "Recycle Bin".to_string(),
+        Location::ShellUri("shell:RecycleBinFolder".to_string()),
+    ));
+    side.push((
+        "Control Panel".to_string(),
+        Location::ShellUri("control.exe".to_string()),
+    ));
     (side, qa, drives)
 }
 
@@ -434,9 +835,17 @@ fn breadcrumbs(path: &Path) -> Vec<(String, PathBuf)> {
     let mut acc = PathBuf::new();
     for comp in path.components() {
         acc.push(comp.as_os_str());
-        let label = comp.as_os_str().to_string_lossy().trim_end_matches('\\').to_string();
+        let label = comp
+            .as_os_str()
+            .to_string_lossy()
+            .trim_end_matches('\\')
+            .to_string();
         if !label.is_empty() {
-            let nav = if label.ends_with(':') { PathBuf::from(format!("{}\\", label)) } else { acc.clone() };
+            let nav = if label.ends_with(':') {
+                PathBuf::from(format!("{}\\", label))
+            } else {
+                acc.clone()
+            };
             out.push((label, nav));
         }
     }
@@ -444,22 +853,30 @@ fn breadcrumbs(path: &Path) -> Vec<(String, PathBuf)> {
 }
 
 unsafe fn read_entries(dir: &Path) -> Vec<Entry> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new(); };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for ent in rd.flatten() {
         let path = ent.path();
         let name = ent.file_name().to_string_lossy().to_string();
         if let Ok(md) = ent.metadata() {
             let is_dir = md.is_dir();
+            let attrs = md.file_attributes();
+            let is_hidden =
+                (attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0 || name.starts_with('.');
             let (mtime_secs, mtime) = md.modified().map(fmt_mtime).unwrap_or((0, String::new()));
             let icon_key = if is_dir {
                 "__DIR__".to_string()
             } else {
-                path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
+                path.extension()
+                    .map(|e| e.to_string_lossy().to_lowercase())
+                    .unwrap_or_default()
             };
-            let (_, type_name) = get_icon_and_type(&icon_key, is_dir);
+            let (_, _, type_name) = get_icon_and_type(&icon_key, is_dir);
             out.push(Entry {
                 is_dir,
+                is_hidden,
                 name,
                 path,
                 size: if is_dir { 0 } else { md.len() },
@@ -475,7 +892,7 @@ unsafe fn read_entries(dir: &Path) -> Vec<Entry> {
 
 fn sort_entries(entries: &mut [Entry], col: SortCol, desc: bool) {
     entries.sort_by(|a, b| {
-        // Always keep folders grouped before files
+        // Always keep folders grouped before files like Windows 11.
         match (a.is_dir, b.is_dir) {
             (true, false) => return std::cmp::Ordering::Less,
             (false, true) => return std::cmp::Ordering::Greater,
@@ -487,39 +904,70 @@ fn sort_entries(entries: &mut [Entry], col: SortCol, desc: bool) {
             SortCol::Type => a.type_name.to_lowercase().cmp(&b.type_name.to_lowercase()),
             SortCol::Size => a.size.cmp(&b.size),
         };
-        if desc { ord.reverse() } else { ord }
+        if desc {
+            ord.reverse()
+        } else {
+            ord
+        }
     });
 }
 
-fn apply_filter(tab: &mut TabState) {
+fn apply_filter(tab: &mut TabState, show_hidden: bool) {
     let q = tab.search.trim().to_lowercase();
-    tab.filtered = tab.entries.iter().enumerate()
-        .filter(|(_, e)| q.is_empty() || e.name.to_lowercase().contains(&q))
-        .map(|(i, _)| i).collect();
-    if tab.selected >= tab.filtered.len() as i32 {
-        tab.selected = tab.filtered.len() as i32 - 1;
+    tab.filtered = tab
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| (show_hidden || !e.is_hidden) && (q.is_empty() || e.name.to_lowercase().contains(&q)))
+        .map(|(i, _)| i)
+        .collect();
+    let flen = tab.filtered.len();
+    tab.selected.retain(|&i| i < flen);
+    if tab.focused >= flen as i32 {
+        tab.focused = flen as i32 - 1;
     }
-    tab.scroll = 0;
+    if tab.anchor >= flen as i32 {
+        tab.anchor = flen as i32 - 1;
+    }
+    if tab.scroll >= flen as i32 {
+        tab.scroll = 0;
+    }
 }
 
 fn loc_title(loc: &Location) -> String {
     match loc {
         Location::Home => "Home".to_string(),
-        Location::Dir(p) => p.file_name().map(|n| n.to_string_lossy().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| p.to_string_lossy().to_string()),
+        Location::Dir(p) => p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| p.to_string_lossy().to_string()),
         Location::ShellUri(u) => u.clone(),
     }
 }
 
 unsafe fn navigate_active(loc: Location, push_hist: bool) {
     if let Location::ShellUri(ref uri) = loc {
-        let _ = ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(uri).as_ptr(), null_mut(), null_mut(), SW_SHOWNORMAL);
+        let _ = ShellExecuteW(
+            null_mut(),
+            wide("open").as_ptr(),
+            wide(uri).as_ptr(),
+            null_mut(),
+            null_mut(),
+            SW_SHOWNORMAL,
+        );
         return;
     }
-    let (sort_col, sort_desc) = STATE.with(|s| { let s = s.borrow(); (s.sort_col, s.sort_desc) });
+    let (sort_col, sort_desc, show_hidden) = STATE.with(|s| {
+        let s = s.borrow();
+        (s.sort_col, s.sort_desc, s.show_hidden)
+    });
     let mut entries = match &loc {
         Location::Home => Vec::new(),
         Location::Dir(d) => {
-            if !d.is_dir() { return; }
+            if !d.is_dir() {
+                return;
+            }
             read_entries(d)
         }
         Location::ShellUri(_) => return,
@@ -529,22 +977,31 @@ unsafe fn navigate_active(loc: Location, push_hist: bool) {
         let mut s = s.borrow_mut();
         let idx = s.active_tab;
         if let Some(tab) = s.tabs.get_mut(idx) {
-            if push_hist && tab.loc != loc {
+            let same = tab.loc == loc;
+            if push_hist && !same {
                 let old = tab.loc.clone();
                 tab.back.push(old);
                 tab.fwd.clear();
             }
             tab.loc = loc;
             tab.entries = entries;
-            tab.selected = if tab.entries.is_empty() { -1 } else { 0 };
-            apply_filter(tab);
+            if !same {
+                tab.selected.clear();
+                tab.anchor = -1;
+                tab.focused = -1;
+                tab.scroll = 0;
+            }
+            apply_filter(tab, show_hidden);
         }
         s.focus = FocusMode::List;
     });
 }
 
 unsafe fn open_new_tab(loc: Location) {
-    let (sort_col, sort_desc) = STATE.with(|s| { let s = s.borrow(); (s.sort_col, s.sort_desc) });
+    let (sort_col, sort_desc, show_hidden) = STATE.with(|s| {
+        let s = s.borrow();
+        (s.sort_col, s.sort_desc, s.show_hidden)
+    });
     let mut entries = match &loc {
         Location::Home | Location::ShellUri(_) => Vec::new(),
         Location::Dir(d) => read_entries(d),
@@ -559,25 +1016,37 @@ unsafe fn open_new_tab(loc: Location) {
             entries,
             filtered: Vec::new(),
             search: String::new(),
-            selected: 0,
+            selected: BTreeSet::new(),
+            anchor: -1,
+            focused: -1,
             scroll: 0,
         };
-        apply_filter(&mut tab);
+        apply_filter(&mut tab, show_hidden);
         s.tabs.push(tab);
         s.active_tab = s.tabs.len() - 1;
         s.focus = FocusMode::List;
     });
 }
 
-unsafe fn recycle_delete(hwnd: HWND, path: &Path) -> bool {
-    let mut from: Vec<u16> = path.to_string_lossy().encode_utf16().collect();
-    from.push(0);
+unsafe fn recycle_delete_paths(hwnd: HWND, paths: &[PathBuf], permanent: bool) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
+    let mut from: Vec<u16> = Vec::new();
+    for p in paths {
+        from.extend(p.to_string_lossy().encode_utf16());
+        from.push(0);
+    }
     from.push(0);
     let mut op: SHFILEOPSTRUCTW = std::mem::zeroed();
     op.hwnd = hwnd;
     op.wFunc = FO_DELETE;
     op.pFrom = from.as_ptr();
-    op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT) as u16;
+    op.fFlags = if permanent {
+        (FOF_NOCONFIRMATION | FOF_SILENT) as u16
+    } else {
+        (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT) as u16
+    };
     SHFileOperationW(&mut op) == 0 && op.fAnyOperationsAborted == 0
 }
 
@@ -585,59 +1054,322 @@ fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
-        if entry.file_type()?.is_dir() { copy_dir_all(&entry.path(), &dst.join(entry.file_name()))?; }
-        else { std::fs::copy(entry.path(), dst.join(entry.file_name()))?; }
+        if entry.file_type()?.is_dir() {
+            copy_dir_all(&entry.path(), &dst.join(entry.file_name()))?;
+        } else {
+            std::fs::copy(entry.path(), dst.join(entry.file_name()))?;
+        }
     }
     Ok(())
 }
 
 fn unique_dest(dir: &Path, name: &str) -> PathBuf {
     let p = dir.join(name);
-    if !p.exists() { return p; }
+    if !p.exists() {
+        return p;
+    }
     let path = Path::new(name);
-    let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| name.to_string());
-    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| name.to_string());
+    let ext = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
     for i in 2..1000 {
         let cand = dir.join(format!("{} ({}){}", stem, i, ext));
-        if !cand.exists() { return cand; }
+        if !cand.exists() {
+            return cand;
+        }
     }
     p
 }
 
+fn is_descendant(src: &Path, dst_dir: &Path) -> bool {
+    if src == dst_dir {
+        return true;
+    }
+    if src.is_dir() {
+        let s = src.to_string_lossy().to_lowercase();
+        let d = dst_dir.to_string_lossy().to_lowercase();
+        if d.starts_with(&s) && (d.len() == s.len() || d.as_bytes().get(s.len()) == Some(&b'\\')) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Move or copy a batch of paths into `dst_dir`. Cross-drive moves fall back
+/// to copy + delete. Returns `(count_ok, undo_op)`.
+unsafe fn transfer_paths(
+    paths: &[PathBuf],
+    dst_dir: &Path,
+    is_copy: bool,
+) -> (usize, Option<UndoOp>) {
+    if !dst_dir.is_dir() {
+        return (0, None);
+    }
+    let mut moved_pairs = Vec::new();
+    let mut copied = Vec::new();
+    for src in paths {
+        if !src.exists() {
+            continue;
+        }
+        if is_descendant(src, dst_dir) {
+            continue;
+        }
+        if !is_copy && src.parent() == Some(dst_dir) {
+            continue;
+        }
+        let Some(fname) = src.file_name().map(|n| n.to_string_lossy().to_string()) else {
+            continue;
+        };
+        let dst = unique_dest(dst_dir, &fname);
+        if is_copy {
+            let ok = if src.is_dir() {
+                copy_dir_all(src, &dst).is_ok()
+            } else {
+                std::fs::copy(src, &dst).is_ok()
+            };
+            if ok {
+                copied.push(dst);
+            }
+        } else {
+            let ok = if std::fs::rename(src, &dst).is_ok() {
+                true
+            } else {
+                let c_ok = if src.is_dir() {
+                    copy_dir_all(src, &dst).is_ok()
+                } else {
+                    std::fs::copy(src, &dst).is_ok()
+                };
+                if c_ok {
+                    if src.is_dir() {
+                        std::fs::remove_dir_all(src).is_ok()
+                    } else {
+                        std::fs::remove_file(src).is_ok()
+                    }
+                } else {
+                    false
+                }
+            };
+            if ok {
+                moved_pairs.push((src.clone(), dst));
+            }
+        }
+    }
+    if is_copy {
+        let n = copied.len();
+        (n, if n > 0 { Some(UndoOp::Copy { created: copied }) } else { None })
+    } else {
+        let n = moved_pairs.len();
+        (
+            n,
+            if n > 0 {
+                Some(UndoOp::Move { pairs: moved_pairs })
+            } else {
+                None
+            },
+        )
+    }
+}
+
+unsafe fn set_clipboard_files(paths: &[PathBuf], cut: bool) {
+    if paths.is_empty() {
+        return;
+    }
+    let mut wide_list: Vec<u16> = Vec::new();
+    for p in paths {
+        wide_list.extend(p.to_string_lossy().encode_utf16());
+        wide_list.push(0);
+    }
+    wide_list.push(0);
+
+    if OpenClipboard(null_mut()) == 0 {
+        return;
+    }
+    EmptyClipboard();
+
+    let hdr_size = std::mem::size_of::<DROPFILES>();
+    let total = hdr_size + wide_list.len() * 2;
+    let hdrop = GlobalAlloc(GMEM_MOVEABLE, total);
+    if !hdrop.is_null() {
+        let ptr = GlobalLock(hdrop) as *mut u8;
+        if !ptr.is_null() {
+            let df = ptr as *mut DROPFILES;
+            (*df).pFiles = hdr_size as u32;
+            (*df).pt = POINT { x: 0, y: 0 };
+            (*df).fNC = 0;
+            (*df).fWide = 1;
+            std::ptr::copy_nonoverlapping(
+                wide_list.as_ptr() as *const u8,
+                ptr.add(hdr_size),
+                wide_list.len() * 2,
+            );
+            GlobalUnlock(hdrop);
+            SetClipboardData(CF_HDROP, hdrop as _);
+        }
+    }
+
+    let fmt = RegisterClipboardFormatW(wide("Preferred DropEffect").as_ptr());
+    if fmt != 0 {
+        let hfx = GlobalAlloc(GMEM_MOVEABLE, 4);
+        if !hfx.is_null() {
+            let ptr = GlobalLock(hfx) as *mut u32;
+            if !ptr.is_null() {
+                *ptr = if cut { DROPEFFECT_MOVE } else { DROPEFFECT_COPY };
+                GlobalUnlock(hfx);
+                SetClipboardData(fmt, hfx as _);
+            }
+        }
+    }
+    CloseClipboard();
+}
+
+unsafe fn read_clipboard_files() -> Option<ClipState> {
+    if OpenClipboard(null_mut()) == 0 {
+        return None;
+    }
+    let hdata = GetClipboardData(CF_HDROP);
+    if hdata.is_null() {
+        CloseClipboard();
+        return None;
+    }
+    let hdrop = hdata as HDROP;
+    let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, null_mut(), 0);
+    let mut paths = Vec::new();
+    for i in 0..count {
+        let len = DragQueryFileW(hdrop, i, null_mut(), 0) as usize;
+        if len == 0 {
+            continue;
+        }
+        let mut buf = vec![0u16; len + 1];
+        DragQueryFileW(hdrop, i, buf.as_mut_ptr(), len as u32 + 1);
+        paths.push(PathBuf::from(String::from_utf16_lossy(&buf[..len])));
+    }
+    let fmt = RegisterClipboardFormatW(wide("Preferred DropEffect").as_ptr());
+    let mut cut = false;
+    if fmt != 0 {
+        let hfx = GetClipboardData(fmt);
+        if !hfx.is_null() {
+            let ptr = GlobalLock(hfx) as *const u32;
+            if !ptr.is_null() {
+                cut = (*ptr & DROPEFFECT_MOVE) != 0;
+                GlobalUnlock(hfx);
+            }
+        }
+    }
+    CloseClipboard();
+    if paths.is_empty() {
+        None
+    } else {
+        Some(ClipState { paths, cut })
+    }
+}
+
 unsafe fn paste_clip(hwnd: HWND) {
-    let Some(clip) = STATE.with(|s| s.borrow().clip.clone()) else { return; };
+    let clip = read_clipboard_files().or_else(|| STATE.with(|s| s.borrow().clip.clone()));
+    let Some(clip) = clip else {
+        return;
+    };
     let Some(dst_dir) = STATE.with(|s| match s.borrow().tabs.get(s.borrow().active_tab).map(|t| &t.loc) {
         Some(Location::Dir(d)) => Some(d.clone()),
         _ => None,
-    }) else { return; };
-    let Some(fname) = clip.path.file_name().map(|n| n.to_string_lossy().to_string()) else { return; };
-    let dst = unique_dest(&dst_dir, &fname);
-    let ok = if clip.cut { std::fs::rename(&clip.path, &dst).is_ok() }
-        else if clip.path.is_dir() { copy_dir_all(&clip.path, &dst).is_ok() }
-        else { std::fs::copy(&clip.path, &dst).is_ok() };
-    if ok {
+    }) else {
+        return;
+    };
+    let (count, undo) = transfer_paths(&clip.paths, &dst_dir, !clip.cut);
+    if count > 0 {
         STATE.with(|s| {
             let mut s = s.borrow_mut();
-            s.status_note = if clip.cut { format!("Moved {}", fname) } else { format!("Copied {}", fname) };
-            if clip.cut { s.clip = None; }
+            s.status_note = if clip.cut {
+                format!("Moved {} item{}", count, if count == 1 { "" } else { "s" })
+            } else {
+                format!("Copied {} item{}", count, if count == 1 { "" } else { "s" })
+            };
+            if clip.cut {
+                s.clip = None;
+            }
+            if let Some(u) = undo {
+                s.undo.push(u);
+            }
         });
+        if clip.cut && OpenClipboard(null_mut()) != 0 {
+            EmptyClipboard();
+            CloseClipboard();
+        }
         navigate_active(Location::Dir(dst_dir), false);
         InvalidateRect(hwnd, null_mut(), FALSE);
     }
+}
+
+unsafe fn perform_undo(hwnd: HWND) {
+    let op = STATE.with(|s| s.borrow_mut().undo.pop());
+    let Some(op) = op else {
+        STATE.with(|s| s.borrow_mut().status_note = "Nothing to undo".to_string());
+        InvalidateRect(hwnd, null_mut(), FALSE);
+        return;
+    };
+    let msg = match op {
+        UndoOp::Rename { from, to } => {
+            if std::fs::rename(&to, &from).is_ok() {
+                "Undid rename".to_string()
+            } else {
+                "Undo rename failed".to_string()
+            }
+        }
+        UndoOp::Move { pairs } => {
+            let mut ok = 0;
+            for (orig, moved) in pairs {
+                if std::fs::rename(&moved, &orig).is_ok() {
+                    ok += 1;
+                }
+            }
+            format!("Undid move ({} item{})", ok, if ok == 1 { "" } else { "s" })
+        }
+        UndoOp::Copy { created } => {
+            let _ = recycle_delete_paths(hwnd, &created, true);
+            format!(
+                "Undid copy ({} item{})",
+                created.len(),
+                if created.len() == 1 { "" } else { "s" }
+            )
+        }
+        UndoOp::Created { path } => {
+            let _ = recycle_delete_paths(hwnd, &[path], true);
+            "Undid create".to_string()
+        }
+    };
+    STATE.with(|s| s.borrow_mut().status_note = msg);
+    if let Some(cur) = STATE.with(|s| {
+        s.borrow()
+            .tabs
+            .get(s.borrow().active_tab)
+            .map(|t| t.loc.clone())
+    }) {
+        navigate_active(cur, false);
+    }
+    InvalidateRect(hwnd, null_mut(), FALSE);
 }
 
 unsafe fn apply_theme(hwnd: HWND) {
     let dark = is_dark_theme();
     STATE.with(|s| s.borrow_mut().pal = palette_for(dark));
     let flag: i32 = if dark { 1 } else { 0 };
-    let _ = DwmSetWindowAttribute(hwnd, 20, &flag as *const i32 as *const core::ffi::c_void, std::mem::size_of::<i32>() as u32);
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        20,
+        &flag as *const i32 as *const core::ffi::c_void,
+        std::mem::size_of::<i32>() as u32,
+    );
 }
 
 unsafe fn copy_text_to_clipboard(text: &str) {
-    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
-    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
     let w = wide(text);
-    if OpenClipboard(null_mut()) == 0 { return; }
+    if OpenClipboard(null_mut()) == 0 {
+        return;
+    }
     EmptyClipboard();
     let hmem = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2);
     if !hmem.is_null() {
@@ -645,53 +1377,159 @@ unsafe fn copy_text_to_clipboard(text: &str) {
         if !dst.is_null() {
             std::ptr::copy_nonoverlapping(w.as_ptr(), dst, w.len());
             GlobalUnlock(hmem);
-            SetClipboardData(13, hmem as _);
+            SetClipboardData(CF_UNICODETEXT, hmem as _);
         }
     }
     CloseClipboard();
 }
 
 unsafe fn open_entry(e: &Entry) {
-    if e.is_dir { navigate_active(Location::Dir(e.path.clone()), true); }
-    else { let _ = ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(&e.path.to_string_lossy()).as_ptr(), null_mut(), null_mut(), SW_SHOWNORMAL); }
+    if e.is_dir {
+        navigate_active(Location::Dir(e.path.clone()), true);
+    } else {
+        let _ = ShellExecuteW(
+            null_mut(),
+            wide("open").as_ptr(),
+            wide(&e.path.to_string_lossy()).as_ptr(),
+            null_mut(),
+            null_mut(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+fn selected_entries(s: &ExState) -> Vec<Entry> {
+    let Some(tab) = s.tabs.get(s.active_tab) else {
+        return Vec::new();
+    };
+    tab.selected
+        .iter()
+        .filter_map(|&fi| tab.filtered.get(fi))
+        .filter_map(|&ei| tab.entries.get(ei))
+        .cloned()
+        .collect()
+}
+
+fn single_selected_entry(s: &ExState) -> Option<Entry> {
+    let tab = s.tabs.get(s.active_tab)?;
+    let fi = tab.primary_selected()?;
+    let &ei = tab.filtered.get(fi)?;
+    tab.entries.get(ei).cloned()
 }
 
 fn pt_in(r: &RECT, x: i32, y: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
+fn rects_intersect(a: &RECT, b: &RECT) -> bool {
+    a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+}
+
+fn norm_rect(a: POINT, b: POINT) -> RECT {
+    RECT {
+        left: a.x.min(b.x),
+        top: a.y.min(b.y),
+        right: a.x.max(b.x),
+        bottom: a.y.max(b.y),
+    }
+}
+
 fn nav_rects(w: i32) -> (RECT, RECT, RECT, RECT, RECT, RECT) {
     let t = TAB_BAR_H + 6;
     let b = TAB_BAR_H + NAV_BAR_H - 6;
-    let search_w = 210.min((w / 4).max(130));
-    let r_search = RECT { left: w - search_w - 10, top: t, right: w - 10, bottom: b };
+    let search_w = 220.min((w / 4).max(140));
+    let r_search = RECT {
+        left: w - search_w - 10,
+        top: t,
+        right: w - 10,
+        bottom: b,
+    };
     (
         RECT { left: 10, top: t, right: 38, bottom: b },
         RECT { left: 42, top: t, right: 70, bottom: b },
         RECT { left: 74, top: t, right: 102, bottom: b },
         RECT { left: 106, top: t, right: 134, bottom: b },
-        RECT { left: 144, top: t, right: (r_search.left - 8).max(240), bottom: b },
+        RECT {
+            left: 144,
+            top: t,
+            right: (r_search.left - 8).max(240),
+            bottom: b,
+        },
         r_search,
     )
 }
 
-fn cmd_rects(w: i32) -> Vec<(RECT, &'static str, i32)> {
-    let t = TAB_BAR_H + NAV_BAR_H + 5;
-    let b = TAB_BAR_H + NAV_BAR_H + CMD_BAR_H - 5;
+fn get_thumb_cached(path: &Path, icon_key: &str) -> Option<ThumbEntry> {
+    if !is_image_ext(icon_key) {
+        return None;
+    }
+    let existing = STATE.with(|s| s.borrow().thumbs.get(path).copied());
+    if let Some(opt) = existing {
+        return opt;
+    }
+    let loaded = unsafe { load_thumbnail(path) };
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.thumbs.len() > 240 {
+            for (_, v) in s.thumbs.drain() {
+                if let Some(t) = v {
+                    unsafe {
+                        let _ = DeleteObject(t.hbm as HGDIOBJ);
+                    }
+                }
+            }
+        }
+        s.thumbs.insert(path.to_path_buf(), loaded);
+    });
+    loaded
+}
+
+fn cmd_rects(w: i32, view: ViewMode, show_hidden: bool) -> Vec<(RECT, String, i32)> {
+    let t = TAB_BAR_H + NAV_BAR_H + 6;
+    let b = TAB_BAR_H + NAV_BAR_H + CMD_BAR_H - 6;
     let mut x = 12;
-    let items = [
-        (78, "+ New", HIT_CMD_NEW),
+    let view_lbl = if view == ViewMode::Details {
+        "Icons"
+    } else {
+        "Details"
+    };
+    let hid_lbl = if show_hidden {
+        "Hidden: On"
+    } else {
+        "Hidden: Off"
+    };
+    let prev_lbl = if PREVIEW_OPEN.load(Ordering::Relaxed) {
+        "Preview: On"
+    } else {
+        "Preview"
+    };
+    let items: [(i32, &str, i32); 10] = [
+        (82, "+ New ▾", HIT_CMD_NEW),
         (56, "Cut", HIT_CMD_CUT),
         (60, "Copy", HIT_CMD_COPY),
         (64, "Paste", HIT_CMD_PASTE),
         (74, "Rename", HIT_CMD_RENAME),
         (68, "Delete", HIT_CMD_DELETE),
-        (66, "Sort", HIT_CMD_SORT),
+        (72, "Sort ▾", HIT_CMD_SORT),
+        (68, view_lbl, HIT_CMD_VIEW),
+        (88, hid_lbl, HIT_CMD_HIDDEN),
+        (90, prev_lbl, HIT_CMD_PREVIEW),
     ];
     let mut out = Vec::with_capacity(items.len());
     for (cw, lbl, id) in items {
-        if x + cw > w - 10 { break; }
-        out.push((RECT { left: x, top: t, right: x + cw, bottom: b }, lbl, id));
+        if x + cw > w - 10 {
+            break;
+        }
+        out.push((
+            RECT {
+                left: x,
+                top: t,
+                right: x + cw,
+                bottom: b,
+            },
+            lbl.to_string(),
+            id,
+        ));
         x += cw + 6;
     }
     out
@@ -702,13 +1540,33 @@ fn crumb_rects(path_r: &RECT, loc: &Location) -> Vec<(RECT, String, Location)> {
     let mut x = path_r.left + 10;
     match loc {
         Location::Home | Location::ShellUri(_) => {
-            out.push((RECT { left: x, top: path_r.top + 3, right: x + 64, bottom: path_r.bottom - 3 }, "Home".to_string(), Location::Home));
+            out.push((
+                RECT {
+                    left: x,
+                    top: path_r.top + 3,
+                    right: x + 64,
+                    bottom: path_r.bottom - 3,
+                },
+                "Home".to_string(),
+                Location::Home,
+            ));
         }
         Location::Dir(p) => {
             for (label, nav) in breadcrumbs(p) {
                 let cw = (label.len() as i32 * 7 + 18).clamp(34, 150);
-                if x + cw > path_r.right - 8 { break; }
-                out.push((RECT { left: x, top: path_r.top + 3, right: x + cw, bottom: path_r.bottom - 3 }, label, Location::Dir(nav)));
+                if x + cw > path_r.right - 8 {
+                    break;
+                }
+                out.push((
+                    RECT {
+                        left: x,
+                        top: path_r.top + 3,
+                        right: x + cw,
+                        bottom: path_r.bottom - 3,
+                    },
+                    label,
+                    Location::Dir(nav),
+                ));
                 x += cw + 12;
             }
         }
@@ -718,78 +1576,218 @@ fn crumb_rects(path_r: &RECT, loc: &Location) -> Vec<(RECT, String, Location)> {
 
 fn tab_rects(w: i32, count: usize) -> (Vec<(RECT, RECT)>, RECT) {
     let max_avail = (w - 56).max(120);
-    let tw = (max_avail / count.max(1) as i32).clamp(110, 210);
+    let tw = (max_avail / count.max(1) as i32).clamp(110, 220);
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let l = 10 + i as i32 * (tw + 4);
         let r = l + tw;
-        out.push((RECT { left: l, top: 6, right: r, bottom: TAB_BAR_H }, RECT { left: r - 24, top: 11, right: r - 6, bottom: TAB_BAR_H - 6 }));
+        out.push((
+            RECT {
+                left: l,
+                top: 6,
+                right: r,
+                bottom: TAB_BAR_H,
+            },
+            RECT {
+                left: r - 24,
+                top: 11,
+                right: r - 6,
+                bottom: TAB_BAR_H - 7,
+            },
+        ));
     }
     let pl = 10 + count as i32 * (tw + 4) + 2;
-    (out, RECT { left: pl, top: 8, right: pl + 28, bottom: TAB_BAR_H - 4 })
+    (
+        out,
+        RECT {
+            left: pl,
+            top: 8,
+            right: pl + 28,
+            bottom: TAB_BAR_H - 5,
+        },
+    )
 }
 
 fn side_rect(i: usize) -> RECT {
-    let top = TAB_BAR_H + NAV_BAR_H + CMD_BAR_H + 8 + i as i32 * 27;
-    RECT { left: 8, top, right: SIDEBAR_W - 8, bottom: top + 25 }
+    let top = TAB_BAR_H + NAV_BAR_H + CMD_BAR_H + 8 + i as i32 * 28;
+    RECT {
+        left: 8,
+        top,
+        right: SIDEBAR_W - 8,
+        bottom: top + 26,
+    }
 }
 
 fn col_bounds(w: i32) -> (i32, i32, i32) {
-    // date_x, type_x, size_x
-    (w - 370, w - 220, w - 102)
+    let cw = content_right(w);
+    (cw - 375, cw - 225, cw - 104)
+}
+
+fn grid_cols(w: i32) -> usize {
+    let cw = content_right(w);
+    (((cw - SIDEBAR_W - 28) / GRID_CELL_W).max(1)) as usize
+}
+
+fn list_area(w: i32, h: i32, view: ViewMode) -> RECT {
+    let cw = content_right(w);
+    let top_y = TAB_BAR_H + NAV_BAR_H + CMD_BAR_H;
+    let list_top = if view == ViewMode::Details {
+        top_y + COL_HDR_H
+    } else {
+        top_y + 8
+    };
+    RECT {
+        left: SIDEBAR_W + 6,
+        top: list_top,
+        right: cw - 14,
+        bottom: h - STATUS_H,
+    }
+}
+
+fn visible_capacity(w: i32, h: i32, view: ViewMode) -> usize {
+    let area = list_area(w, h, view);
+    let ah = (area.bottom - area.top).max(1);
+    match view {
+        ViewMode::Details => (ah / ROW_H).max(1) as usize,
+        ViewMode::Icons => ((ah / GRID_CELL_H).max(1) as usize) * grid_cols(w),
+    }
+}
+
+fn item_rect(w: i32, h: i32, view: ViewMode, scroll: i32, fidx: usize) -> Option<RECT> {
+    let area = list_area(w, h, view);
+    let sc = scroll.max(0) as usize;
+    if fidx < sc {
+        return None;
+    }
+    let rel = fidx - sc;
+    match view {
+        ViewMode::Details => {
+            let top = area.top + rel as i32 * ROW_H + 1;
+            let bot = top + ROW_H - 1;
+            if top >= area.bottom {
+                return None;
+            }
+            Some(RECT {
+                left: area.left,
+                top,
+                right: area.right,
+                bottom: bot,
+            })
+        }
+        ViewMode::Icons => {
+            let cols = grid_cols(w);
+            let row = (rel / cols) as i32;
+            let col = (rel % cols) as i32;
+            let left = area.left + 8 + col * GRID_CELL_W;
+            let top = area.top + 4 + row * GRID_CELL_H;
+            if top >= area.bottom {
+                return None;
+            }
+            Some(RECT {
+                left,
+                top,
+                right: left + GRID_CELL_W - 8,
+                bottom: top + GRID_CELL_H - 6,
+            })
+        }
+    }
 }
 
 fn home_qa_rect(w: i32, idx: usize) -> RECT {
     let cols = 3;
-    let cw = ((w - SIDEBAR_W - 56) / cols).clamp(140, 240);
+    let cw = ((w - SIDEBAR_W - 56) / cols).clamp(140, 250);
     let gap = 12;
     let r = (idx / cols as usize) as i32;
     let c = (idx % cols as usize) as i32;
     let top = TAB_BAR_H + NAV_BAR_H + CMD_BAR_H + 46 + r * 72;
     let left = SIDEBAR_W + 20 + c * (cw + gap);
-    RECT { left, top, right: left + cw, bottom: top + 60 }
+    RECT {
+        left,
+        top,
+        right: left + cw,
+        bottom: top + 60,
+    }
 }
 
 fn home_drv_rect(w: i32, qa_count: usize, idx: usize) -> RECT {
     let qa_rows = ((qa_count + 2) / 3) as i32;
     let base_y = TAB_BAR_H + NAV_BAR_H + CMD_BAR_H + 46 + qa_rows * 72 + 42;
     let cols = 2;
-    let cw = ((w - SIDEBAR_W - 52) / cols).clamp(190, 320);
+    let cw = ((w - SIDEBAR_W - 52) / cols).clamp(190, 330);
     let gap = 14;
     let r = (idx / cols as usize) as i32;
     let c = (idx % cols as usize) as i32;
     let top = base_y + r * 78;
     let left = SIDEBAR_W + 20 + c * (cw + gap);
-    RECT { left, top, right: left + cw, bottom: top + 66 }
+    RECT {
+        left,
+        top,
+        right: left + cw,
+        bottom: top + 66,
+    }
 }
 
 fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
-    let (tab_count, side_count, qa_count, drv_count, scroll, flen, focus, loc) = STATE.with(|s| {
-        let s = s.borrow();
-        let (sc, fl, lc) = s.tabs.get(s.active_tab).map(|t| (t.scroll, t.filtered.len() as i32, t.loc.clone())).unwrap_or((0, 0, Location::Home));
-        (s.tabs.len(), s.sidebar.len(), s.home_qa.len(), s.home_drives.len(), sc, fl, s.focus, lc)
-    });
+    let (tab_count, side_count, qa_count, drv_count, scroll, flen, focus, loc, view, show_hidden) =
+        STATE.with(|s| {
+            let s = s.borrow();
+            let (sc, fl, lc) = s
+                .tabs
+                .get(s.active_tab)
+                .map(|t| (t.scroll, t.filtered.len(), t.loc.clone()))
+                .unwrap_or((0, 0, Location::Home));
+            (
+                s.tabs.len(),
+                s.sidebar.len(),
+                s.home_qa.len(),
+                s.home_drives.len(),
+                sc,
+                fl,
+                s.focus,
+                lc,
+                s.view,
+                s.show_hidden,
+            )
+        });
 
     if y < TAB_BAR_H {
         let (trs, plus_r) = tab_rects(w, tab_count);
-        if pt_in(&plus_r, x, y) { return HIT_NEW_TAB; }
+        if pt_in(&plus_r, x, y) {
+            return HIT_NEW_TAB;
+        }
         for (i, (tr, cr)) in trs.iter().enumerate() {
-            if tab_count > 1 && pt_in(cr, x, y) { return HIT_TAB_CLOSE_BASE - i as i32; }
-            if pt_in(tr, x, y) { return HIT_TAB_BASE - i as i32; }
+            if tab_count > 1 && pt_in(cr, x, y) {
+                return HIT_TAB_CLOSE_BASE - i as i32;
+            }
+            if pt_in(tr, x, y) {
+                return HIT_TAB_BASE - i as i32;
+            }
         }
         return HIT_NONE;
     }
     if y < TAB_BAR_H + NAV_BAR_H {
         let (rb, rf, ru, rr, rp, rs) = nav_rects(w);
-        if pt_in(&rb, x, y) { return HIT_BACK; }
-        if pt_in(&rf, x, y) { return HIT_FWD; }
-        if pt_in(&ru, x, y) { return HIT_UP; }
-        if pt_in(&rr, x, y) { return HIT_REFRESH; }
-        if pt_in(&rs, x, y) { return HIT_SEARCH; }
+        if pt_in(&rb, x, y) {
+            return HIT_BACK;
+        }
+        if pt_in(&rf, x, y) {
+            return HIT_FWD;
+        }
+        if pt_in(&ru, x, y) {
+            return HIT_UP;
+        }
+        if pt_in(&rr, x, y) {
+            return HIT_REFRESH;
+        }
+        if pt_in(&rs, x, y) {
+            return HIT_SEARCH;
+        }
         if pt_in(&rp, x, y) {
             if focus != FocusMode::Path {
                 for (i, (cr, _, _)) in crumb_rects(&rp, &loc).iter().enumerate() {
-                    if pt_in(cr, x, y) { return HIT_CRUMB_BASE - i as i32; }
+                    if pt_in(cr, x, y) {
+                        return HIT_CRUMB_BASE - i as i32;
+                    }
                 }
             }
             return HIT_PATH;
@@ -797,53 +1795,139 @@ fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
         return HIT_NONE;
     }
     if y < TAB_BAR_H + NAV_BAR_H + CMD_BAR_H {
-        for (r, _, id) in cmd_rects(w) {
-            if pt_in(&r, x, y) { return id; }
+        for (r, _, id) in cmd_rects(w, view, show_hidden) {
+            if pt_in(&r, x, y) {
+                return id;
+            }
         }
         return HIT_NONE;
     }
     if x < SIDEBAR_W {
         for i in 0..side_count {
-            if pt_in(&side_rect(i), x, y) { return HIT_SIDE_BASE - i as i32; }
+            if pt_in(&side_rect(i), x, y) {
+                return HIT_SIDE_BASE - i as i32;
+            }
         }
         return HIT_NONE;
     }
     if loc == Location::Home {
         for i in 0..qa_count {
-            if pt_in(&home_qa_rect(w, i), x, y) { return HIT_HOME_QA_BASE - i as i32; }
+            if pt_in(&home_qa_rect(w, i), x, y) {
+                return HIT_HOME_QA_BASE - i as i32;
+            }
         }
         for i in 0..drv_count {
-            if pt_in(&home_drv_rect(w, qa_count, i), x, y) { return HIT_HOME_DRV_BASE - i as i32; }
+            if pt_in(&home_drv_rect(w, qa_count, i), x, y) {
+                return HIT_HOME_DRV_BASE - i as i32;
+            }
         }
         return HIT_NONE;
     }
     let hdr_y = TAB_BAR_H + NAV_BAR_H + CMD_BAR_H;
-    if y >= hdr_y && y < hdr_y + COL_HDR_H {
+    if view == ViewMode::Details && y >= hdr_y && y < hdr_y + COL_HDR_H {
         let (date_x, type_x, size_x) = col_bounds(w);
-        if x < date_x { return HIT_COL_BASE; }
-        if x < type_x { return HIT_COL_BASE - 1; }
-        if x < size_x { return HIT_COL_BASE - 2; }
+        if x < date_x {
+            return HIT_COL_BASE;
+        }
+        if x < type_x {
+            return HIT_COL_BASE - 1;
+        }
+        if x < size_x {
+            return HIT_COL_BASE - 2;
+        }
         return HIT_COL_BASE - 3;
     }
-    let list_top = hdr_y + COL_HDR_H;
-    let list_bot = h - STATUS_H;
-    if y >= list_top && y < list_bot && x >= SIDEBAR_W && x < w - 12 {
-        let idx = (y - list_top) / ROW_H + scroll;
-        if idx >= 0 && idx < flen { return idx; }
+    let area = list_area(w, h, view);
+    if pt_in(&area, x, y) {
+        let sc = scroll.max(0) as usize;
+        let vis = visible_capacity(w, h, view);
+        for fidx in sc..(sc + vis).min(flen) {
+            if let Some(ir) = item_rect(w, h, view, scroll, fidx) {
+                if pt_in(&ir, x, y) {
+                    return fidx as i32;
+                }
+            }
+        }
     }
     HIT_NONE
 }
 
-unsafe fn round_rect_fill(dc: HDC, r: &RECT, _rad: i32, fill: u32, border: Option<u32>) {
+/// Resolve a drop target directory given a hit-test code (for both internal
+/// drag-and-drop and external `WM_DROPFILES`).
+fn drop_dir_for_hit(w: i32, h: i32, hit: i32) -> Option<PathBuf> {
+    STATE.with(|s| {
+        let s = s.borrow();
+        let tab = s.tabs.get(s.active_tab)?;
+        if hit >= 0 {
+            let &ei = tab.filtered.get(hit as usize)?;
+            let e = tab.entries.get(ei)?;
+            if e.is_dir {
+                return Some(e.path.clone());
+            }
+        } else if hit <= HIT_SIDE_BASE && hit > HIT_SIDE_BASE - 64 {
+            let idx = (HIT_SIDE_BASE - hit) as usize;
+            if let Some((_, Location::Dir(p))) = s.sidebar.get(idx) {
+                return Some(p.clone());
+            }
+        } else if hit <= HIT_CRUMB_BASE && hit > HIT_CRUMB_BASE - 32 {
+            let idx = (HIT_CRUMB_BASE - hit) as usize;
+            let (_, _, _, _, rp, _) = nav_rects(w);
+            if let Some((_, _, Location::Dir(p))) = crumb_rects(&rp, &tab.loc).into_iter().nth(idx)
+            {
+                return Some(p);
+            }
+        } else if hit <= HIT_TAB_BASE && hit > HIT_TAB_BASE - 64 {
+            let idx = (HIT_TAB_BASE - hit) as usize;
+            if let Some(t) = s.tabs.get(idx) {
+                if let Location::Dir(ref p) = t.loc {
+                    return Some(p.clone());
+                }
+            }
+        } else if hit <= HIT_HOME_QA_BASE && hit > HIT_HOME_QA_BASE - 32 {
+            let idx = (HIT_HOME_QA_BASE - hit) as usize;
+            if let Some(q) = s.home_qa.get(idx) {
+                return Some(q.path.clone());
+            }
+        } else if hit <= HIT_HOME_DRV_BASE && hit > HIT_HOME_DRV_BASE - 32 {
+            let idx = (HIT_HOME_DRV_BASE - hit) as usize;
+            if let Some(d) = s.home_drives.get(idx) {
+                return Some(d.path.clone());
+            }
+        }
+        let _ = h;
+        None
+    })
+}
+
+unsafe fn round_rect_fill(dc: HDC, r: &RECT, rad: i32, fill: u32, border: Option<u32>) {
     let br = CreateSolidBrush(fill);
-    let pen = match border { Some(bc) => CreatePen(PS_SOLID, 1, bc), None => GetStockObject(NULL_PEN) as HPEN };
+    let pen = match border {
+        Some(bc) => CreatePen(PS_SOLID, 1, bc),
+        None => GetStockObject(NULL_PEN) as HPEN,
+    };
     let ob = SelectObject(dc, br as HGDIOBJ);
     let op = SelectObject(dc, pen as HGDIOBJ);
-    Rectangle(dc, r.left, r.top, r.right, r.bottom);
+    if rad > 0 {
+        RoundRect(dc, r.left, r.top, r.right, r.bottom, rad * 2, rad * 2);
+    } else {
+        Rectangle(dc, r.left, r.top, r.right, r.bottom);
+    }
     SelectObject(dc, op);
     SelectObject(dc, ob);
     DeleteObject(br as HGDIOBJ);
-    if border.is_some() { DeleteObject(pen as HGDIOBJ); }
+    if border.is_some() {
+        DeleteObject(pen as HGDIOBJ);
+    }
+}
+
+unsafe fn stroke_round_rect(dc: HDC, r: &RECT, rad: i32, color: u32, width: i32) {
+    let pen = CreatePen(PS_SOLID, width, color);
+    let ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    let op = SelectObject(dc, pen as HGDIOBJ);
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, rad * 2, rad * 2);
+    SelectObject(dc, op);
+    SelectObject(dc, ob);
+    DeleteObject(pen as HGDIOBJ);
 }
 
 unsafe fn draw_text(dc: HDC, text: &str, r: &RECT, font: HFONT, color: u32, flags: u32) {
@@ -852,33 +1936,69 @@ unsafe fn draw_text(dc: HDC, text: &str, r: &RECT, font: HFONT, color: u32, flag
     let of = SelectObject(dc, font as HGDIOBJ);
     let oc = SetTextColor(dc, color);
     SetBkMode(dc, TRANSPARENT as i32);
-    DrawTextW(dc, buf.as_ptr(), buf.len() as i32 - 1, &mut rc, flags | DT_NOPREFIX);
+    DrawTextW(
+        dc,
+        buf.as_ptr(),
+        buf.len() as i32 - 1,
+        &mut rc,
+        flags | DT_NOPREFIX,
+    );
     SelectObject(dc, of);
     SetTextColor(dc, oc);
 }
 
 unsafe fn make_font(px: i32, weight: i32, face: &str) -> HFONT {
-    CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, CLEARTYPE_QUALITY as u32, DEFAULT_PITCH as u32, wide(face).as_ptr())
+    CreateFontW(
+        -px,
+        0,
+        0,
+        0,
+        weight,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET as u32,
+        OUT_DEFAULT_PRECIS as u32,
+        CLIP_DEFAULT_PRECIS as u32,
+        CLEARTYPE_QUALITY as u32,
+        DEFAULT_PITCH as u32,
+        wide(face).as_ptr(),
+    )
 }
 
 unsafe fn paint(hwnd: HWND) {
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
     let hdc = BeginPaint(hwnd, &mut ps);
-    if hdc.is_null() { return; }
+    if hdc.is_null() {
+        return;
+    }
     let mut rc: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut rc);
     let w = rc.right - rc.left;
     let h = rc.bottom - rc.top;
-    if w <= 0 || h <= 0 { EndPaint(hwnd, &ps); return; }
+    if w <= 0 || h <= 0 {
+        EndPaint(hwnd, &ps);
+        return;
+    }
 
-    let (dir_icon, _) = get_icon_and_type("__DIR__", true);
-    let (drv_icon, _) = get_icon_and_type("__DRIVE__", true);
+    let (dir_icon, _, _) = get_icon_and_type("__DIR__", true);
+    let (drv_icon, _, _) = get_icon_and_type("__DRIVE__", true);
     let pc_icon = shell32_small_icon(15);
     let net_icon = shell32_small_icon(17);
     let linux_icon = {
         let mut small: HICON = null_mut();
-        let n = ExtractIconExW(wide("C:\\Windows\\System32\\wsl.exe").as_ptr(), 0, null_mut(), &mut small, 1);
-        if n > 0 && !small.is_null() { small } else { shell32_small_icon(14) }
+        let n = ExtractIconExW(
+            wide("C:\\Windows\\System32\\wsl.exe").as_ptr(),
+            0,
+            null_mut(),
+            &mut small,
+            1,
+        );
+        if n > 0 && !small.is_null() {
+            small
+        } else {
+            shell32_small_icon(14)
+        }
     };
     let bin_icon = shell32_small_icon(31);
     let cp_icon = shell32_small_icon(21);
@@ -888,10 +2008,45 @@ unsafe fn paint(hwnd: HWND) {
     let old_bmp = SelectObject(mem, bmp as HGDIOBJ);
 
     let f_ui = make_font(13, 400, "Segoe UI");
-    let f_semi = make_font(13, 600, "Segoe UI");
-    let f_hdr = make_font(14, 600, "Segoe UI");
+    let f_semi = make_font(13, 600, "Segoe UI Semibold");
+    let f_hdr = make_font(14, 600, "Segoe UI Semibold");
     let f_small = make_font(12, 400, "Segoe UI");
     let f_mono = make_font(12, 400, "Consolas");
+
+    // Pre-warm thumbnails for visible image entries and the selected image
+    // before borrowing STATE for painting.
+    let to_warm: Vec<(PathBuf, String)> = STATE.with(|s| {
+        let s = s.borrow();
+        let Some(tab) = s.tabs.get(s.active_tab) else {
+            return Vec::new();
+        };
+        if tab.loc == Location::Home {
+            return Vec::new();
+        }
+        let vis = visible_capacity(w, h, s.view);
+        let mut out = Vec::new();
+        for &eidx in tab
+            .filtered
+            .iter()
+            .skip(tab.scroll.max(0) as usize)
+            .take(vis)
+        {
+            if let Some(e) = tab.entries.get(eidx) {
+                if is_image_ext(&e.icon_key) && !s.thumbs.contains_key(&e.path) {
+                    out.push((e.path.clone(), e.icon_key.clone()));
+                }
+            }
+        }
+        if let Some(e) = single_selected_entry(&s) {
+            if is_image_ext(&e.icon_key) && !s.thumbs.contains_key(&e.path) {
+                out.push((e.path.clone(), e.icon_key.clone()));
+            }
+        }
+        out
+    });
+    for (p, ext) in to_warm {
+        let _ = get_thumb_cached(&p, &ext);
+    }
 
     STATE.with(|s| {
         let s = s.borrow();
@@ -900,84 +2055,308 @@ unsafe fn paint(hwnd: HWND) {
         FillRect(mem, &rc, bg);
         DeleteObject(bg as HGDIOBJ);
 
-        // Tab strip background
+        // Chrome backgrounds
         let cbr = CreateSolidBrush(pal.chrome);
-        FillRect(mem, &RECT { left: 0, top: 0, right: w, bottom: TAB_BAR_H }, cbr);
+        FillRect(
+            mem,
+            &RECT {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: TAB_BAR_H,
+            },
+            cbr,
+        );
         DeleteObject(cbr as HGDIOBJ);
 
         let nbr = CreateSolidBrush(pal.surface);
-        FillRect(mem, &RECT { left: 0, top: TAB_BAR_H, right: w, bottom: TAB_BAR_H + NAV_BAR_H }, nbr);
+        FillRect(
+            mem,
+            &RECT {
+                left: 0,
+                top: TAB_BAR_H,
+                right: w,
+                bottom: TAB_BAR_H + NAV_BAR_H,
+            },
+            nbr,
+        );
         DeleteObject(nbr as HGDIOBJ);
 
         let cmbr = CreateSolidBrush(pal.cmdbar);
-        FillRect(mem, &RECT { left: 0, top: TAB_BAR_H + NAV_BAR_H, right: w, bottom: TAB_BAR_H + NAV_BAR_H + CMD_BAR_H }, cmbr);
+        FillRect(
+            mem,
+            &RECT {
+                left: 0,
+                top: TAB_BAR_H + NAV_BAR_H,
+                right: w,
+                bottom: TAB_BAR_H + NAV_BAR_H + CMD_BAR_H,
+            },
+            cmbr,
+        );
         DeleteObject(cmbr as HGDIOBJ);
 
         // Tabs
         let (trs, plus_r) = tab_rects(w, s.tabs.len());
         for (i, (tr, cr)) in trs.iter().enumerate() {
             let act = i == s.active_tab;
-            let hov = s.hover == HIT_TAB_BASE - i as i32 || s.hover == HIT_TAB_CLOSE_BASE - i as i32;
-            round_rect_fill(mem, tr, 6, if act { pal.surface } else if hov { pal.row_hov } else { pal.chrome }, None);
+            let hov = s.hover == HIT_TAB_BASE - i as i32
+                || s.hover == HIT_TAB_CLOSE_BASE - i as i32;
+            let is_drop = s.dragging && s.drop_hit == HIT_TAB_BASE - i as i32;
+            round_rect_fill(
+                mem,
+                tr,
+                7,
+                if act {
+                    pal.surface
+                } else if is_drop {
+                    pal.accent_bg
+                } else if hov {
+                    pal.row_hov
+                } else {
+                    pal.chrome
+                },
+                if is_drop { Some(pal.accent) } else { None },
+            );
             if act && !dir_icon.is_null() {
-                DrawIconEx(mem, tr.left + 8, tr.top + 7, dir_icon, 16, 16, 0, null_mut(), DI_NORMAL);
+                DrawIconEx(mem, tr.left + 9, tr.top + 8, dir_icon, 16, 16, 0, null_mut(), DI_NORMAL);
             }
-            let title_l = if act && !dir_icon.is_null() { tr.left + 29 } else { tr.left + 10 };
-            draw_text(mem, &loc_title(&s.tabs[i].loc), &RECT { left: title_l, top: tr.top, right: tr.right - 26, bottom: tr.bottom }, if act { f_semi } else { f_ui }, if act { pal.text } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+            let title_l = if act && !dir_icon.is_null() {
+                tr.left + 30
+            } else {
+                tr.left + 12
+            };
+            draw_text(
+                mem,
+                &loc_title(&s.tabs[i].loc),
+                &RECT {
+                    left: title_l,
+                    top: tr.top,
+                    right: tr.right - 26,
+                    bottom: tr.bottom,
+                },
+                if act { f_semi } else { f_ui },
+                if act { pal.text } else { pal.dim },
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+            );
             if s.tabs.len() > 1 {
                 let chov = s.hover == HIT_TAB_CLOSE_BASE - i as i32;
-                if chov { round_rect_fill(mem, cr, 4, pal.row_sel, None); }
-                draw_text(mem, "×", cr, f_ui, if chov { pal.text } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                if chov {
+                    round_rect_fill(mem, cr, 4, pal.row_sel, None);
+                }
+                draw_text(
+                    mem,
+                    "×",
+                    cr,
+                    f_ui,
+                    if chov { pal.text } else { pal.dim },
+                    DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+                );
             }
         }
-        round_rect_fill(mem, &plus_r, 5, if s.hover == HIT_NEW_TAB { pal.row_hov } else { pal.chrome }, None);
-        draw_text(mem, "+", &plus_r, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        round_rect_fill(
+            mem,
+            &plus_r,
+            6,
+            if s.hover == HIT_NEW_TAB {
+                pal.row_hov
+            } else {
+                pal.chrome
+            },
+            None,
+        );
+        draw_text(
+            mem,
+            "+",
+            &plus_r,
+            f_semi,
+            pal.text,
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+        );
 
         // Nav bar
         let (rb, rf, ru, rr, rp, rs) = nav_rects(w);
-        let can_back = s.tabs.get(s.active_tab).map(|t| !t.back.is_empty()).unwrap_or(false);
-        let can_fwd = s.tabs.get(s.active_tab).map(|t| !t.fwd.is_empty()).unwrap_or(false);
-        for (r, lbl, hid, en) in [(&rb, "←", HIT_BACK, can_back), (&rf, "→", HIT_FWD, can_fwd), (&ru, "↑", HIT_UP, true), (&rr, "↻", HIT_REFRESH, true)] {
-            if en && s.hover == hid { round_rect_fill(mem, r, 5, pal.row_hov, None); }
-            draw_text(mem, lbl, r, f_semi, if en { pal.text } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        let can_back = s
+            .tabs
+            .get(s.active_tab)
+            .map(|t| !t.back.is_empty())
+            .unwrap_or(false);
+        let can_fwd = s
+            .tabs
+            .get(s.active_tab)
+            .map(|t| !t.fwd.is_empty())
+            .unwrap_or(false);
+        for (r, lbl, hid, en) in [
+            (&rb, "←", HIT_BACK, can_back),
+            (&rf, "→", HIT_FWD, can_fwd),
+            (&ru, "↑", HIT_UP, true),
+            (&rr, "↻", HIT_REFRESH, true),
+        ] {
+            if en && s.hover == hid {
+                round_rect_fill(mem, r, 6, pal.row_hov, None);
+            }
+            draw_text(
+                mem,
+                lbl,
+                r,
+                f_semi,
+                if en { pal.text } else { pal.dim },
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+            );
         }
 
         // Address bar
-        round_rect_fill(mem, &rp, 6, pal.bg, Some(if s.focus == FocusMode::Path { pal.accent } else { pal.border }));
+        round_rect_fill(
+            mem,
+            &rp,
+            6,
+            pal.bg,
+            Some(if s.focus == FocusMode::Path {
+                pal.accent
+            } else {
+                pal.border
+            }),
+        );
         if s.focus == FocusMode::Path {
             let txt = format!("{}|", s.input_buf);
-            draw_text(mem, &txt, &RECT { left: rp.left + 10, top: rp.top, right: rp.right - 10, bottom: rp.bottom }, f_ui, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+            draw_text(
+                mem,
+                &txt,
+                &RECT {
+                    left: rp.left + 10,
+                    top: rp.top,
+                    right: rp.right - 10,
+                    bottom: rp.bottom,
+                },
+                f_ui,
+                pal.text,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+            );
         } else if let Some(tab) = s.tabs.get(s.active_tab) {
             let crumbs = crumb_rects(&rp, &tab.loc);
             let n = crumbs.len();
             for (i, (cr, label, _)) in crumbs.iter().enumerate() {
-                if s.hover == HIT_CRUMB_BASE - i as i32 { round_rect_fill(mem, cr, 4, pal.row_hov, None); }
-                draw_text(mem, label, cr, if i + 1 == n { f_semi } else { f_ui }, if i + 1 == n { pal.text } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS);
+                let is_drop = s.dragging && s.drop_hit == HIT_CRUMB_BASE - i as i32;
+                if is_drop {
+                    round_rect_fill(mem, cr, 5, pal.accent_bg, Some(pal.accent));
+                } else if s.hover == HIT_CRUMB_BASE - i as i32 {
+                    round_rect_fill(mem, cr, 5, pal.row_hov, None);
+                }
+                draw_text(
+                    mem,
+                    label,
+                    cr,
+                    if i + 1 == n { f_semi } else { f_ui },
+                    if i + 1 == n { pal.text } else { pal.dim },
+                    DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS,
+                );
                 if i + 1 < n {
-                    draw_text(mem, "›", &RECT { left: cr.right, top: rp.top, right: cr.right + 12, bottom: rp.bottom }, f_ui, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                    draw_text(
+                        mem,
+                        "›",
+                        &RECT {
+                            left: cr.right,
+                            top: rp.top,
+                            right: cr.right + 12,
+                            bottom: rp.bottom,
+                        },
+                        f_ui,
+                        pal.dim,
+                        DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+                    );
                 }
             }
         }
 
         // Search box
-        let search_val = s.tabs.get(s.active_tab).map(|t| t.search.as_str()).unwrap_or("");
+        let search_val = s
+            .tabs
+            .get(s.active_tab)
+            .map(|t| t.search.as_str())
+            .unwrap_or("");
         let s_owned;
-        let s_txt = if s.focus == FocusMode::Search { s_owned = format!("{}|", search_val); &s_owned } else if search_val.is_empty() { "Search folder" } else { search_val };
-        round_rect_fill(mem, &rs, 6, pal.bg, Some(if s.focus == FocusMode::Search { pal.accent } else { pal.border }));
-        draw_text(mem, s_txt, &RECT { left: rs.left + 10, top: rs.top, right: rs.right - 10, bottom: rs.bottom }, f_ui, if search_val.is_empty() && s.focus != FocusMode::Search { pal.dim } else { pal.text }, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+        let s_txt = if s.focus == FocusMode::Search {
+            s_owned = format!("{}|", search_val);
+            &s_owned
+        } else if search_val.is_empty() {
+            "Search folder"
+        } else {
+            search_val
+        };
+        round_rect_fill(
+            mem,
+            &rs,
+            6,
+            pal.bg,
+            Some(if s.focus == FocusMode::Search {
+                pal.accent
+            } else {
+                pal.border
+            }),
+        );
+        draw_text(
+            mem,
+            s_txt,
+            &RECT {
+                left: rs.left + 10,
+                top: rs.top,
+                right: rs.right - 10,
+                bottom: rs.bottom,
+            },
+            f_ui,
+            if search_val.is_empty() && s.focus != FocusMode::Search {
+                pal.dim
+            } else {
+                pal.text
+            },
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+        );
 
         // Command bar
-        let has_sel = s.tabs.get(s.active_tab).map(|t| t.selected >= 0 && t.loc != Location::Home).unwrap_or(false);
-        let has_clip = s.clip.is_some();
-        for (r, lbl, id) in cmd_rects(w) {
+        let has_sel = s
+            .tabs
+            .get(s.active_tab)
+            .map(|t| !t.selected.is_empty() && t.loc != Location::Home)
+            .unwrap_or(false);
+        let in_dir = s
+            .tabs
+            .get(s.active_tab)
+            .map(|t| t.loc != Location::Home)
+            .unwrap_or(false);
+        for (r, lbl, id) in cmd_rects(w, s.view, s.show_hidden) {
             let en = match id {
                 HIT_CMD_CUT | HIT_CMD_COPY | HIT_CMD_RENAME | HIT_CMD_DELETE => has_sel,
-                HIT_CMD_PASTE => has_clip && s.tabs.get(s.active_tab).map(|t| t.loc != Location::Home).unwrap_or(false),
+                HIT_CMD_PASTE => in_dir,
+                HIT_CMD_NEW => in_dir,
                 _ => true,
             };
-            if en && s.hover == id { round_rect_fill(mem, &r, 5, pal.row_hov, None); }
-            let fg = if !en { pal.dim } else if id == HIT_CMD_NEW { pal.accent } else if id == HIT_CMD_DELETE && s.hover == id { pal.danger } else { pal.text };
-            draw_text(mem, lbl, &r, if id == HIT_CMD_NEW { f_semi } else { f_ui }, fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            let active_toggle = (id == HIT_CMD_HIDDEN && s.show_hidden)
+                || (id == HIT_CMD_PREVIEW && PREVIEW_OPEN.load(Ordering::Relaxed));
+            if active_toggle {
+                round_rect_fill(mem, &r, 6, pal.accent_bg, Some(pal.accent));
+            } else if en && s.hover == id {
+                round_rect_fill(mem, &r, 6, pal.row_hov, None);
+            }
+            let fg = if !en {
+                pal.dim
+            } else if id == HIT_CMD_NEW || active_toggle {
+                pal.accent
+            } else if id == HIT_CMD_DELETE && s.hover == id {
+                pal.danger
+            } else {
+                pal.text
+            };
+            draw_text(
+                mem,
+                &lbl,
+                &r,
+                if id == HIT_CMD_NEW || active_toggle {
+                    f_semi
+                } else {
+                    f_ui
+                },
+                fg,
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+            );
         }
 
         // Dividers
@@ -995,31 +2374,72 @@ unsafe fn paint(hwnd: HWND) {
         SelectObject(mem, op);
         DeleteObject(dp as HGDIOBJ);
 
-        // Sidebar matching Windows 11 Explorer layout: Home/Gallery | Pinned | Tree (This PC, Drives, Network, Linux, Recycle Bin)
+        // Sidebar
         let cur_loc = s.tabs.get(s.active_tab).map(|t| &t.loc);
         let div_p2 = CreatePen(PS_SOLID, 1, pal.border);
         let op2 = SelectObject(mem, div_p2 as HGDIOBJ);
         for (i, (label, loc)) in s.sidebar.iter().enumerate() {
             let sr = side_rect(i);
-            if sr.bottom > h - STATUS_H { break; }
-            let is_top_sep = label == "Desktop" || label == "This PC";
-            if is_top_sep {
+            if sr.bottom > h - STATUS_H {
+                break;
+            }
+            if label == "Desktop" || label == "This PC" {
                 MoveToEx(mem, sr.left + 8, sr.top - 2, null_mut());
                 LineTo(mem, sr.right - 8, sr.top - 2);
             }
             let act = cur_loc == Some(loc) && label != "This PC" && label != "Gallery";
             let hov = s.hover == HIT_SIDE_BASE - i as i32;
-            if act {
-                round_rect_fill(mem, &sr, 5, pal.row_sel, None);
-                round_rect_fill(mem, &RECT { left: sr.left + 2, top: sr.top + 6, right: sr.left + 5, bottom: sr.bottom - 6 }, 2, pal.accent, None);
-            } else if hov { round_rect_fill(mem, &sr, 5, pal.row_hov, None); }
+            let is_drop = s.dragging && s.drop_hit == HIT_SIDE_BASE - i as i32;
+            if is_drop {
+                round_rect_fill(mem, &sr, 6, pal.accent_bg, Some(pal.accent));
+            } else if act {
+                round_rect_fill(mem, &sr, 6, pal.row_sel, None);
+                round_rect_fill(
+                    mem,
+                    &RECT {
+                        left: sr.left + 2,
+                        top: sr.top + 6,
+                        right: sr.left + 5,
+                        bottom: sr.bottom - 6,
+                    },
+                    2,
+                    pal.accent,
+                    None,
+                );
+            } else if hov {
+                round_rect_fill(mem, &sr, 6, pal.row_hov, None);
+            }
 
             let is_drive = matches!(loc, Location::Dir(p) if p.to_string_lossy().len() <= 3);
             let indent = if is_drive { 14 } else { 0 };
             if label == "This PC" {
-                draw_text(mem, "⌄", &RECT { left: sr.left + 3, top: sr.top, right: sr.left + 15, bottom: sr.bottom }, f_small, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                draw_text(
+                    mem,
+                    "⌄",
+                    &RECT {
+                        left: sr.left + 3,
+                        top: sr.top,
+                        right: sr.left + 15,
+                        bottom: sr.bottom,
+                    },
+                    f_small,
+                    pal.dim,
+                    DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+                );
             } else if is_drive || label == "Network" || label == "Linux" {
-                draw_text(mem, "›", &RECT { left: sr.left + indent + 2, top: sr.top, right: sr.left + indent + 12, bottom: sr.bottom }, f_small, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                draw_text(
+                    mem,
+                    "›",
+                    &RECT {
+                        left: sr.left + indent + 2,
+                        top: sr.top,
+                        right: sr.left + indent + 12,
+                        bottom: sr.bottom,
+                    },
+                    f_small,
+                    pal.dim,
+                    DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+                );
             }
 
             let custom_ic = match loc {
@@ -1043,14 +2463,32 @@ unsafe fn paint(hwnd: HWND) {
             } else {
                 dir_icon
             };
-            let ic_x = sr.left + indent + if label == "This PC" || is_drive || label == "Network" || label == "Linux" { 14 } else { 10 };
+            let ic_x = sr.left
+                + indent
+                + if label == "This PC" || is_drive || label == "Network" || label == "Linux" {
+                    14
+                } else {
+                    10
+                };
             if !ic.is_null() {
                 DrawIconEx(mem, ic_x, sr.top + 5, ic, 16, 16, 0, null_mut(), DI_NORMAL);
             }
             if !custom_ic.is_null() {
                 let _ = DestroyIcon(custom_ic);
             }
-            draw_text(mem, label, &RECT { left: ic_x + 22, top: sr.top, right: sr.right - 8, bottom: sr.bottom }, if act { f_semi } else { f_ui }, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+            draw_text(
+                mem,
+                label,
+                &RECT {
+                    left: ic_x + 22,
+                    top: sr.top,
+                    right: sr.right - 8,
+                    bottom: sr.bottom,
+                },
+                if act { f_semi } else { f_ui },
+                pal.text,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+            );
         }
         SelectObject(mem, op2);
         DeleteObject(div_p2 as HGDIOBJ);
@@ -1058,150 +2496,930 @@ unsafe fn paint(hwnd: HWND) {
         // Main pane
         if let Some(tab) = s.tabs.get(s.active_tab) {
             if tab.loc == Location::Home {
-                draw_text(mem, "Quick access", &RECT { left: SIDEBAR_W + 20, top: top_y + 14, right: w - 20, bottom: top_y + 38 }, f_hdr, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                draw_text(
+                    mem,
+                    "Quick access",
+                    &RECT {
+                        left: SIDEBAR_W + 20,
+                        top: top_y + 14,
+                        right: w - 20,
+                        bottom: top_y + 38,
+                    },
+                    f_hdr,
+                    pal.text,
+                    DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+                );
                 for (i, qa) in s.home_qa.iter().enumerate() {
                     let r = home_qa_rect(w, i);
                     let hov = s.hover == HIT_HOME_QA_BASE - i as i32;
-                    round_rect_fill(mem, &r, 8, if hov { pal.row_hov } else { pal.surface }, Some(pal.border));
+                    let is_drop = s.dragging && s.drop_hit == HIT_HOME_QA_BASE - i as i32;
+                    round_rect_fill(
+                        mem,
+                        &r,
+                        8,
+                        if is_drop {
+                            pal.accent_bg
+                        } else if hov {
+                            pal.row_hov
+                        } else {
+                            pal.surface
+                        },
+                        Some(if is_drop { pal.accent } else { pal.border }),
+                    );
                     if !dir_icon.is_null() {
                         DrawIconEx(mem, r.left + 14, r.top + 22, dir_icon, 16, 16, 0, null_mut(), DI_NORMAL);
                     }
-                    draw_text(mem, &qa.label, &RECT { left: r.left + 38, top: r.top + 10, right: r.right - 10, bottom: r.top + 30 }, f_semi, pal.text, DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS);
-                    draw_text(mem, &format!("{} items", qa.items), &RECT { left: r.left + 38, top: r.top + 30, right: r.right - 10, bottom: r.bottom - 10 }, f_small, pal.dim, DT_SINGLELINE | DT_LEFT);
+                    draw_text(
+                        mem,
+                        &qa.label,
+                        &RECT {
+                            left: r.left + 38,
+                            top: r.top + 10,
+                            right: r.right - 10,
+                            bottom: r.top + 30,
+                        },
+                        f_semi,
+                        pal.text,
+                        DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS,
+                    );
+                    draw_text(
+                        mem,
+                        &format!("{} items", qa.items),
+                        &RECT {
+                            left: r.left + 38,
+                            top: r.top + 30,
+                            right: r.right - 10,
+                            bottom: r.bottom - 10,
+                        },
+                        f_small,
+                        pal.dim,
+                        DT_SINGLELINE | DT_LEFT,
+                    );
                 }
 
                 let qa_rows = ((s.home_qa.len() + 2) / 3) as i32;
                 let drv_hdr_y = top_y + 46 + qa_rows * 72 + 12;
-                draw_text(mem, "Devices and drives", &RECT { left: SIDEBAR_W + 20, top: drv_hdr_y, right: w - 20, bottom: drv_hdr_y + 24 }, f_hdr, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                draw_text(
+                    mem,
+                    "Devices and drives",
+                    &RECT {
+                        left: SIDEBAR_W + 20,
+                        top: drv_hdr_y,
+                        right: w - 20,
+                        bottom: drv_hdr_y + 24,
+                    },
+                    f_hdr,
+                    pal.text,
+                    DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+                );
                 for (i, drv) in s.home_drives.iter().enumerate() {
                     let r = home_drv_rect(w, s.home_qa.len(), i);
                     let hov = s.hover == HIT_HOME_DRV_BASE - i as i32;
-                    round_rect_fill(mem, &r, 8, if hov { pal.row_hov } else { pal.surface }, Some(pal.border));
+                    let is_drop = s.dragging && s.drop_hit == HIT_HOME_DRV_BASE - i as i32;
+                    round_rect_fill(
+                        mem,
+                        &r,
+                        8,
+                        if is_drop {
+                            pal.accent_bg
+                        } else if hov {
+                            pal.row_hov
+                        } else {
+                            pal.surface
+                        },
+                        Some(if is_drop { pal.accent } else { pal.border }),
+                    );
                     if !drv_icon.is_null() {
                         DrawIconEx(mem, r.left + 14, r.top + 24, drv_icon, 16, 16, 0, null_mut(), DI_NORMAL);
                     }
-                    draw_text(mem, &drv.label, &RECT { left: r.left + 38, top: r.top + 8, right: r.right - 12, bottom: r.top + 26 }, f_semi, pal.text, DT_SINGLELINE | DT_LEFT);
-                    let track = RECT { left: r.left + 38, top: r.top + 30, right: r.right - 14, bottom: r.top + 40 };
+                    draw_text(
+                        mem,
+                        &drv.label,
+                        &RECT {
+                            left: r.left + 38,
+                            top: r.top + 8,
+                            right: r.right - 12,
+                            bottom: r.top + 26,
+                        },
+                        f_semi,
+                        pal.text,
+                        DT_SINGLELINE | DT_LEFT,
+                    );
+                    let track = RECT {
+                        left: r.left + 38,
+                        top: r.top + 30,
+                        right: r.right - 14,
+                        bottom: r.top + 40,
+                    };
                     round_rect_fill(mem, &track, 4, pal.bar_bg, None);
-                    let used_frac = if drv.total_gb > 0.0 { ((drv.total_gb - drv.free_gb) / drv.total_gb).clamp(0.0, 1.0) } else { 0.0 };
+                    let used_frac = if drv.total_gb > 0.0 {
+                        ((drv.total_gb - drv.free_gb) / drv.total_gb).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
                     let fw = ((track.right - track.left) as f64 * used_frac).round() as i32;
                     if fw > 0 {
-                        let fill_c = if used_frac > 0.9 { pal.danger } else { pal.accent };
-                        round_rect_fill(mem, &RECT { right: (track.left + fw).min(track.right), ..track }, 4, fill_c, None);
+                        let fill_c = if used_frac > 0.9 {
+                            pal.danger
+                        } else {
+                            pal.accent
+                        };
+                        round_rect_fill(
+                            mem,
+                            &RECT {
+                                right: (track.left + fw).min(track.right),
+                                ..track
+                            },
+                            4,
+                            fill_c,
+                            None,
+                        );
                     }
-                    draw_text(mem, &format!("{:.1} GB free of {:.1} GB", drv.free_gb, drv.total_gb), &RECT { left: r.left + 38, top: r.top + 44, right: r.right - 12, bottom: r.bottom - 6 }, f_small, pal.dim, DT_SINGLELINE | DT_LEFT);
+                    draw_text(
+                        mem,
+                        &format!("{:.1} GB free of {:.1} GB", drv.free_gb, drv.total_gb),
+                        &RECT {
+                            left: r.left + 38,
+                            top: r.top + 44,
+                            right: r.right - 12,
+                            bottom: r.bottom - 6,
+                        },
+                        f_small,
+                        pal.dim,
+                        DT_SINGLELINE | DT_LEFT,
+                    );
                 }
             } else {
-                // Sortable column header
-                let (date_x, type_x, size_x) = col_bounds(w);
-                let col_lbl = |lbl: &str, c: SortCol| -> String {
-                    if s.sort_col == c { format!("{} {}", lbl, if s.sort_desc { "▼" } else { "▲" }) } else { lbl.to_string() }
-                };
-                let c_col = |c: SortCol, idx: i32| {
-                    if s.sort_col == c { pal.accent } else if s.hover == HIT_COL_BASE - idx { pal.text } else { pal.dim }
-                };
-                draw_text(mem, &col_lbl("Name", SortCol::Name), &RECT { left: SIDEBAR_W + 38, top: top_y, right: date_x, bottom: top_y + COL_HDR_H }, f_small, c_col(SortCol::Name, 0), DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-                draw_text(mem, &col_lbl("Date modified", SortCol::Date), &RECT { left: date_x, top: top_y, right: type_x, bottom: top_y + COL_HDR_H }, f_small, c_col(SortCol::Date, 1), DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-                draw_text(mem, &col_lbl("Type", SortCol::Type), &RECT { left: type_x, top: top_y, right: size_x, bottom: top_y + COL_HDR_H }, f_small, c_col(SortCol::Type, 2), DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-                draw_text(mem, &col_lbl("Size", SortCol::Size), &RECT { left: size_x, top: top_y, right: w - 20, bottom: top_y + COL_HDR_H }, f_small, c_col(SortCol::Size, 3), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                let area = list_area(w, h, s.view);
+                let vis = visible_capacity(w, h, s.view);
+                let cut_set: Option<&[PathBuf]> = s
+                    .clip
+                    .as_ref()
+                    .filter(|c| c.cut)
+                    .map(|c| c.paths.as_slice());
 
-                let list_top = top_y + COL_HDR_H;
-                let list_bot = h - STATUS_H;
-                let vis = ((list_bot - list_top) / ROW_H).max(1) as usize;
-                for (slot, (fidx, &eidx)) in tab.filtered.iter().enumerate().skip(tab.scroll.max(0) as usize).take(vis).enumerate() {
-                    let e = &tab.entries[eidx];
-                    let top = list_top + slot as i32 * ROW_H + 1;
-                    let bot = top + ROW_H - 1;
-                    let rr = RECT { left: SIDEBAR_W + 6, top, right: w - 14, bottom: bot };
-                    let sel = tab.selected == fidx as i32;
-                    let hov = s.hover == fidx as i32;
-                    if sel { round_rect_fill(mem, &rr, 4, pal.row_sel, None); }
-                    else if hov { round_rect_fill(mem, &rr, 4, pal.row_hov, None); }
-                    else if slot % 2 == 1 { round_rect_fill(mem, &rr, 3, pal.row_alt, None); }
+                if s.view == ViewMode::Details {
+                    let (date_x, type_x, size_x) = col_bounds(w);
+                    let col_lbl = |lbl: &str, c: SortCol| -> String {
+                        if s.sort_col == c {
+                            format!("{} {}", lbl, if s.sort_desc { "▼" } else { "▲" })
+                        } else {
+                            lbl.to_string()
+                        }
+                    };
+                    let c_col = |c: SortCol, idx: i32| {
+                        if s.sort_col == c {
+                            pal.accent
+                        } else if s.hover == HIT_COL_BASE - idx {
+                            pal.text
+                        } else {
+                            pal.dim
+                        }
+                    };
+                    draw_text(
+                        mem,
+                        &col_lbl("Name", SortCol::Name),
+                        &RECT {
+                            left: SIDEBAR_W + 38,
+                            top: top_y,
+                            right: date_x,
+                            bottom: top_y + COL_HDR_H,
+                        },
+                        f_small,
+                        c_col(SortCol::Name, 0),
+                        DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+                    );
+                    draw_text(
+                        mem,
+                        &col_lbl("Date modified", SortCol::Date),
+                        &RECT {
+                            left: date_x,
+                            top: top_y,
+                            right: type_x,
+                            bottom: top_y + COL_HDR_H,
+                        },
+                        f_small,
+                        c_col(SortCol::Date, 1),
+                        DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+                    );
+                    draw_text(
+                        mem,
+                        &col_lbl("Type", SortCol::Type),
+                        &RECT {
+                            left: type_x,
+                            top: top_y,
+                            right: size_x,
+                            bottom: top_y + COL_HDR_H,
+                        },
+                        f_small,
+                        c_col(SortCol::Type, 2),
+                        DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+                    );
+                        let cw = content_right(w);
+                        draw_text(
+                            mem,
+                            &col_lbl("Size", SortCol::Size),
+                            &RECT {
+                                left: size_x,
+                                top: top_y,
+                                right: cw - 20,
+                                bottom: top_y + COL_HDR_H,
+                            },
+                            f_small,
+                            c_col(SortCol::Size, 3),
+                            DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
+                        );
 
-                    if let Some(ic) = s.icons.get(&e.icon_key).map(|i| i.hicon).filter(|h| !h.is_null()) {
-                        DrawIconEx(mem, rr.left + 8, top + 5, ic, 16, 16, 0, null_mut(), DI_NORMAL);
-                    } else {
-                        round_rect_fill(mem, &RECT { left: rr.left + 8, top: top + 6, right: rr.left + 22, bottom: bot - 6 }, 3, if e.is_dir { pal.folder } else { pal.accent }, None);
+                    for (slot, (fidx, &eidx)) in tab
+                        .filtered
+                        .iter()
+                        .enumerate()
+                        .skip(tab.scroll.max(0) as usize)
+                        .take(vis)
+                        .enumerate()
+                    {
+                        let e = &tab.entries[eidx];
+                        let Some(rr) = item_rect(w, h, s.view, tab.scroll, fidx) else {
+                            continue;
+                        };
+                        let sel = tab.selected.contains(&fidx);
+                        let is_primary = tab.primary_selected() == Some(fidx);
+                        let hov = s.hover == fidx as i32;
+                        let is_drop = s.dragging && e.is_dir && s.drop_hit == fidx as i32;
+                        let is_cut = cut_set.map(|cs| cs.contains(&e.path)).unwrap_or(false);
+
+                        if is_drop {
+                            round_rect_fill(mem, &rr, 5, pal.accent_bg, Some(pal.accent));
+                        } else if sel {
+                            round_rect_fill(mem, &rr, 5, pal.row_sel, None);
+                            round_rect_fill(
+                                mem,
+                                &RECT {
+                                    left: rr.left + 2,
+                                    top: rr.top + 6,
+                                    right: rr.left + 5,
+                                    bottom: rr.bottom - 6,
+                                },
+                                2,
+                                pal.accent,
+                                None,
+                            );
+                        } else if hov {
+                            round_rect_fill(mem, &rr, 5, pal.row_hov, None);
+                        } else if slot % 2 == 1 {
+                            round_rect_fill(mem, &rr, 4, pal.row_alt, None);
+                        }
+
+                        let drawn_thumb = if is_image_ext(&e.icon_key) {
+                            if let Some(th) = s.thumbs.get(&e.path).and_then(|o| *o) {
+                                let tr = RECT {
+                                    left: rr.left + 10,
+                                    top: rr.top + (ROW_H - 18) / 2,
+                                    right: rr.left + 28,
+                                    bottom: rr.top + (ROW_H + 18) / 2,
+                                };
+                                draw_thumb_fit(mem, th, &tr, Some(pal.border));
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        if !drawn_thumb {
+                            if let Some(ic) = s
+                                .icons
+                                .get(&e.icon_key)
+                                .map(|i| i.small)
+                                .filter(|h| !h.is_null())
+                            {
+                                DrawIconEx(
+                                    mem,
+                                    rr.left + 10,
+                                    rr.top + (ROW_H - 17) / 2,
+                                    ic,
+                                    16,
+                                    16,
+                                    0,
+                                    null_mut(),
+                                    DI_NORMAL,
+                                );
+                            } else {
+                                round_rect_fill(
+                                    mem,
+                                    &RECT {
+                                        left: rr.left + 10,
+                                        top: rr.top + 7,
+                                        right: rr.left + 24,
+                                        bottom: rr.bottom - 7,
+                                    },
+                                    3,
+                                    if e.is_dir { pal.folder } else { pal.accent },
+                                    None,
+                                );
+                            }
+                        }
+
+                        let d_owned;
+                        let display = if is_primary && s.focus == FocusMode::Rename {
+                            d_owned = format!("{}|", s.input_buf);
+                            &d_owned
+                        } else {
+                            &e.name
+                        };
+                        let name_color = if is_cut || e.is_hidden {
+                            pal.dim
+                        } else {
+                            pal.text
+                        };
+                        draw_text(
+                            mem,
+                            display,
+                            &RECT {
+                                left: rr.left + 34,
+                                top: rr.top,
+                                right: date_x - 8,
+                                bottom: rr.bottom,
+                            },
+                            if sel { f_semi } else { f_ui },
+                            name_color,
+                            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+                        );
+                        draw_text(
+                            mem,
+                            &e.mtime,
+                            &RECT {
+                                left: date_x,
+                                top: rr.top,
+                                right: type_x - 8,
+                                bottom: rr.bottom,
+                            },
+                            f_mono,
+                            pal.dim,
+                            DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+                        );
+                        draw_text(
+                            mem,
+                            &e.type_name,
+                            &RECT {
+                                left: type_x,
+                                top: rr.top,
+                                right: size_x - 8,
+                                bottom: rr.bottom,
+                            },
+                            f_small,
+                            pal.dim,
+                            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+                        );
+                        draw_text(
+                            mem,
+                            &if e.is_dir {
+                                String::new()
+                            } else {
+                                fmt_size(e.size)
+                            },
+                            &RECT {
+                                left: size_x,
+                                top: rr.top,
+                                right: rr.right - 8,
+                                bottom: rr.bottom,
+                            },
+                            f_mono,
+                            pal.dim,
+                            DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
+                        );
                     }
+                } else {
+                    // Icons grid view
+                    for (fidx, &eidx) in tab
+                        .filtered
+                        .iter()
+                        .enumerate()
+                        .skip(tab.scroll.max(0) as usize)
+                        .take(vis)
+                    {
+                        let e = &tab.entries[eidx];
+                        let Some(rr) = item_rect(w, h, s.view, tab.scroll, fidx) else {
+                            continue;
+                        };
+                        let sel = tab.selected.contains(&fidx);
+                        let is_primary = tab.primary_selected() == Some(fidx);
+                        let hov = s.hover == fidx as i32;
+                        let is_drop = s.dragging && e.is_dir && s.drop_hit == fidx as i32;
+                        let is_cut = cut_set.map(|cs| cs.contains(&e.path)).unwrap_or(false);
 
-                    let d_owned;
-                    let display = if sel && s.focus == FocusMode::Rename { d_owned = format!("{}|", s.input_buf); &d_owned } else { &e.name };
-                    draw_text(mem, display, &RECT { left: rr.left + 32, top, right: date_x - 8, bottom: bot }, if sel { f_semi } else { f_ui }, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
-                    draw_text(mem, &e.mtime, &RECT { left: date_x, top, right: type_x - 8, bottom: bot }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-                    draw_text(mem, &e.type_name, &RECT { left: type_x, top, right: size_x - 8, bottom: bot }, f_small, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
-                    draw_text(mem, &if e.is_dir { String::new() } else { fmt_size(e.size) }, &RECT { left: size_x, top, right: rr.right - 6, bottom: bot }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                        if is_drop {
+                            round_rect_fill(mem, &rr, 7, pal.accent_bg, Some(pal.accent));
+                        } else if sel {
+                            round_rect_fill(mem, &rr, 7, pal.row_sel, Some(pal.accent));
+                        } else if hov {
+                            round_rect_fill(mem, &rr, 7, pal.row_hov, None);
+                        }
+
+                        let drawn_thumb = if is_image_ext(&e.icon_key) {
+                            if let Some(th) = s.thumbs.get(&e.path).and_then(|o| *o) {
+                                let tr = RECT {
+                                    left: rr.left + 8,
+                                    top: rr.top + 6,
+                                    right: rr.right - 8,
+                                    bottom: rr.top + 56,
+                                };
+                                draw_thumb_fit(mem, th, &tr, Some(pal.border));
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        if !drawn_thumb {
+                            if let Some(ic) = s
+                                .icons
+                                .get(&e.icon_key)
+                                .map(|i| i.large)
+                                .filter(|h| !h.is_null())
+                            {
+                                DrawIconEx(
+                                    mem,
+                                    (rr.left + rr.right - 32) / 2,
+                                    rr.top + 14,
+                                    ic,
+                                    32,
+                                    32,
+                                    0,
+                                    null_mut(),
+                                    DI_NORMAL,
+                                );
+                            } else {
+                                let cx = (rr.left + rr.right) / 2;
+                                round_rect_fill(
+                                    mem,
+                                    &RECT {
+                                        left: cx - 16,
+                                        top: rr.top + 16,
+                                        right: cx + 16,
+                                        bottom: rr.top + 44,
+                                    },
+                                    4,
+                                    if e.is_dir { pal.folder } else { pal.accent },
+                                    None,
+                                );
+                            }
+                        }
+
+                        let d_owned;
+                        let display = if is_primary && s.focus == FocusMode::Rename {
+                            d_owned = format!("{}|", s.input_buf);
+                            &d_owned
+                        } else {
+                            &e.name
+                        };
+                        draw_text(
+                            mem,
+                            display,
+                            &RECT {
+                                left: rr.left + 4,
+                                top: rr.top + 60,
+                                right: rr.right - 4,
+                                bottom: rr.bottom - 4,
+                            },
+                            if sel { f_semi } else { f_small },
+                            if is_cut || e.is_hidden {
+                                pal.dim
+                            } else {
+                                pal.text
+                            },
+                            DT_WORDBREAK | DT_CENTER | DT_END_ELLIPSIS,
+                        );
+                    }
                 }
+
                 if tab.filtered.is_empty() {
-                    draw_text(mem, "This folder is empty.", &RECT { left: SIDEBAR_W, top: list_top, right: w, bottom: list_bot }, f_ui, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                    draw_text(
+                        mem,
+                        "This folder is empty. Drop files here to copy or move.",
+                        &area,
+                        f_ui,
+                        pal.dim,
+                        DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+                    );
                 }
 
                 // Custom scrollbar thumb
                 let total = tab.filtered.len();
                 if total > vis {
-                    let track_h = (list_bot - list_top - 8).max(20);
-                    let thumb_h = ((vis as f32 / total as f32) * track_h as f32).round().max(24.0) as i32;
+                    let track_h = (area.bottom - area.top - 8).max(20);
+                    let thumb_h = ((vis as f32 / total as f32) * track_h as f32)
+                        .round()
+                        .max(24.0) as i32;
                     let max_scroll = (total - vis).max(1) as f32;
-                    let thumb_y = list_top + 4 + ((tab.scroll as f32 / max_scroll) * (track_h - thumb_h) as f32).round() as i32;
-                    round_rect_fill(mem, &RECT { left: w - 9, top: thumb_y, right: w - 4, bottom: thumb_y + thumb_h }, 2, pal.dim, None);
+                    let thumb_y = area.top
+                        + 4
+                        + ((tab.scroll as f32 / max_scroll) * (track_h - thumb_h) as f32).round()
+                            as i32;
+                    let cw = content_right(w);
+                    round_rect_fill(
+                        mem,
+                        &RECT {
+                            left: cw - 9,
+                            top: thumb_y,
+                            right: cw - 4,
+                            bottom: thumb_y + thumb_h,
+                        },
+                        3,
+                        pal.dim,
+                        None,
+                    );
                 }
+
+                // Marquee selection box
+                if s.lasso_active {
+                    let lr = norm_rect(s.lasso_start, s.lasso_cur);
+                    stroke_round_rect(mem, &lr, 2, pal.accent, 1);
+                }
+            }
+
+            // Right-side Windows 11 Preview Pane
+            if PREVIEW_OPEN.load(Ordering::Relaxed) && tab.loc != Location::Home {
+                let px = content_right(w);
+                let pane_r = RECT {
+                    left: px,
+                    top: top_y,
+                    right: w,
+                    bottom: h - STATUS_H,
+                };
+                let pbr = CreateSolidBrush(pal.surface);
+                FillRect(mem, &pane_r, pbr);
+                DeleteObject(pbr as HGDIOBJ);
+                let ppen = CreatePen(PS_SOLID, 1, pal.border);
+                let pop = SelectObject(mem, ppen as HGDIOBJ);
+                MoveToEx(mem, px, top_y, null_mut());
+                LineTo(mem, px, h - STATUS_H);
+                SelectObject(mem, pop);
+                DeleteObject(ppen as HGDIOBJ);
+
+                if let Some(e) = single_selected_entry(&s) {
+                    let img_box = RECT {
+                        left: px + 16,
+                        top: top_y + 16,
+                        right: w - 16,
+                        bottom: top_y + 220,
+                    };
+                    let th_opt = s.thumbs.get(&e.path).and_then(|o| *o);
+                    if let Some(th) = th_opt {
+                        round_rect_fill(mem, &img_box, 8, pal.bg, Some(pal.border));
+                        let inner = RECT {
+                            left: img_box.left + 8,
+                            top: img_box.top + 8,
+                            right: img_box.right - 8,
+                            bottom: img_box.bottom - 8,
+                        };
+                        draw_thumb_fit(mem, th, &inner, None);
+                    } else {
+                        round_rect_fill(mem, &img_box, 8, pal.bg, Some(pal.border));
+                        if let Some(ic) = s
+                            .icons
+                            .get(&e.icon_key)
+                            .map(|i| i.large)
+                            .filter(|h| !h.is_null())
+                        {
+                            DrawIconEx(
+                                mem,
+                                (img_box.left + img_box.right - 48) / 2,
+                                (img_box.top + img_box.bottom - 48) / 2,
+                                ic,
+                                48,
+                                48,
+                                0,
+                                null_mut(),
+                                DI_NORMAL,
+                            );
+                        }
+                    }
+
+                    let mut y = img_box.bottom + 14;
+                    draw_text(
+                        mem,
+                        &e.name,
+                        &RECT {
+                            left: px + 16,
+                            top: y,
+                            right: w - 16,
+                            bottom: y + 42,
+                        },
+                        f_hdr,
+                        pal.text,
+                        DT_WORDBREAK | DT_LEFT | DT_END_ELLIPSIS,
+                    );
+                    y += 46;
+                    let mut meta_lines: Vec<(&str, String)> = vec![("Type", e.type_name.clone())];
+                    if let Some(th) = th_opt {
+                        meta_lines.push(("Dimensions", format!("{} × {} px", th.orig_w, th.orig_h)));
+                    }
+                    if !e.is_dir {
+                        meta_lines.push(("Size", fmt_size(e.size)));
+                    }
+                    if !e.mtime.is_empty() {
+                        meta_lines.push(("Modified", e.mtime.clone()));
+                    }
+                    for (k, v) in meta_lines {
+                        if y + 34 > h - STATUS_H {
+                            break;
+                        }
+                        draw_text(
+                            mem,
+                            k,
+                            &RECT {
+                                left: px + 16,
+                                top: y,
+                                right: w - 16,
+                                bottom: y + 16,
+                            },
+                            f_small,
+                            pal.dim,
+                            DT_SINGLELINE | DT_LEFT,
+                        );
+                        draw_text(
+                            mem,
+                            &v,
+                            &RECT {
+                                left: px + 16,
+                                top: y + 15,
+                                right: w - 16,
+                                bottom: y + 33,
+                            },
+                            f_ui,
+                            pal.text,
+                            DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS,
+                        );
+                        y += 38;
+                    }
+                } else {
+                    draw_text(
+                        mem,
+                        "Select a file to preview",
+                        &pane_r,
+                        f_ui,
+                        pal.dim,
+                        DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+                    );
+                }
+            }
+
+            // Drag ghost pill following cursor
+            if s.dragging && !s.drag_paths.is_empty() {
+                let n = s.drag_paths.len();
+                let verb = if s.drag_copy { "Copy" } else { "Move" };
+                let label = if n == 1 {
+                    let nm = s.drag_paths[0]
+                        .file_name()
+                        .map(|x| x.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "item".to_string());
+                    format!("{} {}", verb, nm)
+                } else {
+                    format!("{} {} items", verb, n)
+                };
+                let bw = (label.len() as i32 * 7 + 26).clamp(96, 280);
+                let bx = (s.drag_pos.x + 14).min(w - bw - 8).max(8);
+                let by = (s.drag_pos.y + 14).min(h - STATUS_H - 30).max(8);
+                let br = RECT {
+                    left: bx,
+                    top: by,
+                    right: bx + bw,
+                    bottom: by + 26,
+                };
+                round_rect_fill(mem, &br, 6, pal.accent_bg, Some(pal.accent));
+                draw_text(
+                    mem,
+                    &label,
+                    &RECT {
+                        left: br.left + 10,
+                        top: br.top,
+                        right: br.right - 10,
+                        bottom: br.bottom,
+                    },
+                    f_semi,
+                    pal.text,
+                    DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+                );
             }
 
             // Status bar
             let status_txt = match &tab.loc {
-                Location::Home | Location::ShellUri(_) => format!("{} pinned folders  |  {} drives", s.home_qa.len(), s.home_drives.len()),
+                Location::Home | Location::ShellUri(_) => format!(
+                    "{} pinned folders  |  {} drives",
+                    s.home_qa.len(),
+                    s.home_drives.len()
+                ),
                 Location::Dir(_) => {
-                    let sel_info = if tab.selected >= 0 {
-                        tab.filtered.get(tab.selected as usize).and_then(|&ei| tab.entries.get(ei)).map(|e| {
-                            if e.is_dir { "  |  1 item selected".to_string() } else { format!("  |  1 item selected  ({})", fmt_size(e.size)) }
-                        }).unwrap_or_default()
-                    } else { String::new() };
-                    let note = if !s.status_note.is_empty() { format!("  |  {}", s.status_note) } else { String::new() };
+                    let sel_info = if !tab.selected.is_empty() {
+                        let mut bytes = 0u64;
+                        let mut files = 0usize;
+                        for &fi in &tab.selected {
+                            if let Some(e) = tab.filtered.get(fi).and_then(|&ei| tab.entries.get(ei))
+                            {
+                                if !e.is_dir {
+                                    bytes += e.size;
+                                    files += 1;
+                                }
+                            }
+                        }
+                        if files > 0 {
+                            format!(
+                                "  |  {} item{} selected  ({})",
+                                tab.selected.len(),
+                                if tab.selected.len() == 1 { "" } else { "s" },
+                                fmt_size(bytes)
+                            )
+                        } else {
+                            format!(
+                                "  |  {} item{} selected",
+                                tab.selected.len(),
+                                if tab.selected.len() == 1 { "" } else { "s" }
+                            )
+                        }
+                    } else {
+                        String::new()
+                    };
+                    let note = if !s.status_note.is_empty() {
+                        format!("  |  {}", s.status_note)
+                    } else {
+                        String::new()
+                    };
                     format!("{} items{}{}", tab.filtered.len(), sel_info, note)
                 }
             };
-            draw_text(mem, &status_txt, &RECT { left: 12, top: h - STATUS_H, right: w - 12, bottom: h }, f_small, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+            draw_text(
+                mem,
+                &status_txt,
+                &RECT {
+                    left: 12,
+                    top: h - STATUS_H,
+                    right: w - 12,
+                    bottom: h,
+                },
+                f_small,
+                pal.dim,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+            );
         }
     });
 
-    for ic in [pc_icon, net_icon, linux_icon, bin_icon, cp_icon] { if !ic.is_null() { let _ = DestroyIcon(ic); } }
+    for ic in [pc_icon, net_icon, linux_icon, bin_icon, cp_icon] {
+        if !ic.is_null() {
+            let _ = DestroyIcon(ic);
+        }
+    }
     BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
-    for f in [f_ui, f_semi, f_hdr, f_small, f_mono] { DeleteObject(f as HGDIOBJ); }
+    for f in [f_ui, f_semi, f_hdr, f_small, f_mono] {
+        DeleteObject(f as HGDIOBJ);
+    }
     SelectObject(mem, old_bmp);
     DeleteObject(bmp as HGDIOBJ);
     DeleteDC(mem);
     EndPaint(hwnd, &ps);
 }
 
-unsafe fn show_context_menu(hwnd: HWND) {
-    let picked = STATE.with(|s| {
-        let s = s.borrow();
-        let tab = s.tabs.get(s.active_tab)?;
-        let eidx = *tab.filtered.get(tab.selected.max(0) as usize)?;
-        tab.entries.get(eidx).cloned()
-    });
-    let has_clip = STATE.with(|s| s.borrow().clip.is_some());
+unsafe fn show_new_menu(hwnd: HWND, x: i32, y: i32) {
     let menu = CreatePopupMenu();
-    if menu.is_null() { return; }
+    if menu.is_null() {
+        return;
+    }
+    AppendMenuW(menu, MF_STRING, CMD_NEW_FOLDER, wide("Folder  (Ctrl+Shift+N)").as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+    AppendMenuW(menu, MF_STRING, CMD_NEW_TXT, wide("Text Document (.txt)").as_ptr());
+    AppendMenuW(menu, MF_STRING, CMD_NEW_MD, wide("Markdown Document (.md)").as_ptr());
+    AppendMenuW(menu, MF_STRING, CMD_NEW_JSON, wide("JSON File (.json)").as_ptr());
+    let mut pt = POINT { x, y };
+    ClientToScreen(hwnd, &mut pt);
+    SetForegroundWindow(hwnd);
+    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, null_mut()) as usize;
+    PostMessageW(hwnd, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+    match cmd {
+        CMD_NEW_FOLDER => create_new_folder(hwnd),
+        CMD_NEW_TXT => create_new_file(hwnd, "New Text Document", "txt"),
+        CMD_NEW_MD => create_new_file(hwnd, "New Note", "md"),
+        CMD_NEW_JSON => create_new_file(hwnd, "data", "json"),
+        _ => {}
+    }
+}
 
-    if let Some(ref entry) = picked {
-        AppendMenuW(menu, MF_STRING, CMD_OPEN, wide("Open").as_ptr());
-        if entry.is_dir { AppendMenuW(menu, MF_STRING, CMD_NEW_TAB, wide("Open in new tab").as_ptr()); }
-        AppendMenuW(menu, MF_STRING, CMD_TERMINAL, wide("Open terminal here").as_ptr());
+unsafe fn show_sort_menu(hwnd: HWND, x: i32, y: i32) {
+    let (col, desc) = STATE.with(|s| {
+        let s = s.borrow();
+        (s.sort_col, s.sort_desc)
+    });
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+    let chk = |b: bool| if b { MF_CHECKED } else { MF_UNCHECKED };
+    AppendMenuW(menu, MF_STRING | chk(col == SortCol::Name), CMD_SORT_NAME, wide("Name").as_ptr());
+    AppendMenuW(menu, MF_STRING | chk(col == SortCol::Date), CMD_SORT_DATE, wide("Date modified").as_ptr());
+    AppendMenuW(menu, MF_STRING | chk(col == SortCol::Type), CMD_SORT_TYPE, wide("Type").as_ptr());
+    AppendMenuW(menu, MF_STRING | chk(col == SortCol::Size), CMD_SORT_SIZE, wide("Size").as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+    AppendMenuW(menu, MF_STRING | chk(!desc), CMD_SORT_ASC, wide("Ascending").as_ptr());
+    AppendMenuW(menu, MF_STRING | chk(desc), CMD_SORT_DESC, wide("Descending").as_ptr());
+    let mut pt = POINT { x, y };
+    ClientToScreen(hwnd, &mut pt);
+    SetForegroundWindow(hwnd);
+    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, null_mut()) as usize;
+    PostMessageW(hwnd, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        match cmd {
+            CMD_SORT_NAME => { s.sort_col = SortCol::Name; s.sort_desc = false; }
+            CMD_SORT_DATE => { s.sort_col = SortCol::Date; s.sort_desc = true; }
+            CMD_SORT_TYPE => { s.sort_col = SortCol::Type; s.sort_desc = false; }
+            CMD_SORT_SIZE => { s.sort_col = SortCol::Size; s.sort_desc = true; }
+            CMD_SORT_ASC => s.sort_desc = false,
+            CMD_SORT_DESC => s.sort_desc = true,
+            _ => return,
+        }
+        let (c, d, ai, hid) = (s.sort_col, s.sort_desc, s.active_tab, s.show_hidden);
+        if let Some(t) = s.tabs.get_mut(ai) {
+            sort_entries(&mut t.entries, c, d);
+            apply_filter(t, hid);
+        }
+    });
+    InvalidateRect(hwnd, null_mut(), FALSE);
+}
+
+unsafe fn show_context_menu(hwnd: HWND) {
+    let (sel_entries, single, has_undo, show_hidden, view) = STATE.with(|s| {
+        let s = s.borrow();
+        (
+            selected_entries(&s),
+            single_selected_entry(&s),
+            !s.undo.is_empty(),
+            s.show_hidden,
+            s.view,
+        )
+    });
+    let has_clip = read_clipboard_files().is_some() || STATE.with(|s| s.borrow().clip.is_some());
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+
+    if !sel_entries.is_empty() {
+        if let Some(ref entry) = single {
+            AppendMenuW(menu, MF_STRING, CMD_OPEN, wide("Open").as_ptr());
+            if entry.is_dir {
+                AppendMenuW(menu, MF_STRING, CMD_NEW_TAB, wide("Open in new tab").as_ptr());
+            }
+            AppendMenuW(menu, MF_STRING, CMD_TERMINAL, wide("Open in Terminal").as_ptr());
+            AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+        }
+        let suffix = if sel_entries.len() > 1 {
+            format!(" ({})", sel_entries.len())
+        } else {
+            String::new()
+        };
+        AppendMenuW(menu, MF_STRING, CMD_COPY_ITEM, wide(&format!("Copy{}  (Ctrl+C)", suffix)).as_ptr());
+        AppendMenuW(menu, MF_STRING, CMD_CUT_ITEM, wide(&format!("Cut{}  (Ctrl+X)", suffix)).as_ptr());
+        if has_clip {
+            AppendMenuW(menu, MF_STRING, CMD_PASTE_ITEM, wide("Paste  (Ctrl+V)").as_ptr());
+        }
+        if single.is_some() {
+            AppendMenuW(menu, MF_STRING, CMD_COPY_PATH, wide("Copy as path").as_ptr());
+            AppendMenuW(menu, MF_STRING, CMD_RENAME, wide("Rename  (F2)").as_ptr());
+        }
         AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
-        AppendMenuW(menu, MF_STRING, CMD_COPY_ITEM, wide("Copy  (Ctrl+C)").as_ptr());
-        AppendMenuW(menu, MF_STRING, CMD_CUT_ITEM, wide("Cut  (Ctrl+X)").as_ptr());
-        if has_clip { AppendMenuW(menu, MF_STRING, CMD_PASTE_ITEM, wide("Paste  (Ctrl+V)").as_ptr()); }
-        AppendMenuW(menu, MF_STRING, CMD_COPY_PATH, wide("Copy as path").as_ptr());
-        AppendMenuW(menu, MF_STRING, CMD_RENAME, wide("Rename  (F2)").as_ptr());
-        AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
-        AppendMenuW(menu, MF_STRING, CMD_DELETE, wide("Move to Recycle Bin  (Del)").as_ptr());
-        AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
-        AppendMenuW(menu, MF_STRING, CMD_PROPERTIES, wide("Properties  (Alt+Enter)").as_ptr());
+        AppendMenuW(menu, MF_STRING, CMD_DELETE, wide(&format!("Move to Recycle Bin{}  (Del)", suffix)).as_ptr());
+        AppendMenuW(menu, MF_STRING, CMD_PERM_DELETE, wide(&format!("Delete permanently{}  (Shift+Del)", suffix)).as_ptr());
+        if single.is_some() {
+            AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+            AppendMenuW(menu, MF_STRING, CMD_PROPERTIES, wide("Properties  (Alt+Enter)").as_ptr());
+        }
     } else {
-        AppendMenuW(menu, MF_STRING, CMD_NEW_FOLDER, wide("New folder").as_ptr());
+        AppendMenuW(menu, MF_STRING, CMD_NEW_FOLDER, wide("New folder  (Ctrl+Shift+N)").as_ptr());
         AppendMenuW(menu, MF_STRING, CMD_NEW_TXT, wide("New Text Document").as_ptr());
-        if has_clip { AppendMenuW(menu, MF_STRING, CMD_PASTE_ITEM, wide("Paste  (Ctrl+V)").as_ptr()); }
+        AppendMenuW(menu, MF_STRING, CMD_NEW_MD, wide("New Markdown Document").as_ptr());
+        if has_clip {
+            AppendMenuW(menu, MF_STRING, CMD_PASTE_ITEM, wide("Paste  (Ctrl+V)").as_ptr());
+        }
+        AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+        AppendMenuW(menu, MF_STRING, CMD_SELECT_ALL, wide("Select all  (Ctrl+A)").as_ptr());
+        if has_undo {
+            AppendMenuW(menu, MF_STRING, CMD_UNDO, wide("Undo  (Ctrl+Z)").as_ptr());
+        }
+        AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+        AppendMenuW(
+            menu,
+            MF_STRING | if view == ViewMode::Icons { MF_CHECKED } else { MF_UNCHECKED },
+            CMD_TOGGLE_VIEW,
+            wide("Icon grid view").as_ptr(),
+        );
+        AppendMenuW(
+            menu,
+            MF_STRING | if show_hidden { MF_CHECKED } else { MF_UNCHECKED },
+            CMD_TOGGLE_HIDDEN,
+            wide("Show hidden items").as_ptr(),
+        );
     }
 
     let mut pt = POINT { x: 0, y: 0 };
@@ -1211,48 +3429,132 @@ unsafe fn show_context_menu(hwnd: HWND) {
     PostMessageW(hwnd, WM_NULL, 0, 0);
     DestroyMenu(menu);
 
-    match (cmd, picked) {
-        (CMD_NEW_FOLDER, _) => create_new_folder(hwnd),
-        (CMD_NEW_TXT, _) => create_new_txt(hwnd),
-        (CMD_PROPERTIES, Some(e)) => {
-            let _ = SHObjectProperties(hwnd, SHOP_FILEPATH as u32, wide(&e.path.to_string_lossy()).as_ptr(), null_mut());
+    match cmd {
+        CMD_NEW_FOLDER => create_new_folder(hwnd),
+        CMD_NEW_TXT => create_new_file(hwnd, "New Text Document", "txt"),
+        CMD_NEW_MD => create_new_file(hwnd, "New Note", "md"),
+        CMD_NEW_JSON => create_new_file(hwnd, "data", "json"),
+        CMD_PASTE_ITEM => paste_clip(hwnd),
+        CMD_UNDO => perform_undo(hwnd),
+        CMD_SELECT_ALL => {
+            STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                let ai = s.active_tab;
+                if let Some(t) = s.tabs.get_mut(ai) {
+                    t.selected = (0..t.filtered.len()).collect();
+                }
+            });
+            InvalidateRect(hwnd, null_mut(), FALSE);
         }
-        (CMD_PASTE_ITEM, _) => paste_clip(hwnd),
-        (CMD_OPEN, Some(e)) => { open_entry(&e); InvalidateRect(hwnd, null_mut(), FALSE); }
-        (CMD_NEW_TAB, Some(e)) => { open_new_tab(Location::Dir(e.path)); InvalidateRect(hwnd, null_mut(), FALSE); }
-        (CMD_TERMINAL, Some(e)) => {
-            let dir = if e.is_dir { e.path } else { e.path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("C:\\")) };
-            let _ = ShellExecuteW(null_mut(), wide("open").as_ptr(), wide("cmd.exe").as_ptr(), null_mut(), wide(&dir.to_string_lossy()).as_ptr(), SW_SHOWNORMAL);
+        CMD_TOGGLE_HIDDEN => cmd_action(hwnd, HIT_CMD_HIDDEN),
+        CMD_TOGGLE_VIEW => cmd_action(hwnd, HIT_CMD_VIEW),
+        CMD_OPEN => {
+            if let Some(e) = single {
+                open_entry(&e);
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            }
         }
-        (CMD_COPY_ITEM, Some(e)) => STATE.with(|s| { let mut s = s.borrow_mut(); s.status_note = format!("Copied {}", e.name); s.clip = Some(ClipItem { path: e.path, cut: false }); }),
-        (CMD_CUT_ITEM, Some(e)) => STATE.with(|s| { let mut s = s.borrow_mut(); s.status_note = format!("Cut {}", e.name); s.clip = Some(ClipItem { path: e.path, cut: true }); }),
-        (CMD_COPY_PATH, Some(e)) => copy_text_to_clipboard(&e.path.to_string_lossy()),
-        (CMD_RENAME, Some(e)) => { STATE.with(|s| { let mut s = s.borrow_mut(); s.focus = FocusMode::Rename; s.input_buf = e.name; }); InvalidateRect(hwnd, null_mut(), FALSE); }
-        (CMD_DELETE, Some(e)) => {
-            if recycle_delete(hwnd, &e.path) {
-                STATE.with(|s| s.borrow_mut().status_note = format!("Recycled {}", e.name));
-                if let Some(cur) = STATE.with(|s| s.borrow().tabs.get(s.borrow().active_tab).map(|t| t.loc.clone())) {
+        CMD_NEW_TAB => {
+            if let Some(e) = single {
+                open_new_tab(Location::Dir(e.path));
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            }
+        }
+        CMD_TERMINAL => {
+            if let Some(e) = single {
+                let dir = if e.is_dir {
+                    e.path
+                } else {
+                    e.path
+                        .parent()
+                        .map(|p| p.to_path_buf())
+                        .unwrap_or_else(|| PathBuf::from("C:\\"))
+                };
+                let _ = ShellExecuteW(
+                    null_mut(),
+                    wide("open").as_ptr(),
+                    wide("cmd.exe").as_ptr(),
+                    null_mut(),
+                    wide(&dir.to_string_lossy()).as_ptr(),
+                    SW_SHOWNORMAL,
+                );
+            }
+        }
+        CMD_COPY_ITEM => cmd_action(hwnd, HIT_CMD_COPY),
+        CMD_CUT_ITEM => cmd_action(hwnd, HIT_CMD_CUT),
+        CMD_COPY_PATH => {
+            if let Some(e) = single {
+                copy_text_to_clipboard(&e.path.to_string_lossy());
+                STATE.with(|s| s.borrow_mut().status_note = "Path copied".to_string());
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            }
+        }
+        CMD_RENAME => cmd_action(hwnd, HIT_CMD_RENAME),
+        CMD_DELETE => cmd_action(hwnd, HIT_CMD_DELETE),
+        CMD_PERM_DELETE => {
+            let paths: Vec<PathBuf> = sel_entries.into_iter().map(|e| e.path).collect();
+            if recycle_delete_paths(hwnd, &paths, true) {
+                STATE.with(|s| {
+                    s.borrow_mut().status_note = format!("Deleted {} item(s)", paths.len());
+                });
+                if let Some(cur) = STATE.with(|s| {
+                    s.borrow()
+                        .tabs
+                        .get(s.borrow().active_tab)
+                        .map(|t| t.loc.clone())
+                }) {
                     navigate_active(cur, false);
                 }
             }
             InvalidateRect(hwnd, null_mut(), FALSE);
         }
+        CMD_PROPERTIES => {
+            if let Some(e) = single {
+                let _ = SHObjectProperties(
+                    hwnd,
+                    SHOP_FILEPATH as u32,
+                    wide(&e.path.to_string_lossy()).as_ptr(),
+                    null_mut(),
+                );
+            }
+        }
         _ => {}
     }
 }
 
-unsafe fn create_new_txt(hwnd: HWND) {
+unsafe fn create_new_file(hwnd: HWND, stem: &str, ext: &str) {
     let cur = STATE.with(|s| match s.borrow().tabs.get(s.borrow().active_tab).map(|t| &t.loc) {
         Some(Location::Dir(d)) => Some(d.clone()),
         _ => None,
     });
     if let Some(dir) = cur {
-        let mut name = "New Text Document.txt".to_string();
+        let mut name = format!("{}.{}", stem, ext);
         let mut i = 2;
-        while dir.join(&name).exists() { name = format!("New Text Document ({}).txt", i); i += 1; }
-        let _ = std::fs::write(dir.join(&name), "");
-        navigate_active(Location::Dir(dir), false);
-        InvalidateRect(hwnd, null_mut(), FALSE);
+        while dir.join(&name).exists() {
+            name = format!("{} ({}).{}", stem, i, ext);
+            i += 1;
+        }
+        let target = dir.join(&name);
+        if std::fs::write(&target, "").is_ok() {
+            STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                s.undo.push(UndoOp::Created { path: target });
+                s.status_note = format!("Created {}", name);
+            });
+            navigate_active(Location::Dir(dir), false);
+            STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                let ai = s.active_tab;
+                if let Some(t) = s.tabs.get_mut(ai) {
+                    if let Some(fi) = t.filtered.iter().position(|&ei| t.entries[ei].name == name) {
+                        t.select_only(fi as i32);
+                        s.focus = FocusMode::Rename;
+                        s.input_buf = name;
+                    }
+                }
+            });
+            InvalidateRect(hwnd, null_mut(), FALSE);
+        }
     }
 }
 
@@ -1264,42 +3566,153 @@ unsafe fn create_new_folder(hwnd: HWND) {
     if let Some(dir) = cur {
         let mut name = "New folder".to_string();
         let mut i = 2;
-        while dir.join(&name).exists() { name = format!("New folder ({})", i); i += 1; }
-        let _ = std::fs::create_dir(dir.join(&name));
-        navigate_active(Location::Dir(dir), false);
-        InvalidateRect(hwnd, null_mut(), FALSE);
+        while dir.join(&name).exists() {
+            name = format!("New folder ({})", i);
+            i += 1;
+        }
+        let target = dir.join(&name);
+        if std::fs::create_dir(&target).is_ok() {
+            STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                s.undo.push(UndoOp::Created { path: target });
+                s.status_note = format!("Created {}", name);
+            });
+            navigate_active(Location::Dir(dir), false);
+            STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                let ai = s.active_tab;
+                if let Some(t) = s.tabs.get_mut(ai) {
+                    if let Some(fi) = t.filtered.iter().position(|&ei| t.entries[ei].name == name) {
+                        t.select_only(fi as i32);
+                        s.focus = FocusMode::Rename;
+                        s.input_buf = name;
+                    }
+                }
+            });
+            InvalidateRect(hwnd, null_mut(), FALSE);
+        }
     }
 }
 
 unsafe fn cmd_action(hwnd: HWND, id: i32) {
-    let picked = STATE.with(|s| {
+    let (picked, single) = STATE.with(|s| {
         let s = s.borrow();
-        let tab = s.tabs.get(s.active_tab)?;
-        let eidx = *tab.filtered.get(tab.selected.max(0) as usize)?;
-        tab.entries.get(eidx).cloned()
+        (selected_entries(&s), single_selected_entry(&s))
     });
     match id {
-        HIT_CMD_NEW => create_new_folder(hwnd),
-        HIT_CMD_CUT => if let Some(e) = picked { STATE.with(|s| { let mut s = s.borrow_mut(); s.status_note = format!("Cut {}", e.name); s.clip = Some(ClipItem { path: e.path, cut: true }); }); },
-        HIT_CMD_COPY => if let Some(e) = picked { STATE.with(|s| { let mut s = s.borrow_mut(); s.status_note = format!("Copied {}", e.name); s.clip = Some(ClipItem { path: e.path, cut: false }); }); },
-        HIT_CMD_PASTE => paste_clip(hwnd),
-        HIT_CMD_RENAME => if let Some(e) = picked { STATE.with(|s| { let mut s = s.borrow_mut(); s.focus = FocusMode::Rename; s.input_buf = e.name; }); },
-        HIT_CMD_DELETE => if let Some(e) = picked {
-            if recycle_delete(hwnd, &e.path) {
-                STATE.with(|s| s.borrow_mut().status_note = format!("Recycled {}", e.name));
-                if let Some(cur) = STATE.with(|s| s.borrow().tabs.get(s.borrow().active_tab).map(|t| t.loc.clone())) { navigate_active(cur, false); }
+        HIT_CMD_NEW => {
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+            show_new_menu(hwnd, 12, TAB_BAR_H + NAV_BAR_H + CMD_BAR_H - 4);
+            return;
+        }
+        HIT_CMD_CUT => {
+            if !picked.is_empty() {
+                let paths: Vec<PathBuf> = picked.into_iter().map(|e| e.path).collect();
+                set_clipboard_files(&paths, true);
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    s.status_note = format!("Cut {} item(s)", paths.len());
+                    s.clip = Some(ClipState { paths, cut: true });
+                });
             }
-        },
+        }
+        HIT_CMD_COPY => {
+            if !picked.is_empty() {
+                let paths: Vec<PathBuf> = picked.into_iter().map(|e| e.path).collect();
+                set_clipboard_files(&paths, false);
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    s.status_note = format!("Copied {} item(s)", paths.len());
+                    s.clip = Some(ClipState { paths, cut: false });
+                });
+            }
+        }
+        HIT_CMD_PASTE => paste_clip(hwnd),
+        HIT_CMD_RENAME => {
+            if let Some(e) = single {
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    s.focus = FocusMode::Rename;
+                    s.input_buf = e.name;
+                });
+            }
+        }
+        HIT_CMD_DELETE => {
+            if !picked.is_empty() {
+                let paths: Vec<PathBuf> = picked.into_iter().map(|e| e.path).collect();
+                let perm = shift_down();
+                if recycle_delete_paths(hwnd, &paths, perm) {
+                    STATE.with(|s| {
+                        s.borrow_mut().status_note = format!(
+                            "{} {} item(s)",
+                            if perm { "Deleted" } else { "Recycled" },
+                            paths.len()
+                        );
+                    });
+                    if let Some(cur) = STATE.with(|s| {
+                        s.borrow()
+                            .tabs
+                            .get(s.borrow().active_tab)
+                            .map(|t| t.loc.clone())
+                    }) {
+                        navigate_active(cur, false);
+                    }
+                }
+            }
+        }
         HIT_CMD_SORT => {
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+            let x = STATE.with(|s| {
+                let s = s.borrow();
+                cmd_rects(rc.right, s.view, s.show_hidden)
+                    .into_iter()
+                    .find(|(_, _, cid)| *cid == HIT_CMD_SORT)
+                    .map(|(r, _, _)| r.left)
+                    .unwrap_or(400)
+            });
+            show_sort_menu(hwnd, x, TAB_BAR_H + NAV_BAR_H + CMD_BAR_H - 4);
+            return;
+        }
+        HIT_CMD_VIEW => {
             STATE.with(|s| {
                 let mut s = s.borrow_mut();
-                s.sort_col = match s.sort_col { SortCol::Name => SortCol::Date, SortCol::Date => SortCol::Type, SortCol::Type => SortCol::Size, SortCol::Size => SortCol::Name };
-                s.sort_desc = matches!(s.sort_col, SortCol::Date | SortCol::Size);
-                let (col, desc, ai) = (s.sort_col, s.sort_desc, s.active_tab);
+                s.view = match s.view {
+                    ViewMode::Details => ViewMode::Icons,
+                    ViewMode::Icons => ViewMode::Details,
+                };
+                let ai = s.active_tab;
                 if let Some(t) = s.tabs.get_mut(ai) {
-                    sort_entries(&mut t.entries, col, desc);
-                    apply_filter(t);
+                    t.scroll = 0;
                 }
+            });
+        }
+        HIT_CMD_HIDDEN => {
+            STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                s.show_hidden = !s.show_hidden;
+                let hid = s.show_hidden;
+                let ai = s.active_tab;
+                if let Some(t) = s.tabs.get_mut(ai) {
+                    apply_filter(t, hid);
+                }
+                s.status_note = if hid {
+                    "Showing hidden items".to_string()
+                } else {
+                    "Hiding hidden items".to_string()
+                };
+            });
+        }
+        HIT_CMD_PREVIEW => {
+            let now = !PREVIEW_OPEN.load(Ordering::Relaxed);
+            PREVIEW_OPEN.store(now, Ordering::Relaxed);
+            STATE.with(|s| {
+                s.borrow_mut().status_note = if now {
+                    "Preview pane on  (Alt+P)".to_string()
+                } else {
+                    "Preview pane off".to_string()
+                };
             });
         }
         _ => {}
@@ -1307,27 +3720,203 @@ unsafe fn cmd_action(hwnd: HWND, id: i32) {
     InvalidateRect(hwnd, null_mut(), FALSE);
 }
 
+unsafe fn ensure_visible(hwnd: HWND, fidx: i32) {
+    let mut rc: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut rc);
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let vis = visible_capacity(rc.right, rc.bottom, s.view) as i32;
+        let ai = s.active_tab;
+        if let Some(t) = s.tabs.get_mut(ai) {
+            if fidx < t.scroll {
+                t.scroll = fidx.max(0);
+            } else if fidx >= t.scroll + vis {
+                t.scroll = (fidx - vis + 1).max(0);
+            }
+        }
+    });
+}
+
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_CREATE => {
             apply_theme(hwnd);
+            DragAcceptFiles(hwnd, TRUE);
             let (side, qa, drv) = load_places();
-            STATE.with(|s| { let mut s = s.borrow_mut(); s.sidebar = side; s.home_qa = qa; s.home_drives = drv; });
-            let start = std::env::args().nth(1).map(|p| Location::Dir(PathBuf::from(p))).unwrap_or(Location::Home);
+            STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                s.sidebar = side;
+                s.home_qa = qa;
+                s.home_drives = drv;
+            });
+            let start = std::env::args()
+                .nth(1)
+                .map(|p| Location::Dir(PathBuf::from(p)))
+                .unwrap_or(Location::Home);
             open_new_tab(start);
             0
         }
-        WM_SETTINGCHANGE => { apply_theme(hwnd); InvalidateRect(hwnd, null_mut(), FALSE); 0 }
+        WM_SETTINGCHANGE => {
+            apply_theme(hwnd);
+            InvalidateRect(hwnd, null_mut(), FALSE);
+            0
+        }
         WM_ERASEBKGND => 1,
-        WM_PAINT => { paint(hwnd); 0 }
+        WM_PAINT => {
+            paint(hwnd);
+            0
+        }
+        WM_DROPFILES => {
+            let hdrop = wparam as HDROP;
+            let mut pt = POINT { x: 0, y: 0 };
+            DragQueryPoint(hdrop, &mut pt);
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+            let hit = hit_test(rc.right, rc.bottom, pt.x, pt.y);
+            let dst_dir = drop_dir_for_hit(rc.right, rc.bottom, hit).or_else(|| {
+                STATE.with(|s| match s.borrow().tabs.get(s.borrow().active_tab).map(|t| &t.loc) {
+                    Some(Location::Dir(d)) => Some(d.clone()),
+                    _ => None,
+                })
+            });
+            let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, null_mut(), 0);
+            let mut paths = Vec::new();
+            for i in 0..count {
+                let len = DragQueryFileW(hdrop, i, null_mut(), 0) as usize;
+                if len == 0 {
+                    continue;
+                }
+                let mut buf = vec![0u16; len + 1];
+                DragQueryFileW(hdrop, i, buf.as_mut_ptr(), len as u32 + 1);
+                paths.push(PathBuf::from(String::from_utf16_lossy(&buf[..len])));
+            }
+            DragFinish(hdrop);
+
+            if let Some(dir) = dst_dir {
+                // Default to copy on external drop; Shift forces move (like Windows).
+                let is_copy = !shift_down();
+                let (n, undo) = transfer_paths(&paths, &dir, is_copy);
+                if n > 0 {
+                    STATE.with(|s| {
+                        let mut s = s.borrow_mut();
+                        s.status_note = format!(
+                            "{} {} item{} into {}",
+                            if is_copy { "Copied" } else { "Moved" },
+                            n,
+                            if n == 1 { "" } else { "s" },
+                            dir.file_name()
+                                .map(|x| x.to_string_lossy().to_string())
+                                .unwrap_or_else(|| dir.to_string_lossy().to_string())
+                        );
+                        if let Some(u) = undo {
+                            s.undo.push(u);
+                        }
+                    });
+                    if let Some(cur) = STATE.with(|s| {
+                        s.borrow()
+                            .tabs
+                            .get(s.borrow().active_tab)
+                            .map(|t| t.loc.clone())
+                    }) {
+                        navigate_active(cur, false);
+                    }
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                }
+            }
+            0
+        }
         WM_MOUSEMOVE => {
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
             let h = hit_test(rc.right, rc.bottom, x, y);
-            let changed = STATE.with(|s| { let mut s = s.borrow_mut(); if s.hover != h { s.hover = h; true } else { false } });
-            if changed { InvalidateRect(hwnd, null_mut(), FALSE); }
+
+            // Check drag start threshold
+            let start_drag = STATE.with(|s| {
+                let s = s.borrow();
+                if let Some((orig, ref paths)) = s.drag_pending {
+                    if !paths.is_empty() && ((x - orig.x).abs() > 5 || (y - orig.y).abs() > 5) {
+                        return Some(paths.clone());
+                    }
+                }
+                None
+            });
+            if let Some(paths) = start_drag {
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    s.drag_pending = None;
+                    s.dragging = true;
+                    s.drag_paths = paths;
+                    s.drag_pos = POINT { x, y };
+                    s.drag_copy = ctrl_down();
+                });
+                let _ = SetCapture(hwnd);
+            }
+
+            let is_dragging = STATE.with(|s| s.borrow().dragging);
+            if is_dragging {
+                let valid = drop_dir_for_hit(rc.right, rc.bottom, h).is_some();
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    s.drag_pos = POINT { x, y };
+                    s.drag_copy = ctrl_down();
+                    s.drop_hit = if valid { h } else { HIT_NONE };
+                });
+                InvalidateRect(hwnd, null_mut(), FALSE);
+                return 0;
+            }
+
+            // Check marquee lasso
+            let lasso_changed = STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                if s.lasso_pending {
+                    if (x - s.lasso_start.x).abs() > 4 || (y - s.lasso_start.y).abs() > 4 {
+                        s.lasso_pending = false;
+                        s.lasso_active = true;
+                    }
+                }
+                if s.lasso_active {
+                    s.lasso_cur = POINT { x, y };
+                    let lr = norm_rect(s.lasso_start, s.lasso_cur);
+                    let base = s.lasso_base.clone();
+                    let view = s.view;
+                    let ai = s.active_tab;
+                    if let Some(t) = s.tabs.get_mut(ai) {
+                        t.selected = base;
+                        let vis = visible_capacity(rc.right, rc.bottom, view);
+                        let sc = t.scroll.max(0) as usize;
+                        for fidx in sc..(sc + vis).min(t.filtered.len()) {
+                            if let Some(ir) = item_rect(rc.right, rc.bottom, view, t.scroll, fidx) {
+                                if rects_intersect(&lr, &ir) {
+                                    t.selected.insert(fidx);
+                                    t.focused = fidx as i32;
+                                }
+                            }
+                        }
+                    }
+                    true
+                } else {
+                    false
+                }
+            });
+            if lasso_changed {
+                InvalidateRect(hwnd, null_mut(), FALSE);
+                return 0;
+            }
+
+            let changed = STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                if s.hover != h {
+                    s.hover = h;
+                    true
+                } else {
+                    false
+                }
+            });
+            if changed {
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            }
             let mut tme: TRACKMOUSEEVENT = std::mem::zeroed();
             tme.cbSize = std::mem::size_of::<TRACKMOUSEEVENT>() as u32;
             tme.dwFlags = TME_LEAVE;
@@ -1335,7 +3924,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             TrackMouseEvent(&mut tme);
             0
         }
-        WM_MOUSELEAVE => { STATE.with(|s| s.borrow_mut().hover = HIT_NONE); InvalidateRect(hwnd, null_mut(), FALSE); 0 }
+        WM_MOUSELEAVE => {
+            STATE.with(|s| s.borrow_mut().hover = HIT_NONE);
+            InvalidateRect(hwnd, null_mut(), FALSE);
+            0
+        }
         WM_LBUTTONDOWN => {
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
@@ -1343,46 +3936,103 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             GetClientRect(hwnd, &mut rc);
             let h = hit_test(rc.right, rc.bottom, x, y);
             match h {
-                c if c <= HIT_CMD_NEW && c >= HIT_CMD_SORT => { cmd_action(hwnd, c); return 0; }
+                c if c <= HIT_CMD_NEW && c >= HIT_CMD_PREVIEW => {
+                    cmd_action(hwnd, c);
+                    return 0;
+                }
                 HIT_NEW_TAB => {
-                    let cur = STATE.with(|s| s.borrow().tabs.get(s.borrow().active_tab).map(|t| t.loc.clone())).unwrap_or(Location::Home);
+                    let cur = STATE
+                        .with(|s| {
+                            s.borrow()
+                                .tabs
+                                .get(s.borrow().active_tab)
+                                .map(|t| t.loc.clone())
+                        })
+                        .unwrap_or(Location::Home);
                     open_new_tab(cur);
                 }
                 c if c <= HIT_HOME_DRV_BASE && c > HIT_HOME_DRV_BASE - 32 => {
                     let idx = (HIT_HOME_DRV_BASE - c) as usize;
-                    if let Some(p) = STATE.with(|s| s.borrow().home_drives.get(idx).map(|d| d.path.clone())) { navigate_active(Location::Dir(p), true); }
+                    if let Some(p) =
+                        STATE.with(|s| s.borrow().home_drives.get(idx).map(|d| d.path.clone()))
+                    {
+                        navigate_active(Location::Dir(p), true);
+                    }
                 }
                 c if c <= HIT_HOME_QA_BASE && c > HIT_HOME_QA_BASE - 32 => {
                     let idx = (HIT_HOME_QA_BASE - c) as usize;
-                    if let Some(p) = STATE.with(|s| s.borrow().home_qa.get(idx).map(|q| q.path.clone())) { navigate_active(Location::Dir(p), true); }
+                    if let Some(p) =
+                        STATE.with(|s| s.borrow().home_qa.get(idx).map(|q| q.path.clone()))
+                    {
+                        navigate_active(Location::Dir(p), true);
+                    }
                 }
                 c if c <= HIT_COL_BASE && c > HIT_COL_BASE - 4 => {
-                    let target = match HIT_COL_BASE - c { 0 => SortCol::Name, 1 => SortCol::Date, 2 => SortCol::Type, _ => SortCol::Size };
+                    let target = match HIT_COL_BASE - c {
+                        0 => SortCol::Name,
+                        1 => SortCol::Date,
+                        2 => SortCol::Type,
+                        _ => SortCol::Size,
+                    };
                     STATE.with(|s| {
                         let mut s = s.borrow_mut();
-                        if s.sort_col == target { s.sort_desc = !s.sort_desc; } else { s.sort_col = target; s.sort_desc = matches!(target, SortCol::Date | SortCol::Size); }
-                        let (col, desc, ai) = (s.sort_col, s.sort_desc, s.active_tab);
-                        if let Some(t) = s.tabs.get_mut(ai) { sort_entries(&mut t.entries, col, desc); apply_filter(t); }
+                        if s.sort_col == target {
+                            s.sort_desc = !s.sort_desc;
+                        } else {
+                            s.sort_col = target;
+                            s.sort_desc = matches!(target, SortCol::Date | SortCol::Size);
+                        }
+                        let (col, desc, ai, hid) =
+                            (s.sort_col, s.sort_desc, s.active_tab, s.show_hidden);
+                        if let Some(t) = s.tabs.get_mut(ai) {
+                            sort_entries(&mut t.entries, col, desc);
+                            apply_filter(t, hid);
+                        }
                     });
                 }
                 c if c <= HIT_CRUMB_BASE && c > HIT_CRUMB_BASE - 32 => {
                     let idx = (HIT_CRUMB_BASE - c) as usize;
                     let (_, _, _, _, rp, _) = nav_rects(rc.right);
-                    if let Some(loc) = STATE.with(|s| s.borrow().tabs.get(s.borrow().active_tab).map(|t| t.loc.clone())) {
-                        if let Some((_, _, nav)) = crumb_rects(&rp, &loc).into_iter().nth(idx) { navigate_active(nav, true); }
+                    if let Some(loc) = STATE.with(|s| {
+                        s.borrow()
+                            .tabs
+                            .get(s.borrow().active_tab)
+                            .map(|t| t.loc.clone())
+                    }) {
+                        if let Some((_, _, nav)) = crumb_rects(&rp, &loc).into_iter().nth(idx) {
+                            navigate_active(nav, true);
+                        }
                     }
                 }
                 c if c <= HIT_TAB_CLOSE_BASE && c > HIT_TAB_CLOSE_BASE - 64 => {
                     let idx = (HIT_TAB_CLOSE_BASE - c) as usize;
-                    STATE.with(|s| { let mut s = s.borrow_mut(); if s.tabs.len() > 1 && idx < s.tabs.len() { s.tabs.remove(idx); if s.active_tab >= s.tabs.len() { s.active_tab = s.tabs.len() - 1; } } });
+                    STATE.with(|s| {
+                        let mut s = s.borrow_mut();
+                        if s.tabs.len() > 1 && idx < s.tabs.len() {
+                            s.tabs.remove(idx);
+                            if s.active_tab >= s.tabs.len() {
+                                s.active_tab = s.tabs.len() - 1;
+                            }
+                        }
+                    });
                 }
                 c if c <= HIT_TAB_BASE && c > HIT_TAB_BASE - 64 => {
                     let idx = (HIT_TAB_BASE - c) as usize;
-                    STATE.with(|s| { let mut s = s.borrow_mut(); if idx < s.tabs.len() { s.active_tab = idx; s.focus = FocusMode::List; } });
+                    STATE.with(|s| {
+                        let mut s = s.borrow_mut();
+                        if idx < s.tabs.len() {
+                            s.active_tab = idx;
+                            s.focus = FocusMode::List;
+                        }
+                    });
                 }
                 c if c <= HIT_SIDE_BASE && c > HIT_SIDE_BASE - 64 => {
                     let idx = (HIT_SIDE_BASE - c) as usize;
-                    if let Some(loc) = STATE.with(|s| s.borrow().sidebar.get(idx).map(|(_, l)| l.clone())) { navigate_active(loc, true); }
+                    if let Some(loc) = STATE.with(|s| {
+                        s.borrow().sidebar.get(idx).map(|(_, l)| l.clone())
+                    }) {
+                        navigate_active(loc, true);
+                    }
                 }
                 HIT_BACK => {
                     let target = STATE.with(|s| {
@@ -1394,7 +4044,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         t.fwd.push(cur);
                         Some(prev)
                     });
-                    if let Some(l) = target { navigate_active(l, false); }
+                    if let Some(l) = target {
+                        navigate_active(l, false);
+                    }
                 }
                 HIT_FWD => {
                     let target = STATE.with(|s| {
@@ -1406,30 +4058,194 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         t.back.push(cur);
                         Some(next)
                     });
-                    if let Some(l) = target { navigate_active(l, false); }
+                    if let Some(l) = target {
+                        navigate_active(l, false);
+                    }
                 }
                 HIT_UP => {
-                    let parent = STATE.with(|s| match s.borrow().tabs.get(s.borrow().active_tab).map(|t| &t.loc) {
-                        Some(Location::Dir(p)) => Some(p.parent().map(|pp| Location::Dir(pp.to_path_buf())).unwrap_or(Location::Home)),
-                        _ => None,
+                    let parent = STATE.with(|s| {
+                        match s.borrow().tabs.get(s.borrow().active_tab).map(|t| &t.loc) {
+                            Some(Location::Dir(p)) => Some(
+                                p.parent()
+                                    .map(|pp| Location::Dir(pp.to_path_buf()))
+                                    .unwrap_or(Location::Home),
+                            ),
+                            _ => None,
+                        }
                     });
-                    if let Some(l) = parent { navigate_active(l, true); }
+                    if let Some(l) = parent {
+                        navigate_active(l, true);
+                    }
                 }
-                HIT_REFRESH => { if let Some(l) = STATE.with(|s| s.borrow().tabs.get(s.borrow().active_tab).map(|t| t.loc.clone())) { navigate_active(l, false); } }
+                HIT_REFRESH => {
+                    if let Some(l) = STATE.with(|s| {
+                        s.borrow()
+                            .tabs
+                            .get(s.borrow().active_tab)
+                            .map(|t| t.loc.clone())
+                    }) {
+                        navigate_active(l, false);
+                    }
+                }
                 HIT_PATH => {
                     STATE.with(|s| {
                         let mut s = s.borrow_mut();
                         if let Some(t) = s.tabs.get(s.active_tab) {
-                            s.input_buf = match &t.loc { Location::Home | Location::ShellUri(_) => String::new(), Location::Dir(p) => p.to_string_lossy().to_string() };
+                            s.input_buf = match &t.loc {
+                                Location::Home | Location::ShellUri(_) => String::new(),
+                                Location::Dir(p) => p.to_string_lossy().to_string(),
+                            };
                         }
                         s.focus = FocusMode::Path;
                     });
                 }
-                HIT_SEARCH => { STATE.with(|s| s.borrow_mut().focus = FocusMode::Search); }
-                idx if idx >= 0 => { STATE.with(|s| { let mut s = s.borrow_mut(); s.focus = FocusMode::List; let ai = s.active_tab; if let Some(t) = s.tabs.get_mut(ai) { t.selected = idx; } }); }
-                _ => { STATE.with(|s| s.borrow_mut().focus = FocusMode::List); }
+                HIT_SEARCH => {
+                    STATE.with(|s| s.borrow_mut().focus = FocusMode::Search);
+                }
+                idx if idx >= 0 => {
+                    let ctrl = ctrl_down();
+                    let shift = shift_down();
+                    STATE.with(|s| {
+                        let mut s = s.borrow_mut();
+                        s.focus = FocusMode::List;
+                        let ai = s.active_tab;
+                        if let Some(t) = s.tabs.get_mut(ai) {
+                            let ui = idx as usize;
+                            if shift && t.anchor >= 0 {
+                                let lo = t.anchor.min(idx) as usize;
+                                let hi = t.anchor.max(idx) as usize;
+                                if !ctrl {
+                                    t.selected.clear();
+                                }
+                                for k in lo..=hi {
+                                    t.selected.insert(k);
+                                }
+                                t.focused = idx;
+                            } else if ctrl {
+                                if !t.selected.remove(&ui) {
+                                    t.selected.insert(ui);
+                                }
+                                t.anchor = idx;
+                                t.focused = idx;
+                            } else if !t.selected.contains(&ui) {
+                                t.select_only(idx);
+                            } else {
+                                t.focused = idx;
+                                t.anchor = idx;
+                            }
+                        }
+                        let drag_paths: Vec<PathBuf> = selected_entries(&s)
+                            .into_iter()
+                            .map(|e| e.path)
+                            .collect();
+                        if !drag_paths.is_empty() {
+                            s.drag_pending = Some((POINT { x, y }, drag_paths));
+                        }
+                    });
+                }
+                _ => {
+                    let ctrl = ctrl_down();
+                    STATE.with(|s| {
+                        let mut s = s.borrow_mut();
+                        s.focus = FocusMode::List;
+                        let in_list = s
+                            .tabs
+                            .get(s.active_tab)
+                            .map(|t| {
+                                t.loc != Location::Home
+                                    && pt_in(&list_area(rc.right, rc.bottom, s.view), x, y)
+                            })
+                            .unwrap_or(false);
+                        if in_list {
+                            let ai = s.active_tab;
+                            if !ctrl {
+                                if let Some(t) = s.tabs.get_mut(ai) {
+                                    t.selected.clear();
+                                    t.focused = -1;
+                                    t.anchor = -1;
+                                }
+                            }
+                            s.lasso_pending = true;
+                            s.lasso_start = POINT { x, y };
+                            s.lasso_cur = POINT { x, y };
+                            s.lasso_base = s
+                                .tabs
+                                .get(ai)
+                                .map(|t| t.selected.clone())
+                                .unwrap_or_default();
+                            let _ = SetCapture(hwnd);
+                        }
+                    });
+                }
             }
             InvalidateRect(hwnd, null_mut(), FALSE);
+            0
+        }
+        WM_LBUTTONUP => {
+            let x = (lparam & 0xFFFF) as i16 as i32;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+
+            let drop_info = STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                s.drag_pending = None;
+                let was_lasso = s.lasso_pending || s.lasso_active;
+                s.lasso_pending = false;
+                s.lasso_active = false;
+                if s.dragging {
+                    let paths = std::mem::take(&mut s.drag_paths);
+                    let target = s.drop_hit;
+                    let is_copy = s.drag_copy;
+                    s.dragging = false;
+                    s.drop_hit = HIT_NONE;
+                    Some((paths, target, is_copy, true))
+                } else if was_lasso {
+                    Some((Vec::new(), HIT_NONE, false, true))
+                } else {
+                    None
+                }
+            });
+
+            if let Some((paths, target, is_copy, rel)) = drop_info {
+                if rel {
+                    let _ = ReleaseCapture();
+                }
+                if !paths.is_empty() && target != HIT_NONE {
+                    if let Some(dir) = drop_dir_for_hit(rc.right, rc.bottom, target) {
+                        let (n, undo) = transfer_paths(&paths, &dir, is_copy);
+                        if n > 0 {
+                            STATE.with(|s| {
+                                let mut s = s.borrow_mut();
+                                s.status_note = format!(
+                                    "{} {} item{} into {}",
+                                    if is_copy { "Copied" } else { "Moved" },
+                                    n,
+                                    if n == 1 { "" } else { "s" },
+                                    dir.file_name()
+                                        .map(|nm| nm.to_string_lossy().to_string())
+                                        .unwrap_or_else(|| dir.to_string_lossy().to_string())
+                                );
+                                if let Some(u) = undo {
+                                    s.undo.push(u);
+                                }
+                            });
+                            if let Some(cur) = STATE.with(|s| {
+                                s.borrow()
+                                    .tabs
+                                    .get(s.borrow().active_tab)
+                                    .map(|t| t.loc.clone())
+                            }) {
+                                navigate_active(cur, false);
+                            }
+                        }
+                    }
+                }
+                InvalidateRect(hwnd, null_mut(), FALSE);
+                return 0;
+            }
+            // Keep unused vars clean
+            let _ = (x, y);
             0
         }
         WM_LBUTTONDBLCLK => {
@@ -1439,8 +4255,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             GetClientRect(hwnd, &mut rc);
             let h = hit_test(rc.right, rc.bottom, x, y);
             if h >= 0 {
-                let picked = STATE.with(|s| { let mut s = s.borrow_mut(); let ai = s.active_tab; let t = s.tabs.get_mut(ai)?; t.selected = h; let ei = *t.filtered.get(h as usize)?; t.entries.get(ei).cloned() });
-                if let Some(e) = picked { open_entry(&e); InvalidateRect(hwnd, null_mut(), FALSE); }
+                let picked = STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    let ai = s.active_tab;
+                    let t = s.tabs.get_mut(ai)?;
+                    t.select_only(h);
+                    let ei = *t.filtered.get(h as usize)?;
+                    t.entries.get(ei).cloned()
+                });
+                if let Some(e) = picked {
+                    open_entry(&e);
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                }
             }
             0
         }
@@ -1451,22 +4277,51 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             GetClientRect(hwnd, &mut rc);
             let h = hit_test(rc.right, rc.bottom, x, y);
             if h >= 0 {
-                STATE.with(|s| { let mut s = s.borrow_mut(); let ai = s.active_tab; if let Some(t) = s.tabs.get_mut(ai) { t.selected = h; } });
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    let ai = s.active_tab;
+                    if let Some(t) = s.tabs.get_mut(ai) {
+                        if !t.selected.contains(&(h as usize)) {
+                            t.select_only(h);
+                        } else {
+                            t.focused = h;
+                        }
+                    }
+                });
                 InvalidateRect(hwnd, null_mut(), FALSE);
                 show_context_menu(hwnd);
             } else if y > TAB_BAR_H + NAV_BAR_H + CMD_BAR_H && x > SIDEBAR_W {
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    let ai = s.active_tab;
+                    if let Some(t) = s.tabs.get_mut(ai) {
+                        t.selected.clear();
+                        t.focused = -1;
+                    }
+                });
+                InvalidateRect(hwnd, null_mut(), FALSE);
                 show_context_menu(hwnd);
             }
             0
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16 as i32;
-            let step = if delta > 0 { -3 } else { 3 };
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
             STATE.with(|s| {
                 let mut s = s.borrow_mut();
+                let step = if s.view == ViewMode::Icons {
+                    let cols = grid_cols(rc.right) as i32;
+                    if delta > 0 { -cols } else { cols }
+                } else if delta > 0 {
+                    -3
+                } else {
+                    3
+                };
+                let vis = visible_capacity(rc.right, rc.bottom, s.view) as i32;
                 let ai = s.active_tab;
                 if let Some(t) = s.tabs.get_mut(ai) {
-                    let max_s = (t.filtered.len() as i32 - 10).max(0);
+                    let max_s = (t.filtered.len() as i32 - vis).max(0);
                     t.scroll = (t.scroll + step).clamp(0, max_s);
                 }
             });
@@ -1475,32 +4330,222 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_KEYDOWN => {
             let vk = wparam as u16;
-            let ctrl = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
-            let shift = (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
-            if ctrl && vk == b'T' as u16 { open_new_tab(Location::Home); InvalidateRect(hwnd, null_mut(), FALSE); return 0; }
-            if ctrl && vk == b'W' as u16 { STATE.with(|s| { let mut s = s.borrow_mut(); if s.tabs.len() > 1 { let i = s.active_tab; s.tabs.remove(i); if s.active_tab >= s.tabs.len() { s.active_tab = s.tabs.len() - 1; } } }); InvalidateRect(hwnd, null_mut(), FALSE); return 0; }
-            if ctrl && vk == b'L' as u16 { STATE.with(|s| { let mut s = s.borrow_mut(); if let Some(t) = s.tabs.get(s.active_tab) { s.input_buf = match &t.loc { Location::Home | Location::ShellUri(_) => String::new(), Location::Dir(p) => p.to_string_lossy().to_string() }; } s.focus = FocusMode::Path; }); InvalidateRect(hwnd, null_mut(), FALSE); return 0; }
-            if ctrl && shift && vk == b'N' as u16 { create_new_folder(hwnd); return 0; }
-            if ctrl && vk == b'C' as u16 { cmd_action(hwnd, HIT_CMD_COPY); return 0; }
-            if ctrl && vk == b'X' as u16 { cmd_action(hwnd, HIT_CMD_CUT); return 0; }
-            if ctrl && vk == b'V' as u16 { cmd_action(hwnd, HIT_CMD_PASTE); return 0; }
+            let ctrl = ctrl_down();
+            let shift = shift_down();
+            let alt = alt_down();
+            if vk == VK_F5 {
+                if let Some(l) = STATE.with(|s| {
+                    s.borrow()
+                        .tabs
+                        .get(s.borrow().active_tab)
+                        .map(|t| t.loc.clone())
+                }) {
+                    navigate_active(l, false);
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                }
+                return 0;
+            }
+            if alt && vk == VK_LEFT {
+                let target = STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    let ai = s.active_tab;
+                    let t = s.tabs.get_mut(ai)?;
+                    let prev = t.back.pop()?;
+                    let cur = t.loc.clone();
+                    t.fwd.push(cur);
+                    Some(prev)
+                });
+                if let Some(l) = target {
+                    navigate_active(l, false);
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                }
+                return 0;
+            }
+            if alt && vk == VK_RIGHT {
+                let target = STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    let ai = s.active_tab;
+                    let t = s.tabs.get_mut(ai)?;
+                    let next = t.fwd.pop()?;
+                    let cur = t.loc.clone();
+                    t.back.push(cur);
+                    Some(next)
+                });
+                if let Some(l) = target {
+                    navigate_active(l, false);
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                }
+                return 0;
+            }
+            if alt && vk == b'P' as u16 {
+                cmd_action(hwnd, HIT_CMD_PREVIEW);
+                return 0;
+            }
+            if alt && vk == VK_UP {
+                let parent = STATE.with(|s| {
+                    match s.borrow().tabs.get(s.borrow().active_tab).map(|t| &t.loc) {
+                        Some(Location::Dir(p)) => Some(
+                            p.parent()
+                                .map(|pp| Location::Dir(pp.to_path_buf()))
+                                .unwrap_or(Location::Home),
+                        ),
+                        _ => None,
+                    }
+                });
+                if let Some(l) = parent {
+                    navigate_active(l, true);
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                }
+                return 0;
+            }
+            if ctrl && vk == b'T' as u16 {
+                open_new_tab(Location::Home);
+                InvalidateRect(hwnd, null_mut(), FALSE);
+                return 0;
+            }
+            if ctrl && vk == b'W' as u16 {
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    if s.tabs.len() > 1 {
+                        let i = s.active_tab;
+                        s.tabs.remove(i);
+                        if s.active_tab >= s.tabs.len() {
+                            s.active_tab = s.tabs.len() - 1;
+                        }
+                    }
+                });
+                InvalidateRect(hwnd, null_mut(), FALSE);
+                return 0;
+            }
+            if ctrl && vk == b'L' as u16 {
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    if let Some(t) = s.tabs.get(s.active_tab) {
+                        s.input_buf = match &t.loc {
+                            Location::Home | Location::ShellUri(_) => String::new(),
+                            Location::Dir(p) => p.to_string_lossy().to_string(),
+                        };
+                    }
+                    s.focus = FocusMode::Path;
+                });
+                InvalidateRect(hwnd, null_mut(), FALSE);
+                return 0;
+            }
+            if ctrl && vk == b'F' as u16 {
+                STATE.with(|s| s.borrow_mut().focus = FocusMode::Search);
+                InvalidateRect(hwnd, null_mut(), FALSE);
+                return 0;
+            }
+            if ctrl && shift && vk == b'N' as u16 {
+                create_new_folder(hwnd);
+                return 0;
+            }
+            if ctrl && vk == b'A' as u16 {
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    if s.focus == FocusMode::List {
+                        let ai = s.active_tab;
+                        if let Some(t) = s.tabs.get_mut(ai) {
+                            t.selected = (0..t.filtered.len()).collect();
+                        }
+                    }
+                });
+                InvalidateRect(hwnd, null_mut(), FALSE);
+                return 0;
+            }
+            if ctrl && vk == b'Z' as u16 {
+                perform_undo(hwnd);
+                return 0;
+            }
+            if ctrl && vk == b'C' as u16 {
+                cmd_action(hwnd, HIT_CMD_COPY);
+                return 0;
+            }
+            if ctrl && vk == b'X' as u16 {
+                cmd_action(hwnd, HIT_CMD_CUT);
+                return 0;
+            }
+            if ctrl && vk == b'V' as u16 {
+                cmd_action(hwnd, HIT_CMD_PASTE);
+                return 0;
+            }
 
             let mode = STATE.with(|s| s.borrow().focus);
             if vk == VK_ESCAPE {
-                STATE.with(|s| { let mut s = s.borrow_mut(); if s.focus == FocusMode::Search { let ai = s.active_tab; if let Some(t) = s.tabs.get_mut(ai) { t.search.clear(); apply_filter(t); } } s.focus = FocusMode::List; });
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    if s.dragging {
+                        s.dragging = false;
+                        s.drag_paths.clear();
+                        s.drop_hit = HIT_NONE;
+                        let _ = ReleaseCapture();
+                    } else if s.focus == FocusMode::Search {
+                        let hid = s.show_hidden;
+                        let ai = s.active_tab;
+                        if let Some(t) = s.tabs.get_mut(ai) {
+                            t.search.clear();
+                            apply_filter(t, hid);
+                        }
+                    }
+                    s.focus = FocusMode::List;
+                });
                 InvalidateRect(hwnd, null_mut(), FALSE);
                 return 0;
             }
             if mode == FocusMode::List {
+                let mut rc: RECT = std::mem::zeroed();
+                GetClientRect(hwnd, &mut rc);
+                let step = if STATE.with(|s| s.borrow().view == ViewMode::Icons) {
+                    grid_cols(rc.right) as i32
+                } else {
+                    1
+                };
                 match vk {
-                    VK_UP => { STATE.with(|s| { let mut s = s.borrow_mut(); let ai = s.active_tab; if let Some(t) = s.tabs.get_mut(ai) { if t.selected > 0 { t.selected -= 1; } if t.selected < t.scroll { t.scroll = t.selected; } } }); InvalidateRect(hwnd, null_mut(), FALSE); }
-                    VK_DOWN => { STATE.with(|s| { let mut s = s.borrow_mut(); let ai = s.active_tab; if let Some(t) = s.tabs.get_mut(ai) { if t.selected < t.filtered.len() as i32 - 1 { t.selected += 1; } } }); InvalidateRect(hwnd, null_mut(), FALSE); }
+                    VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT => {
+                        let delta = match vk {
+                            VK_UP => -step,
+                            VK_DOWN => step,
+                            VK_LEFT => -1,
+                            _ => 1,
+                        };
+                        let next_focus = STATE.with(|s| {
+                            let mut s = s.borrow_mut();
+                            let ai = s.active_tab;
+                            let t = s.tabs.get_mut(ai)?;
+                            let len = t.filtered.len() as i32;
+                            if len == 0 {
+                                return None;
+                            }
+                            let cur = if t.focused < 0 { 0 } else { t.focused };
+                            let nxt = (cur + delta).clamp(0, len - 1);
+                            if shift && t.anchor >= 0 {
+                                t.selected.clear();
+                                let lo = t.anchor.min(nxt) as usize;
+                                let hi = t.anchor.max(nxt) as usize;
+                                for k in lo..=hi {
+                                    t.selected.insert(k);
+                                }
+                                t.focused = nxt;
+                            } else {
+                                t.select_only(nxt);
+                            }
+                            Some(nxt)
+                        });
+                        if let Some(nf) = next_focus {
+                            ensure_visible(hwnd, nf);
+                        }
+                        InvalidateRect(hwnd, null_mut(), FALSE);
+                    }
                     VK_RETURN => {
-                        let alt = (GetKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
-                        let picked = STATE.with(|s| { let s = s.borrow(); let t = s.tabs.get(s.active_tab)?; let ei = *t.filtered.get(t.selected.max(0) as usize)?; t.entries.get(ei).cloned() });
+                        let picked = STATE.with(|s| single_selected_entry(&s.borrow()));
                         if let Some(e) = picked {
                             if alt {
-                                let _ = SHObjectProperties(hwnd, SHOP_FILEPATH as u32, wide(&e.path.to_string_lossy()).as_ptr(), null_mut());
+                                let _ = SHObjectProperties(
+                                    hwnd,
+                                    SHOP_FILEPATH as u32,
+                                    wide(&e.path.to_string_lossy()).as_ptr(),
+                                    null_mut(),
+                                );
                             } else {
                                 open_entry(&e);
                                 InvalidateRect(hwnd, null_mut(), FALSE);
@@ -1508,11 +4553,20 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         }
                     }
                     VK_BACK => {
-                        let parent = STATE.with(|s| match s.borrow().tabs.get(s.borrow().active_tab).map(|t| &t.loc) {
-                            Some(Location::Dir(p)) => Some(p.parent().map(|pp| Location::Dir(pp.to_path_buf())).unwrap_or(Location::Home)),
-                            _ => None,
+                        let parent = STATE.with(|s| {
+                            match s.borrow().tabs.get(s.borrow().active_tab).map(|t| &t.loc) {
+                                Some(Location::Dir(p)) => Some(
+                                    p.parent()
+                                        .map(|pp| Location::Dir(pp.to_path_buf()))
+                                        .unwrap_or(Location::Home),
+                                ),
+                                _ => None,
+                            }
                         });
-                        if let Some(l) = parent { navigate_active(l, true); InvalidateRect(hwnd, null_mut(), FALSE); }
+                        if let Some(l) = parent {
+                            navigate_active(l, true);
+                            InvalidateRect(hwnd, null_mut(), FALSE);
+                        }
                     }
                     VK_DELETE => cmd_action(hwnd, HIT_CMD_DELETE),
                     VK_F2 => cmd_action(hwnd, HIT_CMD_RENAME),
@@ -1522,28 +4576,96 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_CHAR => {
-            if (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0 { return 0; }
+            if ctrl_down() {
+                return 0;
+            }
             let ch = wparam as u32;
             let mode = STATE.with(|s| s.borrow().focus);
+            let is_printable = ch >= 32 && ch != 127;
             match mode {
                 FocusMode::Path => {
-                    if ch == 13 { let raw = STATE.with(|s| s.borrow().input_buf.trim().to_string()); let l = if raw.is_empty() || raw.eq_ignore_ascii_case("home") { Location::Home } else { Location::Dir(PathBuf::from(raw)) }; navigate_active(l, true); }
-                    else if ch == 8 { STATE.with(|s| { s.borrow_mut().input_buf.pop(); }); }
-                    else if ch >= 32 && ch < 127 { if let Some(c) = char::from_u32(ch) { STATE.with(|s| s.borrow_mut().input_buf.push(c)); } }
+                    if ch == 13 {
+                        let raw = STATE.with(|s| s.borrow().input_buf.trim().to_string());
+                        let l = if raw.is_empty() || raw.eq_ignore_ascii_case("home") {
+                            Location::Home
+                        } else {
+                            Location::Dir(PathBuf::from(raw))
+                        };
+                        navigate_active(l, true);
+                    } else if ch == 8 {
+                        STATE.with(|s| {
+                            s.borrow_mut().input_buf.pop();
+                        });
+                    } else if is_printable {
+                        if let Some(c) = char::from_u32(ch) {
+                            STATE.with(|s| s.borrow_mut().input_buf.push(c));
+                        }
+                    }
                     InvalidateRect(hwnd, null_mut(), FALSE);
                 }
                 FocusMode::Rename => {
                     if ch == 13 {
-                        let info = STATE.with(|s| { let s = s.borrow(); let t = s.tabs.get(s.active_tab)?; let Location::Dir(ref dir) = t.loc else { return None; }; let ei = *t.filtered.get(t.selected.max(0) as usize)?; let e = t.entries.get(ei)?; Some((dir.clone(), e.path.clone(), s.input_buf.trim().to_string())) });
-                        if let Some((dir, old_p, new_n)) = info { if !new_n.is_empty() { let _ = std::fs::rename(&old_p, dir.join(&new_n)); navigate_active(Location::Dir(dir), false); } }
+                        let info = STATE.with(|s| {
+                            let s = s.borrow();
+                            let t = s.tabs.get(s.active_tab)?;
+                            let Location::Dir(ref dir) = t.loc else {
+                                return None;
+                            };
+                            let e = single_selected_entry(&s)?;
+                            Some((dir.clone(), e.path, s.input_buf.trim().to_string()))
+                        });
+                        if let Some((dir, old_p, new_n)) = info {
+                            if !new_n.is_empty() {
+                                let new_p = dir.join(&new_n);
+                                if new_p != old_p && std::fs::rename(&old_p, &new_p).is_ok() {
+                                    STATE.with(|s| {
+                                        let mut s = s.borrow_mut();
+                                        s.undo.push(UndoOp::Rename {
+                                            from: old_p,
+                                            to: new_p,
+                                        });
+                                        s.status_note = format!("Renamed to {}", new_n);
+                                    });
+                                    navigate_active(Location::Dir(dir), false);
+                                }
+                            }
+                        }
                         STATE.with(|s| s.borrow_mut().focus = FocusMode::List);
-                    } else if ch == 8 { STATE.with(|s| { s.borrow_mut().input_buf.pop(); }); }
-                    else if ch >= 32 && ch < 127 { if let Some(c) = char::from_u32(ch) { STATE.with(|s| s.borrow_mut().input_buf.push(c)); } }
+                    } else if ch == 8 {
+                        STATE.with(|s| {
+                            s.borrow_mut().input_buf.pop();
+                        });
+                    } else if is_printable {
+                        if let Some(c) = char::from_u32(ch) {
+                            STATE.with(|s| s.borrow_mut().input_buf.push(c));
+                        }
+                    }
                     InvalidateRect(hwnd, null_mut(), FALSE);
                 }
                 FocusMode::Search => {
-                    if ch == 8 { STATE.with(|s| { let mut s = s.borrow_mut(); let ai = s.active_tab; if let Some(t) = s.tabs.get_mut(ai) { t.search.pop(); apply_filter(t); } }); }
-                    else if ch >= 32 && ch < 127 { if let Some(c) = char::from_u32(ch) { STATE.with(|s| { let mut s = s.borrow_mut(); let ai = s.active_tab; if let Some(t) = s.tabs.get_mut(ai) { t.search.push(c); apply_filter(t); } }); } }
+                    if ch == 8 {
+                        STATE.with(|s| {
+                            let mut s = s.borrow_mut();
+                            let hid = s.show_hidden;
+                            let ai = s.active_tab;
+                            if let Some(t) = s.tabs.get_mut(ai) {
+                                t.search.pop();
+                                apply_filter(t, hid);
+                            }
+                        });
+                    } else if is_printable {
+                        if let Some(c) = char::from_u32(ch) {
+                            STATE.with(|s| {
+                                let mut s = s.borrow_mut();
+                                let hid = s.show_hidden;
+                                let ai = s.active_tab;
+                                if let Some(t) = s.tabs.get_mut(ai) {
+                                    t.search.push(c);
+                                    apply_filter(t, hid);
+                                }
+                            });
+                        }
+                    }
                     InvalidateRect(hwnd, null_mut(), FALSE);
                 }
                 FocusMode::List => {}
@@ -1552,8 +4674,19 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_DESTROY => {
             STATE.with(|s| {
-                for (_, entry) in s.borrow_mut().icons.drain() {
-                    if !entry.hicon.is_null() { let _ = DestroyIcon(entry.hicon); }
+                let mut s = s.borrow_mut();
+                for (_, entry) in s.icons.drain() {
+                    if !entry.small.is_null() {
+                        let _ = DestroyIcon(entry.small);
+                    }
+                    if !entry.large.is_null() && entry.large != entry.small {
+                        let _ = DestroyIcon(entry.large);
+                    }
+                }
+                for (_, th) in s.thumbs.drain() {
+                    if let Some(t) = th {
+                        let _ = DeleteObject(t.hbm as HGDIOBJ);
+                    }
                 }
             });
             PostQuitMessage(0);
@@ -1565,29 +4698,58 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
 
 fn main() {
     unsafe {
+        let mut token: usize = 0;
+        let input = GdiplusStartupInput {
+            version: 1,
+            debug_event_callback: null_mut(),
+            suppress_background_thread: 0,
+            suppress_external_codecs: 0,
+        };
+        if GdiplusStartup(&mut token, &input, null_mut()) == 0 {
+            GDIPLUS_TOKEN.store(token, Ordering::Relaxed);
+        }
+
         let hinst = GetModuleHandleW(null_mut());
         let cls = wide("WinRustExplorer");
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
             lpfnWndProc: Some(wnd_proc),
-            cbClsExtra: 0, cbWndExtra: 0, hInstance: hinst,
-            hIcon: null_mut(), hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-            hbrBackground: null_mut(), lpszMenuName: null_mut(),
-            lpszClassName: cls.as_ptr(), hIconSm: null_mut(),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinst,
+            hIcon: null_mut(),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hbrBackground: null_mut(),
+            lpszMenuName: null_mut(),
+            lpszClassName: cls.as_ptr(),
+            hIconSm: null_mut(),
         };
         RegisterClassExW(&wc);
         let hwnd = CreateWindowExW(
-            0, cls.as_ptr(), wide("Ferrum Files").as_ptr(),
+            0,
+            cls.as_ptr(),
+            wide("Ferrum Files").as_ptr(),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-            CW_USEDEFAULT, CW_USEDEFAULT, 980, 660,
-            null_mut(), null_mut(), hinst, null_mut(),
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            1060,
+            700,
+            null_mut(),
+            null_mut(),
+            hinst,
+            null_mut(),
         );
-        if hwnd.is_null() { return; }
-        let mut msg: MSG = std::mem::zeroed();
-        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+        if !hwnd.is_null() {
+            let mut msg: MSG = std::mem::zeroed();
+            while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        let tok = GDIPLUS_TOKEN.swap(0, Ordering::Relaxed);
+        if tok != 0 {
+            GdiplusShutdown(tok);
         }
     }
 }

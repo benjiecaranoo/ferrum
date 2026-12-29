@@ -1,5 +1,5 @@
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::*;
@@ -12,16 +12,23 @@ use crate::glyphs;
 use crate::state::{AppState, Hover};
 use crate::util::*;
 
-/// Windows 11 hover thumbnail card dimensions (at 100% DPI).
-pub const PREVIEW_WIDTH: i32 = 264;
-pub const PREVIEW_HEADER: i32 = 34;
-pub const PREVIEW_BODY: i32 = 152;
-const CARD_PAD: i32 = 8;
+/// Windows 11 hover thumbnail strip (at 100% DPI). Windows 11 shows one card
+/// per open window of the hovered app, side by side, with the live window
+/// thumbnail filling the card and a close button in its top-right corner.
+pub const PREVIEW_HEIGHT: i32 = 186;
+const CARD_MIN_WIDTH: i32 = 148;
+const CARD_MAX_WIDTH: i32 = 300;
+const CARD_GAP: i32 = 8;
+const CARD_PAD: i32 = 4;
+/// The band reserved at the top of each card for the close button: DWM draws
+/// the live thumbnail over the card, so the button cannot live on top of it.
+const CARD_CLOSE_BAND: i32 = 24;
 
 /// ~400 ms at 30 Hz timer ticks, matching Windows 11's hover dwell.
 const DWELL_TICKS: u64 = 12;
 
-static CLOSE_HOVER: AtomicBool = AtomicBool::new(false);
+/// Index of the card whose close button is under the pointer, or -1.
+static CLOSE_HOVER: AtomicI32 = AtomicI32::new(-1);
 static POINTER_IN_PREVIEW: AtomicBool = AtomicBool::new(false);
 
 pub unsafe fn create(hinstance: HINSTANCE) -> HWND {
@@ -49,8 +56,8 @@ pub unsafe fn create(hinstance: HINSTANCE) -> HWND {
         WS_POPUP,
         0,
         0,
-        PREVIEW_WIDTH,
-        PREVIEW_HEADER + PREVIEW_BODY,
+        320,
+        PREVIEW_HEIGHT,
         null_mut(),
         null_mut(),
         hinstance,
@@ -82,9 +89,9 @@ pub fn hover_changed(st: &mut AppState, bar_index: usize, target: Hover) {
             }
             if st.preview.visible {
                 // Switch immediately when gliding between app buttons.
-                let next_task = preview_target(st);
-                if next_task.is_some() {
-                    if next_task != st.preview.task {
+                let next_tasks = preview_targets(st);
+                if !next_tasks.is_empty() {
+                    if next_tasks != st.preview.tasks {
                         unsafe { show(st) };
                     }
                 } else {
@@ -102,7 +109,7 @@ pub fn hover_changed(st: &mut AppState, bar_index: usize, target: Hover) {
 
 pub fn tick(st: &mut AppState) {
     if any_panel_open(st) {
-        if st.preview.visible || st.preview.thumb != 0 {
+        if st.preview.visible || !st.preview.thumbs.is_empty() {
             hide(st);
         }
         return;
@@ -122,7 +129,7 @@ pub fn tick(st: &mut AppState) {
     // Recover if WM_MOUSELEAVE was missed on the preview card.
     if POINTER_IN_PREVIEW.load(Ordering::Relaxed) && !in_preview {
         POINTER_IN_PREVIEW.store(false, Ordering::Relaxed);
-        CLOSE_HOVER.store(false, Ordering::Relaxed);
+        CLOSE_HOVER.store(-1, Ordering::Relaxed);
         st.preview.hover_tick = st.tick;
         if !st.preview.hwnd.is_null() {
             unsafe { InvalidateRect(st.preview.hwnd, null_mut(), FALSE) };
@@ -151,12 +158,12 @@ pub fn tick(st: &mut AppState) {
 
     // Hide immediately if the previewed window no longer exists.
     if st.preview.visible {
-        let alive = st
-            .preview
-            .task
-            .and_then(|i| st.tasks.get(i))
-            .map(|t| unsafe { IsWindow(t.hwnd) != 0 })
-            .unwrap_or(false);
+        let alive = st.preview.tasks.iter().any(|&i| {
+            st.tasks
+                .get(i)
+                .map(|t| unsafe { IsWindow(t.hwnd) != 0 })
+                .unwrap_or(false)
+        });
         if !alive {
             hide(st);
             return;
@@ -201,24 +208,25 @@ pub fn tick(st: &mut AppState) {
 }
 
 pub fn hide(st: &mut AppState) {
-    CLOSE_HOVER.store(false, Ordering::Relaxed);
+    CLOSE_HOVER.store(-1, Ordering::Relaxed);
     POINTER_IN_PREVIEW.store(false, Ordering::Relaxed);
-    if st.preview.thumb != 0 {
+    for thumb in st.preview.thumbs.drain(..) {
         unsafe {
-            DwmUnregisterThumbnail(st.preview.thumb);
+            DwmUnregisterThumbnail(thumb);
         }
-        st.preview.thumb = 0;
     }
+    st.preview.cards.clear();
+    st.preview.dests.clear();
+    st.preview.tasks.clear();
     if st.preview.visible {
         unsafe {
             ShowWindow(st.preview.hwnd, SW_HIDE);
         }
         st.preview.visible = false;
     }
-    st.preview.task = None;
 }
 
-/// Mouse moved inside the preview card.
+/// Mouse moved inside the preview strip.
 pub unsafe fn on_mouse_move(st: &mut AppState, x: i32, y: i32) {
     POINTER_IN_PREVIEW.store(true, Ordering::Relaxed);
     let mut tme: TRACKMOUSEEVENT = std::mem::zeroed();
@@ -227,31 +235,78 @@ pub unsafe fn on_mouse_move(st: &mut AppState, x: i32, y: i32) {
     tme.hwndTrack = st.preview.hwnd;
     TrackMouseEvent(&mut tme);
 
-    let mut client: RECT = std::mem::zeroed();
-    GetClientRect(st.preview.hwnd, &mut client);
     let scale = st.bars.get(st.preview.bar).map(|b| b.scale).unwrap_or(1.0);
-    let header = (PREVIEW_HEADER as f64 * scale).round() as i32;
-    let close_w = (36.0 * scale).round() as i32;
-    let over_close = x >= client.right - close_w && x < client.right && y >= 0 && y < header;
-    let was = CLOSE_HOVER.swap(over_close, Ordering::Relaxed);
-    if was != over_close {
+    let over_close = close_button_under(st, x, y, scale);
+    let over_snap = snap_button_under(st, x, y, scale);
+    let was_c = CLOSE_HOVER.swap(over_close, Ordering::Relaxed);
+    let was_s = SNAP_HOVER.swap(over_snap, Ordering::Relaxed);
+    if was_c != over_close || was_s != over_snap {
         InvalidateRect(st.preview.hwnd, null_mut(), FALSE);
     }
 }
 
 pub fn on_mouse_leave(st: &mut AppState) {
     POINTER_IN_PREVIEW.store(false, Ordering::Relaxed);
-    CLOSE_HOVER.store(false, Ordering::Relaxed);
+    CLOSE_HOVER.store(-1, Ordering::Relaxed);
+    SNAP_HOVER.store(-1, Ordering::Relaxed);
     st.preview.hover_tick = st.tick;
     unsafe {
         InvalidateRect(st.preview.hwnd, null_mut(), FALSE);
     }
 }
 
-/// Left-click on the preview: close the window if on the X button, otherwise
-/// restore/activate the window just like Windows 11.
+static SNAP_HOVER: AtomicI32 = AtomicI32::new(-1);
+
+/// Index of the close button under the pointer, or -1.
+fn close_button_under(st: &AppState, x: i32, y: i32, scale: f64) -> i32 {
+    let band = (CARD_CLOSE_BAND as f64 * scale).round() as i32;
+    let size = (18.0 * scale).round() as i32;
+    for (i, card) in st.preview.cards.iter().enumerate() {
+        let bx = card.right - size - (4.0 * scale).round() as i32;
+        let by = (card.top + band - size) / 2;
+        if x >= bx && x < bx + size && y >= by && y < by + size {
+            return i as i32;
+        }
+    }
+    -1
+}
+
+/// Index of the Snap/Tile button (to the left of close) under the pointer, or -1.
+fn snap_button_under(st: &AppState, x: i32, y: i32, scale: f64) -> i32 {
+    let band = (CARD_CLOSE_BAND as f64 * scale).round() as i32;
+    let size = (18.0 * scale).round() as i32;
+    let gap = (4.0 * scale).round() as i32;
+    for (i, card) in st.preview.cards.iter().enumerate() {
+        let bx = card.right - size * 2 - gap * 2;
+        let by = (card.top + band - size) / 2;
+        if x >= bx && x < bx + size && y >= by && y < by + size {
+            return i as i32;
+        }
+    }
+    -1
+}
+
+/// Left-click on the preview: close the window on X, open Snap Layouts on the
+/// tile icon, otherwise restore/activate the window just like Windows 11.
 pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) {
-    let Some(task_index) = st.preview.task else {
+    if st.preview.tasks.is_empty() || st.preview.cards.is_empty() {
+        hide(st);
+        return;
+    }
+    let scale = st.bars.get(st.preview.bar).map(|b| b.scale).unwrap_or(1.0);
+    let over_close = close_button_under(st, x, y, scale);
+    let over_snap = snap_button_under(st, x, y, scale);
+
+    // Which card was clicked? The strip lays the cards out left to right.
+    let mut card = st.preview.cards.len() as i32 - 1;
+    for (i, r) in st.preview.cards.iter().enumerate() {
+        if x < r.right {
+            card = i as i32;
+            break;
+        }
+    }
+    let card = card.clamp(0, st.preview.tasks.len() as i32 - 1) as usize;
+    let Some(task_index) = st.preview.tasks.get(card).copied() else {
         hide(st);
         return;
     };
@@ -259,15 +314,15 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) {
         hide(st);
         return;
     };
-    let mut client: RECT = std::mem::zeroed();
-    GetClientRect(st.preview.hwnd, &mut client);
-    let scale = st.bars.get(st.preview.bar).map(|b| b.scale).unwrap_or(1.0);
-    let header = (PREVIEW_HEADER as f64 * scale).round() as i32;
-    let close_w = (36.0 * scale).round() as i32;
 
-    if x >= client.right - close_w && x < client.right && y >= 0 && y < header {
+    if over_close == card as i32 {
         PostMessageW(hwnd, WM_CLOSE, 0, 0);
         hide(st);
+        return;
+    }
+    if over_snap == card as i32 {
+        hide(st);
+        crate::snap::toggle_for(hwnd);
         return;
     }
 
@@ -280,32 +335,51 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) {
     hide(st);
 }
 
-/// The window a preview should show: the focused one of the group, else the first.
-fn preview_target(st: &AppState) -> Option<usize> {
+/// Show the thumbnail strip for a taskbar button on demand. Windows 11 pops
+/// this list up when you click an app that has several windows open, so you
+/// can pick the one you want instead of silently cycling through them.
+pub fn show_entry(st: &mut AppState, bar_index: usize, slot: usize) {
+    st.preview.target = Hover::Entry(slot);
+    st.preview.bar = bar_index;
+    st.preview.hover_tick = st.tick;
+    unsafe { show(st) };
+}
+
+/// The windows a preview should show: every window of the hovered app, with
+/// the focused one first, exactly like the Windows 11 thumbnail strip.
+fn preview_targets(st: &AppState) -> Vec<usize> {
     let Hover::Entry(slot) = st.preview.target else {
-        return None;
+        return Vec::new();
     };
-    let entry = st.bars.get(st.preview.bar)?.entries.get(slot)?;
+    let Some(entry) = st.bars.get(st.preview.bar).and_then(|b| b.entries.get(slot)) else {
+        return Vec::new();
+    };
     if entry.tasks.is_empty() {
-        return None;
+        return Vec::new();
     }
-    let focused = entry.tasks.iter().find(|&&t| {
+    let focused = entry.tasks.iter().copied().find(|&t| {
         st.tasks
             .get(t)
             .map(|task| unsafe { GetForegroundWindow() == task.hwnd })
             .unwrap_or(false)
     });
-    focused.copied().or_else(|| entry.tasks.first().copied())
+    let mut out: Vec<usize> = Vec::with_capacity(entry.tasks.len());
+    if let Some(f) = focused {
+        out.push(f);
+    }
+    for &t in &entry.tasks {
+        if Some(t) != focused {
+            out.push(t);
+        }
+    }
+    out
 }
 
 unsafe fn show(st: &mut AppState) {
-    let Some(task_index) = preview_target(st) else {
+    let tasks = preview_targets(st);
+    if tasks.is_empty() {
         return;
-    };
-    let Some(task) = st.tasks.get(task_index) else {
-        return;
-    };
-    let source = task.hwnd;
+    }
 
     let bar = &st.bars[st.preview.bar];
     let Hover::Entry(slot) = st.preview.target else {
@@ -316,23 +390,68 @@ unsafe fn show(st: &mut AppState) {
     };
     let scale = bar.scale;
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
-    let width = px(PREVIEW_WIDTH);
-    let height = px(PREVIEW_HEADER + PREVIEW_BODY);
     let bar_rect = bar.rc_shown;
-    let raw_x = bar_rect.left + button.left + (button.right - button.left - width) / 2;
-    let min_x = bar_rect.left + px(8);
-    let max_x = (bar_rect.right - width - px(8)).max(min_x);
-    let x = raw_x.clamp(min_x, max_x);
-    let y = bar_rect.top - height - px(10);
 
-    let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, px(8) * 2, px(8) * 2);
-    if !region.is_null() {
-        SetWindowRgn(st.preview.hwnd, region, TRUE);
+    // Drop the previous strip's thumbnails before registering new ones.
+    for thumb in st.preview.thumbs.drain(..) {
+        DwmUnregisterThumbnail(thumb);
+    }
+    st.preview.cards.clear();
+    st.preview.dests.clear();
+    st.preview.tasks.clear();
+    let mut thumbs: Vec<isize> = Vec::new();
+
+    // Register one live thumbnail per window and read the source sizes so the
+    // cards can be sized to each window's aspect ratio, like Windows 11 does.
+    // Each entry keeps its task index, its thumbnail handle and its source
+    // size together so the cards, the task list and the thumbnails stay
+    // aligned even when a window refuses to register.
+    let mut entries: Vec<(usize, isize, i32, i32)> = Vec::new();
+    for &task_index in &tasks {
+        let Some(task) = st.tasks.get(task_index) else {
+            continue;
+        };
+        let mut thumb: isize = 0;
+        if DwmRegisterThumbnail(st.preview.hwnd, task.hwnd, &mut thumb) == 0 && thumb != 0 {
+            let mut size: SIZE = std::mem::zeroed();
+            DwmQueryThumbnailSourceSize(thumb, &mut size);
+            entries.push((task_index, thumb, size.cx.max(1), size.cy.max(1)));
+        } else {
+            entries.push((task_index, 0, 16, 10));
+        }
+    }
+    if entries.is_empty() {
+        return;
     }
 
-    if st.preview.thumb != 0 {
-        DwmUnregisterThumbnail(st.preview.thumb);
-        st.preview.thumb = 0;
+    // Every card is the same height; the width follows the window's aspect
+    // ratio, clamped to a sensible range.
+    let card_h = px(PREVIEW_HEIGHT) - px(CARD_PAD) * 2;
+    let min_w = px(CARD_MIN_WIDTH);
+    let max_w = px(CARD_MAX_WIDTH);
+    let mut widths: Vec<i32> = Vec::with_capacity(entries.len());
+    for &(_, _, sw, sh) in &entries {
+        let mut w = (card_h * sw / sh.max(1)).clamp(min_w, max_w);
+        if w % 2 == 1 {
+            w += 1;
+        }
+        widths.push(w);
+    }
+    let gap = px(CARD_GAP);
+    let pad = px(CARD_PAD);
+    let total_w = widths.iter().sum::<i32>() + gap * (widths.len() as i32 - 1) + pad * 2;
+    let total_h = px(PREVIEW_HEIGHT);
+
+    // Centre the strip over the taskbar button, clamped to the monitor.
+    let raw_x = bar_rect.left + button.left + (button.right - button.left - total_w) / 2;
+    let min_x = bar_rect.left + px(8);
+    let max_x = (bar_rect.right - total_w - px(8)).max(min_x);
+    let x = raw_x.clamp(min_x, max_x);
+    let y = bar_rect.top - total_h - px(10);
+
+    let region = CreateRoundRectRgn(0, 0, total_w + 1, total_h + 1, px(8) * 2, px(8) * 2);
+    if !region.is_null() {
+        SetWindowRgn(st.preview.hwnd, region, TRUE);
     }
 
     SetWindowPos(
@@ -340,64 +459,75 @@ unsafe fn show(st: &mut AppState) {
         HWND_TOPMOST,
         x,
         y,
-        width,
-        height,
+        total_w,
+        total_h,
         SWP_NOACTIVATE | SWP_SHOWWINDOW,
     );
 
-    let mut thumb: isize = 0;
-    let hr = DwmRegisterThumbnail(st.preview.hwnd, source, &mut thumb);
-    if hr == 0 && thumb != 0 {
-        st.preview.thumb = thumb;
-
-        let mut size: SIZE = std::mem::zeroed();
-        DwmQueryThumbnailSourceSize(thumb, &mut size);
-        let src_w = size.cx.max(1);
-        let src_h = size.cy.max(1);
-
-        // Fit the live thumbnail with clean Windows 11 padding inside the card.
-        let pad = px(CARD_PAD);
-        let body_top = px(PREVIEW_HEADER);
-        let body_h = (height - body_top - pad).max(1);
-        let body_w = (width - pad * 2).max(1);
-        let mut draw_w = body_w;
-        let mut draw_h = body_h;
-        if src_w * draw_h > src_h * draw_w {
-            draw_h = (src_h * draw_w) / src_w.max(1);
-        } else {
-            draw_w = (src_w * draw_h) / src_h.max(1);
-        }
-        let dest = RECT {
-            left: pad + (body_w - draw_w) / 2,
-            top: body_top + (body_h - draw_h) / 2,
-            right: pad + (body_w - draw_w) / 2 + draw_w,
-            bottom: body_top + (body_h - draw_h) / 2 + draw_h,
+    // Lay the cards out left to right and fit each thumbnail into its card.
+    let band = px(CARD_CLOSE_BAND);
+    let mut cursor_x = pad;
+    for (i, w) in widths.iter().enumerate() {
+        let card = RECT {
+            left: cursor_x,
+            top: pad,
+            right: cursor_x + w,
+            bottom: pad + card_h,
         };
+        st.preview.cards.push(card);
+
+        let (task_index, thumb, src_w, src_h) = entries[i];
+        st.preview.tasks.push(task_index);
+        if thumb == 0 {
+            cursor_x += w + gap;
+            continue;
+        }
+        thumbs.push(thumb);
+        // Windows 11 fills the card with the window image and crops the
+        // overflow, rather than letterboxing a thin strip inside a big card.
+        let body_h = (card_h - band - px(4)).max(1);
+        let body_w = (w - px(6)).max(1);
+        let dest = RECT {
+            left: card.left + px(3),
+            top: card.top + band,
+            right: card.left + px(3) + body_w,
+            bottom: card.top + band + body_h,
+        };
+        st.preview.dests.push(dest);
+
+        let scale = (body_w as f32 / src_w as f32).max(body_h as f32 / src_h as f32);
+        let vis_w = ((body_w as f32 / scale).round() as i32).clamp(1, src_w);
+        let vis_h = ((body_h as f32 / scale).round() as i32).clamp(1, src_h);
+        let src_x = (src_w - vis_w) / 2;
+        let src_y = (src_h - vis_h) / 2;
 
         let props = DWM_THUMBNAIL_PROPERTIES {
-            dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY,
+            dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_VISIBLE | DWM_TNP_OPACITY,
             rcDestination: dest,
             rcSource: RECT {
-                left: 0,
-                top: 0,
-                right: src_w,
-                bottom: src_h,
+                left: src_x,
+                top: src_y,
+                right: src_x + vis_w,
+                bottom: src_y + vis_h,
             },
             opacity: 255,
             fVisible: TRUE,
             fSourceClientAreaOnly: FALSE,
         };
         DwmUpdateThumbnailProperties(thumb, &props);
+
+        cursor_x += w + gap;
     }
 
+    st.preview.thumbs = thumbs;
     st.preview.visible = true;
-    st.preview.task = Some(task_index);
-    CLOSE_HOVER.store(false, Ordering::Relaxed);
+    CLOSE_HOVER.store(-1, Ordering::Relaxed);
     InvalidateRect(st.preview.hwnd, null_mut(), FALSE);
 }
 
-/// Paint the Windows 11 hover preview card: frosted glass backdrop, 1 px rim
-/// border, app icon + regular Segoe UI title, and red-on-hover Close X button.
+/// Paint the Windows 11 hover thumbnail strip: a frosted backdrop, one rounded
+/// card per open window with a live thumbnail, and a close button in each
+/// card's top-right corner.
 pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
     let hdc = BeginPaint(hwnd, &mut ps);
@@ -409,22 +539,22 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let width = client.right - client.left;
     let height = client.bottom - client.top;
     if width <= 0 || height <= 0 {
-        EndPaint(hwnd, &ps);
+        EndPaint(hwnd, &mut ps);
         return;
     }
 
     let scale = st.bars.get(st.preview.bar).map(|b| b.scale).unwrap_or(1.0);
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
-    let header = px(PREVIEW_HEADER);
+    let band = px(CARD_CLOSE_BAND);
     let th = crate::theme::current();
 
     let Some(mut canvas) = Canvas::new(width, height) else {
-        EndPaint(hwnd, &ps);
+        EndPaint(hwnd, &mut ps);
         return;
     };
     let dc = canvas.dc;
 
-    // Frosted card surface with subtle 1 px Windows 11 outer rim border.
+    // Frosted backdrop behind the cards.
     let mut win_rect: RECT = std::mem::zeroed();
     GetWindowRect(hwnd, &mut win_rect);
     if let Some(blurred) = crate::canvas::capture_blurred(win_rect.left, win_rect.top, width, height, 14) {
@@ -435,85 +565,75 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         FillRect(dc, &client, bg);
         DeleteObject(bg as HGDIOBJ);
     }
-    canvas.stroke_round_rect_aa(&client, px(8), th.bar_top_border, if th.light { 0.12 } else { 0.14 });
 
-    // Subtle inset backing behind the thumbnail area.
-    let pad = px(CARD_PAD);
-    let well = RECT {
-        left: pad,
-        top: header,
-        right: width - pad,
-        bottom: height - pad,
-    };
-    canvas.blend_round_rect(&well, px(4), rgb(0, 0, 0), if th.light { 0.04 } else { 0.22 });
+    let close_hover = CLOSE_HOVER.load(Ordering::Relaxed);
+    let snap_hover = SNAP_HOVER.load(Ordering::Relaxed);
+    let btn = px(18);
+    let gap = px(4);
+    for (i, card) in st.preview.cards.iter().enumerate() {
+        // Card surface and rim.
+        canvas.blend_round_rect(
+            card,
+            px(6),
+            th.preview_bg,
+            if th.light { 0.72 } else { 0.86 },
+        );
+        canvas.stroke_round_rect_aa(card, px(6), th.bar_top_border, if th.light { 0.16 } else { 0.18 });
 
-    // Header: 16 px app icon + window title.
-    let mut text_left = px(12);
-    if let Some(task) = st.preview.task.and_then(|i| st.tasks.get(i)) {
-        if let Some(icon) = &task.icon {
-            let s = px(16);
-            let pixels = icon.bitmap(s);
-            canvas.blend_icon(&pixels, s, px(10), (header - s) / 2);
-            text_left = px(10) + s + px(8);
+        // Snap/Tile button (2×2 grid icon) to the left of the close button.
+        let sx = card.right - btn * 2 - gap * 2;
+        let sy = (card.top + band - btn) / 2;
+        let snap_rect = RECT {
+            left: sx,
+            top: sy,
+            right: sx + btn,
+            bottom: sy + btn,
+        };
+        let tile_color = if snap_hover == i as i32 {
+            canvas.blend_round_rect(&snap_rect, px(4), th.accent, 0.90);
+            rgb(255, 255, 255)
+        } else {
+            th.preview_icon
+        };
+        let sq = px(4);
+        let sg = px(2);
+        let gx = (snap_rect.left + snap_rect.right - (sq * 2 + sg)) / 2;
+        let gy = (snap_rect.top + snap_rect.bottom - (sq * 2 + sg)) / 2;
+        for (rx, ry) in [(0, 0), (sq + sg, 0), (0, sq + sg), (sq + sg, sq + sg)] {
+            let cell = RECT {
+                left: gx + rx,
+                top: gy + ry,
+                right: gx + rx + sq,
+                bottom: gy + ry + sq,
+            };
+            canvas.stroke_round_rect_aa(&cell, px(1), tile_color, 0.92);
         }
+
+        // Close button in the card's top-right corner.
+        let bx = card.right - btn - gap;
+        let by = (card.top + band - btn) / 2;
+        let btn_rect = RECT {
+            left: bx,
+            top: by,
+            right: bx + btn,
+            bottom: by + btn,
+        };
+        let x_color = if close_hover == i as i32 {
+            canvas.blend_round_rect(&btn_rect, px(4), rgb(196, 43, 28), 0.95);
+            rgb(255, 255, 255)
+        } else {
+            th.preview_icon
+        };
+        glyphs::paint(
+            &mut canvas,
+            glyphs::CLOSE,
+            (btn_rect.left + btn_rect.right) / 2,
+            (btn_rect.top + btn_rect.bottom) / 2,
+            px(10),
+            x_color,
+        );
     }
 
-    let title = st
-        .preview
-        .task
-        .and_then(|i| st.tasks.get(i))
-        .map(|t| t.title.clone())
-        .unwrap_or_default();
-    let font_h = -((9.0 * 96.0 * scale / 72.0).round() as i32);
-    let font = CreateFontW(
-        font_h,
-        0,
-        0,
-        0,
-        400,
-        0,
-        0,
-        0,
-        DEFAULT_CHARSET as u32,
-        OUT_DEFAULT_PRECIS as u32,
-        CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_QUALITY as u32,
-        DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
-        wide("Segoe UI").as_ptr(),
-    );
-    let close_w = px(36);
-    let mut tr = RECT {
-        left: text_left,
-        top: 0,
-        right: width - close_w - px(4),
-        bottom: header,
-    };
-    draw_text(dc, &title, &mut tr, font, th.preview_text, false);
-
-    // Close button: crisp anti-aliased X, red tile on hover (Windows 11 style).
-    let close_hover = CLOSE_HOVER.load(Ordering::Relaxed);
-    let close_rect = RECT {
-        left: width - close_w,
-        top: 0,
-        right: width,
-        bottom: header,
-    };
-    let x_color = if close_hover {
-        canvas.blend_round_rect(&close_rect, px(4), rgb(196, 43, 28), 0.95);
-        rgb(255, 255, 255)
-    } else {
-        th.preview_icon
-    };
-    glyphs::paint(
-        &mut canvas,
-        glyphs::CLOSE,
-        (close_rect.left + close_rect.right) / 2,
-        header / 2,
-        px(10),
-        x_color,
-    );
-
     BitBlt(hdc, 0, 0, width, height, dc, 0, 0, SRCCOPY);
-    DeleteObject(font as HGDIOBJ);
-    EndPaint(hwnd, &ps);
+    EndPaint(hwnd, &mut ps);
 }

@@ -573,7 +573,7 @@ unsafe fn paint(hwnd: HWND) {
     let mem = CreateCompatibleDC(hdc);
     let bmp = CreateCompatibleBitmap(hdc, w, h);
     let old_bmp = SelectObject(mem, bmp as HGDIOBJ);
-    let font = CreateFontW(-12, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, CLEARTYPE_QUALITY as u32, DEFAULT_PITCH as u32, wide("Segoe UI").as_ptr());
+    let font = CreateFontW(-12, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, ANTIALIASED_QUALITY as u32, DEFAULT_PITCH as u32, wide("Segoe UI").as_ptr());
 
     DESK.with(|d| {
         let d = d.borrow();
@@ -609,12 +609,22 @@ unsafe fn paint(hwnd: HWND) {
                 }
                 let is_sel = d.selected.contains(&i);
                 let is_hov = d.hover == Some(i);
-                if is_sel || is_hov {
-                    let br = CreateSolidBrush(if is_sel { 0x00523A24 } else { 0x003A2E22 });
-                    let pen = CreatePen(PS_SOLID, 1, if is_sel { 0x00FFA050 } else { 0x00786858 });
+                if is_hov && !is_sel {
+                    // Windows 11 gives a hovered desktop icon a soft rounded
+                    // plate behind the icon itself.
+                    let hov = RECT {
+                        left: r.left + 2,
+                        top: r.top + 2,
+                        right: r.right - 2,
+                        bottom: r.top + ipx + 8,
+                    };
+                    let br = CreateSolidBrush(0x00222222);
+                    let pen = CreatePen(PS_SOLID, 1, 0x00FFFFFF);
                     let ob = SelectObject(mem, br as HGDIOBJ);
                     let op = SelectObject(mem, pen as HGDIOBJ);
-                    Rectangle(mem, r.left, r.top, r.right, r.bottom);
+                    let old_bk = SetBkMode(mem, TRANSPARENT as i32);
+                    RoundRect(mem, hov.left, hov.top, hov.right, hov.bottom, 8, 8);
+                    SetBkMode(mem, old_bk);
                     SelectObject(mem, op); SelectObject(mem, ob);
                     DeleteObject(br as HGDIOBJ); DeleteObject(pen as HGDIOBJ);
                 }
@@ -639,6 +649,31 @@ unsafe fn paint(hwnd: HWND) {
                     DrawTextW(mem, buf.as_ptr(), buf.len() as i32 - 1, &mut tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
                 } else {
                     let lbl = wide(&item.name);
+                    // Windows 11 highlights a selected desktop icon with a
+                    // rounded accent pill behind the label text only; the
+                    // icon itself is never boxed.
+                    if is_sel {
+                        let mut meas = RECT { left: 0, top: 0, right: r.right - r.left, bottom: r.bottom - r.top };
+                        DrawTextW(mem, lbl.as_ptr(), lbl.len() as i32 - 1, &mut meas, DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX | DT_CALCRECT);
+                        let tw = (meas.right - meas.left).max(1);
+                        let th = (meas.bottom - meas.top).max(1);
+                        let cx = (r.left + r.right) / 2;
+                        let sel_r = RECT {
+                            left: cx - tw / 2 - 5,
+                            top: text_top - 1,
+                            right: cx + tw / 2 + 5,
+                            bottom: text_top + th + 1,
+                        };
+                        let br = CreateSolidBrush(0x00A06A28);
+                        let pen = CreatePen(PS_SOLID, 1, 0x00FFFFFF);
+                        let ob = SelectObject(mem, br as HGDIOBJ);
+                        let op = SelectObject(mem, pen as HGDIOBJ);
+                        let old_bk = SetBkMode(mem, TRANSPARENT as i32);
+                        RoundRect(mem, sel_r.left, sel_r.top, sel_r.right, sel_r.bottom, 10, 10);
+                        SetBkMode(mem, old_bk);
+                        SelectObject(mem, op); SelectObject(mem, ob);
+                        DeleteObject(br as HGDIOBJ); DeleteObject(pen as HGDIOBJ);
+                    }
                     let mut sh_r = RECT { left: r.left + 3, top: text_top + 1, right: r.right - 1, bottom: r.bottom - 1 };
                     SetTextColor(mem, 0x00000000);
                     DrawTextW(mem, lbl.as_ptr(), lbl.len() as i32 - 1, &mut sh_r, DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);

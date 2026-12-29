@@ -111,8 +111,14 @@ pub struct Bar {
 
 pub struct Preview {
     pub hwnd: HWND,
-    pub thumb: isize,
-    pub task: Option<usize>,
+    /// Live DWM thumbnails, one per window card in the strip.
+    pub thumbs: Vec<isize>,
+    /// Task index backing each card.
+    pub tasks: Vec<usize>,
+    /// Card rectangles in window coordinates.
+    pub cards: Vec<RECT>,
+    /// Thumbnail destination rectangles in window coordinates.
+    pub dests: Vec<RECT>,
     pub bar: usize,
     pub visible: bool,
     pub hover_tick: u64,
@@ -401,6 +407,9 @@ pub struct AppState {
     pub autohide: bool,
     /// Windows 11 taskbar alignment: false = Center (default), true = Left.
     pub align_left: bool,
+    /// Windows 11 taskbar alignment: true = Right (Settings ▸ Taskbar ▸
+    /// Taskbar items offers Left / Center / Right).
+    pub align_right: bool,
     /// Search appearance: 0 = Icon only, 1 = Search box pill, 2 = Hidden.
     pub search_mode: u8,
     /// Show the Task View button on the taskbar.
@@ -419,8 +428,10 @@ thread_local! {
         pins: Vec::new(),
         preview: Preview {
             hwnd: std::ptr::null_mut(),
-            thumb: 0,
-            task: None,
+            thumbs: Vec::new(),
+            tasks: Vec::new(),
+            cards: Vec::new(),
+            dests: Vec::new(),
             bar: 0,
             visible: false,
             hover_tick: 0,
@@ -559,6 +570,7 @@ thread_local! {
         wifi: false,
         autohide: false,
         align_left: false,
+        align_right: false,
         search_mode: 0,
         show_taskview: false,
         show_widgets: false,
@@ -631,7 +643,9 @@ impl AppState {
                     self.autohide = v.trim() == "1";
                 }
                 if let Some(v) = line.strip_prefix("align=") {
-                    self.align_left = v.trim().eq_ignore_ascii_case("left");
+                    let v = v.trim();
+                    self.align_left = v.eq_ignore_ascii_case("left");
+                    self.align_right = v.eq_ignore_ascii_case("right");
                 }
                 if let Some(v) = line.strip_prefix("search=") {
                     self.search_mode = match v.trim() {
@@ -671,7 +685,13 @@ impl AppState {
                 "dnd={}\nautohide={}\nalign={}\nsearch={}\ntaskview={}\nwidgets={}\n",
                 if self.flyout.dnd { 1 } else { 0 },
                 if self.autohide { 1 } else { 0 },
-                if self.align_left { "left" } else { "center" },
+                if self.align_left {
+                    "left"
+                } else if self.align_right {
+                    "right"
+                } else {
+                    "center"
+                },
                 search,
                 if self.show_taskview { 1 } else { 0 },
                 if self.show_widgets { 1 } else { 0 },

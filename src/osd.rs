@@ -86,7 +86,7 @@ pub unsafe fn show(volume: f32, muted: bool, bar_rect: &RECT, scale: f64) {
     let x = mx + (mw - w) / 2;
     let y = bar_rect.top - h - px(36);
 
-    let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, px(16), px(16));
+    let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, px(8), px(8));
     if !rgn.is_null() {
         SetWindowRgn(hwnd, rgn, TRUE);
     }
@@ -168,9 +168,10 @@ unsafe fn paint(hwnd: HWND) {
             };
             glyphs::paint(&mut canvas, glyph, px(24), h / 2, px(18), th.text);
 
-            // Track + fill
+            // Track + fill. Windows 11 shows a plain level bar next to the
+            // speaker glyph, with no numeric percentage.
             let track_l = px(44);
-            let track_r = w - px(46);
+            let track_r = w - px(20);
             let track_cy = h / 2;
             let track = RECT {
                 left: track_l,
@@ -199,50 +200,6 @@ unsafe fn paint(hwnd: HWND) {
                 };
                 canvas.blend_round_rect(&fill, px(2), th.accent, 1.0);
             }
-
-            // Percentage readout
-            let text = if muted {
-                "0".to_string()
-            } else {
-                format!("{}", pct)
-            };
-            let dpi = (96.0 * scale).round().max(48.0) as i32;
-            let font = CreateFontW(
-                -(10 * dpi / 72),
-                0,
-                0,
-                0,
-                500,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET as u32,
-                OUT_DEFAULT_PRECIS as u32,
-                CLIP_DEFAULT_PRECIS as u32,
-                CLEARTYPE_QUALITY as u32,
-                DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
-                wide("Segoe UI").as_ptr(),
-            );
-            let mut tr = RECT {
-                left: track_r + px(6),
-                top: 0,
-                right: w - px(12),
-                bottom: h,
-            };
-            let buf = wide(&text);
-            let old_f = SelectObject(canvas.dc, font as HGDIOBJ);
-            let old_c = SetTextColor(canvas.dc, th.text);
-            SetBkMode(canvas.dc, TRANSPARENT as i32);
-            DrawTextW(
-                canvas.dc,
-                buf.as_ptr(),
-                buf.len() as i32 - 1,
-                &mut tr,
-                DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
-            );
-            SelectObject(canvas.dc, old_f);
-            SetTextColor(canvas.dc, old_c);
-            DeleteObject(font as HGDIOBJ);
 
             BitBlt(hdc, 0, 0, w, h, canvas.dc, 0, 0, SRCCOPY);
         }

@@ -14,9 +14,10 @@ use windows_sys::Win32::Devices::Display::{GetMonitorBrightness, SetMonitorBrigh
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::NetworkManagement::WiFi::{
-    dot11_radio_state_off, dot11_radio_state_on, wlan_intf_opcode_radio_state, WlanCloseHandle,
+    dot11_radio_state_off, dot11_radio_state_on, wlan_interface_state_connected,
+    wlan_intf_opcode_current_connection, wlan_intf_opcode_radio_state, WlanCloseHandle,
     WlanEnumInterfaces, WlanFreeMemory, WlanOpenHandle, WlanQueryInterface, WlanSetInterface,
-    WLAN_INTERFACE_INFO, WLAN_INTERFACE_INFO_LIST, WLAN_RADIO_STATE,
+    WLAN_CONNECTION_ATTRIBUTES, WLAN_INTERFACE_INFO, WLAN_INTERFACE_INFO_LIST, WLAN_RADIO_STATE,
 };
 use windows_sys::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
@@ -86,6 +87,9 @@ struct SubState {
     wifi_list: Vec<WifiEntry>,
     bt_list: Vec<BtEntry>,
     audio_list: Vec<AudioEntry>,
+    /// SSID of the network the machine is associated with, shown under the
+    /// Wi-Fi tile exactly like Windows 11 does.
+    ssid: String,
     scroll: i32,
     pw_ssid: String,
     pw_input: String,
@@ -99,6 +103,7 @@ impl SubState {
             wifi_list: Vec::new(),
             bt_list: Vec::new(),
             audio_list: Vec::new(),
+            ssid: String::new(),
             scroll: 0,
             pw_ssid: String::new(),
             pw_input: String::new(),
@@ -150,6 +155,8 @@ pub enum QuickAction {
 struct Layout {
     tiles: [RECT; TILE_COUNT],
     tile_labels: [RECT; TILE_COUNT],
+    /// Second caption line under a tile, e.g. the connected network name.
+    tile_sub: [RECT; TILE_COUNT],
     bright: RECT,
     bright_track: RECT,
     volume: RECT,
@@ -158,6 +165,7 @@ struct Layout {
     sound_out: RECT,
     divider_y: i32,
     settings: RECT,
+    settings_label: RECT,
     footer_text: RECT,
 }
 
@@ -285,7 +293,20 @@ unsafe extern "system" fn wnd_proc(
             match action {
                 Some(QuickAction::Settings) => {
                     try_with_state(|st| hide(st));
-                    open_uri("ms-settings:");
+                    let path = std::env::var("LOCALAPPDATA")
+                        .map(|p| {
+                            std::path::PathBuf::from(p)
+                                .join("Programs")
+                                .join("winrust-taskbar")
+                                .join("winrust-settings.exe")
+                        })
+                        .ok()
+                        .filter(|p| p.exists());
+                    if let Some(p) = path {
+                        open_uri(&p.to_string_lossy());
+                    } else {
+                        open_uri("ms-settings:");
+                    }
                 }
                 Some(QuickAction::OpenUri(uri)) => {
                     try_with_state(|st| hide(st));
@@ -411,8 +432,9 @@ fn empty_rect() -> RECT {
 
 fn panel_height(scale: f64, show_bright: bool, show_volume: bool) -> i32 {
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
-    // Top pad + 2 rows of (48 tile + 22 label) + row gap + sliders + footer
-    let mut h = 20 + 70 + 12 + 70 + 16;
+    // Top pad + 2 rows of (48 tile + 34 two-line caption) + row gap + sliders
+    // + footer.
+    let mut h = 20 + 82 + 12 + 82 + 16;
     if show_bright {
         h += 40 + 10;
     }
@@ -441,11 +463,14 @@ fn compute_layout(width: i32, scale: f64, show_bright: bool, show_volume: bool) 
     let col_gap = px(12);
     let row_gap = px(12);
     let tile_h = px(48);
-    let label_h = px(22);
+    // Two caption lines under every tile: the action name and, where Windows
+    // shows one, the current state (network name, "Not connected", ...).
+    let label_h = px(34);
     let tile_w = ((width - margin * 2 - col_gap * 2) / 3).max(px(64));
 
     let mut tiles = [empty_rect(); TILE_COUNT];
     let mut tile_labels = [empty_rect(); TILE_COUNT];
+    let mut tile_sub = [empty_rect(); TILE_COUNT];
     for i in 0..TILE_COUNT {
         let col = (i % 3) as i32;
         let row = (i / 3) as i32;
@@ -459,7 +484,13 @@ fn compute_layout(width: i32, scale: f64, show_bright: bool, show_volume: bool) 
         };
         tile_labels[i] = RECT {
             left: left - px(4),
-            top: top + tile_h + px(2),
+            top: top + tile_h + px(1),
+            right: left + tile_w + px(4),
+            bottom: top + tile_h + px(17),
+        };
+        tile_sub[i] = RECT {
+            left: left - px(4),
+            top: top + tile_h + px(16),
             right: left + tile_w + px(4),
             bottom: top + tile_h + label_h,
         };
@@ -511,23 +542,31 @@ fn compute_layout(width: i32, scale: f64, show_bright: bool, show_volume: bool) 
     let divider_y = y;
     let footer_top = divider_y + 1;
     let footer_h = px(48);
-    let btn = px(32);
+    // Windows 11's footer ends with a gear icon and the "All settings" label.
+    let btn = px(22);
     let settings = RECT {
         left: width - margin - btn,
         top: footer_top + (footer_h - btn) / 2,
         right: width - margin,
         bottom: footer_top + (footer_h + btn) / 2,
     };
+    let settings_label = RECT {
+        left: settings.left - px(74),
+        top: footer_top,
+        right: settings.left - px(6),
+        bottom: footer_top + footer_h,
+    };
     let footer_text = RECT {
         left: margin + px(2),
         top: footer_top,
-        right: settings.left - px(8),
+        right: settings_label.left - px(8),
         bottom: footer_top + footer_h,
     };
 
     Layout {
         tiles,
         tile_labels,
+        tile_sub,
         bright,
         bright_track,
         volume,
@@ -536,6 +575,7 @@ fn compute_layout(width: i32, scale: f64, show_bright: bool, show_volume: bool) 
         sound_out,
         divider_y,
         settings,
+        settings_label,
         footer_text,
     }
 }
@@ -591,7 +631,7 @@ fn hit(lay: &Layout, st: &AppState, x: i32, y: i32) -> i32 {
             return HOVER_VOLUME;
         }
     }
-    if point_in(&lay.settings, x, y) {
+    if point_in(&lay.settings, x, y) || point_in(&lay.settings_label, x, y) {
         return HOVER_SETTINGS;
     }
     HOVER_NONE
@@ -748,10 +788,12 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
     crate::tray::dismiss(st);
     crate::jump::dismiss(st);
     refresh_state(st);
+    let ssid = current_ssid();
     SUB.with(|s| {
         let mut sub = s.borrow_mut();
         sub.view = QuickView::Main;
         sub.scroll = 0;
+        sub.ssid = ssid;
     });
     st.quick.bar = bar_index;
     st.quick.hover = HOVER_NONE;
@@ -808,7 +850,9 @@ pub fn refresh_audio(st: &mut AppState) {
             unsafe {
                 InvalidateRect(st.quick.hwnd, null_mut(), FALSE);
             }
-        } else if !st.quick.visible && vol_changed && old_vol > 0.0 {
+        } else if !st.quick.visible && vol_changed {
+            // Windows 11 pops the volume OSD for every level change, including
+            // the first one coming up from silence.
             if let Some(bar) = st.bars.first() {
                 unsafe {
                     crate::osd::show(vol, muted, &bar.rc_shown, bar.scale);
@@ -1308,9 +1352,10 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> QuickAction {
             InvalidateRect(hwnd, null_mut(), FALSE);
         }
         5 => {
-            st.flyout.dnd = !st.flyout.dnd;
-            st.save_settings();
-            InvalidateRect(hwnd, null_mut(), FALSE);
+            // Windows 11's Accessibility tile opens the accessibility
+            // settings; the notification centre owns the Do Not Disturb
+            // toggle.
+            return QuickAction::OpenUri("ms-settings:easeofaccess");
         }
         HOVER_MUTE => {
             if st.quick.audio_ok {
@@ -1544,6 +1589,62 @@ fn read_wifi() -> (bool, bool) {
     }
 }
 
+/// The SSID of the Wi-Fi network this machine is currently associated with.
+/// Windows 11 shows it as the second line of the Wi-Fi quick-action tile.
+fn current_ssid() -> String {
+    unsafe {
+        let mut handle: HANDLE = null_mut();
+        let mut negotiated = 0u32;
+        if WlanOpenHandle(2, std::ptr::null(), &mut negotiated, &mut handle) != 0
+            || handle.is_null()
+        {
+            return String::new();
+        }
+        let mut list: *mut WLAN_INTERFACE_INFO_LIST = null_mut();
+        if WlanEnumInterfaces(handle, std::ptr::null(), &mut list) != 0 || list.is_null() {
+            WlanCloseHandle(handle, std::ptr::null());
+            return String::new();
+        }
+        let count = (*list).dwNumberOfItems as usize;
+        let base = std::ptr::addr_of!((*list).InterfaceInfo).cast::<WLAN_INTERFACE_INFO>();
+        let mut ssid = String::new();
+        for i in 0..count {
+            let info = &*base.add(i);
+            if info.isState != wlan_interface_state_connected {
+                continue;
+            }
+            let mut size = 0u32;
+            let mut data: *mut core::ffi::c_void = null_mut();
+            let mut value_type = 0i32;
+            if WlanQueryInterface(
+                handle,
+                &info.InterfaceGuid,
+                wlan_intf_opcode_current_connection,
+                std::ptr::null(),
+                &mut size,
+                &mut data,
+                &mut value_type,
+            ) != 0
+                || data.is_null()
+            {
+                continue;
+            }
+            let attrs = &*(data as *const WLAN_CONNECTION_ATTRIBUTES);
+            let len = (attrs.wlanAssociationAttributes.dot11Ssid.uSSIDLength as usize).min(32);
+            ssid = String::from_utf8_lossy(
+                &attrs.wlanAssociationAttributes.dot11Ssid.ucSSID[..len],
+            )
+            .trim()
+            .to_string();
+            WlanFreeMemory(data as *const _);
+            break;
+        }
+        WlanFreeMemory(list as *const _);
+        WlanCloseHandle(handle, std::ptr::null());
+        ssid
+    }
+}
+
 unsafe fn wifi_radio_state(handle: HANDLE, guid: &GUID) -> Option<bool> {
     let mut size = 0u32;
     let mut data: *mut core::ffi::c_void = null_mut();
@@ -1729,7 +1830,7 @@ unsafe fn make_font(pt: i32, dpi: i32, weight: i32, face: &str) -> HFONT {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_QUALITY as u32,
+        ANTIALIASED_QUALITY as u32,
         DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
         face_w.as_ptr(),
     )
@@ -1899,7 +2000,9 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let label_font = make_font(9, dpi, 400, "Segoe UI");
     let title_font = make_font(11, dpi, 600, "Segoe UI");
 
-    canvas.paint_acrylic_panel(hwnd, &client, px(12), 0.80, 0.86);
+    // Windows 11's Quick Settings is a Mica surface, so it never shows the
+    // windows behind it.
+    canvas.paint_mica_panel(&client, px(12));
 
     let view = current_view();
     if view != QuickView::Main {
@@ -1924,6 +2027,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
 
     // 3x2 Windows 11 Quick Settings tiles with split buttons & labels underneath.
     let airplane_on = AIRPLANE_ON.load(std::sync::atomic::Ordering::Relaxed);
+    let ssid = SUB.with(|s| s.borrow().ssid.clone());
     for i in 0..TILE_COUNT {
         let rect = lay.tiles[i];
         let is_split = i == 0 || i == 1;
@@ -1961,7 +2065,52 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 "Night light",
                 glyphs::SUN,
             ),
-            _ => (st.flyout.dnd, true, "Do not disturb", glyphs::MOON),
+            _ => (false, true, "Accessibility", glyphs::ACCESSIBILITY),
+        };
+        // Windows 11 puts the current state on a second caption line: the
+        // connected network under Wi-Fi, "Available" when the radio is on but
+        // not joined, "Not connected" when it is off.
+        let sub_caption: String = match i {
+            0 => {
+                if !st.quick.wifi_available {
+                    "Connected".to_string()
+                } else if !st.quick.wifi_on {
+                    "Not connected".to_string()
+                } else if ssid.is_empty() {
+                    "Available".to_string()
+                } else {
+                    ssid.clone()
+                }
+            }
+            1 => {
+                if BT_ON.load(std::sync::atomic::Ordering::Relaxed) {
+                    "Not connected".to_string()
+                } else {
+                    "Off".to_string()
+                }
+            }
+            2 => {
+                if airplane_on {
+                    "On".to_string()
+                } else {
+                    "Off".to_string()
+                }
+            }
+            3 => {
+                if ENERGY_SAVER_ON.load(std::sync::atomic::Ordering::Relaxed) {
+                    "On".to_string()
+                } else {
+                    "Off".to_string()
+                }
+            }
+            4 => {
+                if NIGHT_LIGHT_ON.load(std::sync::atomic::Ordering::Relaxed) {
+                    "On".to_string()
+                } else {
+                    "Off".to_string()
+                }
+            }
+            _ => "Quick Assist".to_string(),
         };
         let left_hovered = st.quick.hover == i as i32 && enabled;
         let right_hovered = (i == 0 && st.quick.hover == HOVER_WIFI_MORE)
@@ -2049,6 +2198,15 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             &mut lr,
             label_font,
             th.text,
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS,
+        );
+        let mut sr = lay.tile_sub[i];
+        draw_text_flags(
+            dc,
+            &sub_caption,
+            &mut sr,
+            label_font,
+            th.text_dim,
             DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS,
         );
     }
@@ -2143,6 +2301,16 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         (lay.settings.top + lay.settings.bottom) / 2,
         px(16),
         if gear_hover { th.text } else { th.text_secondary },
+    );
+    // Windows 11 labels the gear "All settings".
+    let mut sr = lay.settings_label;
+    draw_text_flags(
+        dc,
+        "All settings",
+        &mut sr,
+        label_font,
+        if gear_hover { th.text } else { th.text_secondary },
+        DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS,
     );
 
     BitBlt(hdc, 0, 0, width, height, dc, 0, 0, SRCCOPY);

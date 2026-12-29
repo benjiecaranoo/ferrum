@@ -26,16 +26,17 @@ const INLINE_ICON: i32 = 32;
 const QUICK_SETTINGS: i32 = 56;
 const QUICK_GAP: i32 = 14;
 const CLOCK_WIDTH: i32 = 78;
-const BELL_WIDTH: i32 = 30;
-const SHOW_DESKTOP: i32 = 12;
+const SHOW_DESKTOP: i32 = 6;
 
 const HIDE_DELAY_MS: u64 = 350;
-const SLIDE_STEP: f32 = 0.25;
+const SLIDE_STEP: f32 = 0.14;
+const REVEAL_STEP: f32 = 0.30;
 const MENU_AUTOHIDE: u32 = 1;
 const MENU_REPLACE: u32 = 2;
 const MENU_STARTUP: u32 = 3;
 const MENU_ALIGN_CENTER: u32 = 4;
 const MENU_ALIGN_LEFT: u32 = 5;
+const MENU_ALIGN_RIGHT: u32 = 13;
 const MENU_SEARCH_BOX: u32 = 6;
 const MENU_SEARCH_ICON: u32 = 7;
 const MENU_SEARCH_HIDE: u32 = 8;
@@ -128,7 +129,16 @@ fn hover_tip_text(st: &AppState, h: Hover) -> String {
                 5 => "Friday",
                 _ => "Saturday",
             };
-            format!("{}, {} {}, {}", day, month_name(now.wMonth as u32), now.wDay, now.wYear)
+            // Windows 11 shows the date *and* the current time on the clock
+            // tooltip.
+            format!(
+                "{}, {} {}, {}  {}",
+                day,
+                month_name(now.wMonth as u32),
+                now.wDay,
+                now.wYear,
+                format_local_time(&now)
+            )
         },
         Hover::Bell => {
             let n: usize = st.flyout.groups.iter().map(|g| g.items.len()).sum();
@@ -192,7 +202,7 @@ unsafe extern "system" fn tip_wnd_proc(
                     DEFAULT_CHARSET as u32,
                     OUT_DEFAULT_PRECIS as u32,
                     CLIP_DEFAULT_PRECIS as u32,
-                    CLEARTYPE_QUALITY as u32,
+                    ANTIALIASED_QUALITY as u32,
                     DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
                     wide("Segoe UI").as_ptr(),
                 );
@@ -338,7 +348,7 @@ pub unsafe fn tick_tooltip(st: &AppState) {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_QUALITY as u32,
+        ANTIALIASED_QUALITY as u32,
         DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
         wide("Segoe UI").as_ptr(),
     );
@@ -373,7 +383,7 @@ pub fn layout(
     width: i32,
     height: i32,
     inline_n: usize,
-    align_left: bool,
+    align: u8,
     search_mode: u8,
     show_taskview: bool,
     show_widgets: bool,
@@ -388,7 +398,9 @@ pub fn layout(
     };
 
     // System tray, laid out from the right edge inwards the way Windows 11
-    // does: [show desktop][bell][clock + date][network + volume][hidden icons].
+    // does: [show desktop][clock + date][network + volume][hidden icons].
+    // Windows 11 24H2 dropped the standalone notification bell, so the clock
+    // sits directly against the show-desktop sliver.
     let desktop = px(SHOW_DESKTOP);
     bar.desktop_rect = RECT {
         left: width - desktop,
@@ -397,19 +409,15 @@ pub fn layout(
         bottom: height,
     };
 
-    let bell_w = px(BELL_WIDTH);
-    bar.bell_rect = RECT {
-        left: width - desktop - bell_w,
-        top: 0,
-        right: width - desktop,
-        bottom: height,
-    };
+    // The bell was removed in Windows 11 24H2; keep the slot empty so the
+    // hover hit-test never lands on it.
+    bar.bell_rect = empty;
 
     let clock_w = px(CLOCK_WIDTH);
     bar.clock_rect = RECT {
-        left: bar.bell_rect.left - clock_w,
+        left: bar.desktop_rect.left - clock_w,
         top: 0,
-        right: bar.bell_rect.left,
+        right: bar.desktop_rect.left,
         bottom: height,
     };
 
@@ -453,20 +461,39 @@ pub fn layout(
         _ => px(SEARCH_BOX_WIDTH),
     };
     let tv_w = if show_taskview { px(TASK_VIEW) } else { 0 };
-    let wg_w = if show_widgets { px(WIDGET_BUTTON) } else { 0 };
 
-    // Main app group: [Start][Search?][Task View?][Widgets?][Apps...]
-    // Matches the Windows 11 Start+Taskbar layout directly (Widgets sits right
-    // after Task View inside the centred group, or after Task View when left-aligned).
+    // The Widgets (weather) button lives at the far-left edge of the taskbar
+    // in Windows 11 24H2, outside the aligned app cluster.
+    if show_widgets {
+        let wg_w = px(WIDGET_BUTTON);
+        bar.widgets_rect = RECT {
+            left: 0,
+            top: 0,
+            right: wg_w,
+            bottom: height,
+        };
+    } else {
+        bar.widgets_rect = empty;
+    }
+
+    // Main app group: [Start][Search?][Task View?][Apps...]
     let group_width = px(START_BUTTON)
         + search_w
         + tv_w
-        + wg_w
         + bar.entries.len() as i32 * px(ENTRY_WIDTH);
-    let group_left = if align_left {
-        px(8)
-    } else {
-        ((width - group_width) / 2).max(px(8))
+    let group_left = match align {
+        // Left
+        0 => {
+            if show_widgets {
+                bar.widgets_rect.right + px(8)
+            } else {
+                px(8)
+            }
+        }
+        // Right
+        2 => (width - group_width - px(8)).max(px(8)),
+        // Center
+        _ => ((width - group_width) / 2).max(px(8)),
     };
 
     let mut x = group_left;
@@ -500,18 +527,6 @@ pub fn layout(
         x += tv_w;
     } else {
         bar.taskview_rect = empty;
-    }
-
-    if wg_w > 0 {
-        bar.widgets_rect = RECT {
-            left: x,
-            top: 0,
-            right: x + wg_w,
-            bottom: height,
-        };
-        x += wg_w;
-    } else {
-        bar.widgets_rect = empty;
     }
 
     bar.entry_rects.clear();
@@ -600,14 +615,18 @@ pub unsafe fn tick_autohide(st: &mut AppState) {
         }
         let over_x = cursor.x >= bar.rc_shown.left && cursor.x < bar.rc_shown.right;
         let on_bar = over_x && cursor.y >= bar.rc_shown.top && cursor.y < bar.rc_shown.bottom;
-        let at_edge = over_x && cursor.y >= bar.rc_monitor.bottom - 1;
+        // Windows 11 reveals the taskbar when the pointer reaches the bottom
+        // edge of the display; a couple of pixels of hot zone makes the
+        // gesture reliable instead of pixel-perfect.
+        let at_edge = over_x && cursor.y >= bar.rc_monitor.bottom - 3;
         let reveal = !autohide || on_bar || at_edge || menu_open || bar.drag.is_some();
 
         let before = bar.slide;
         if reveal {
             bar.hide_at = 0;
             if bar.slide > 0.0 {
-                bar.slide = (bar.slide - SLIDE_STEP).max(0.0);
+                // Snap back into view quickly, like the shell does.
+                bar.slide = (bar.slide - REVEAL_STEP).max(0.0);
             }
         } else if bar.slide <= 0.0 {
             if bar.hide_at == 0 {
@@ -617,6 +636,7 @@ pub unsafe fn tick_autohide(st: &mut AppState) {
                 bar.slide = SLIDE_STEP.min(1.0);
             }
         } else if bar.slide < 1.0 {
+            // Retract slowly so the bar eases away instead of vanishing.
             bar.slide = (bar.slide + SLIDE_STEP).min(1.0);
         }
 
@@ -854,13 +874,14 @@ pub unsafe fn show_quick_menu(bar_index: usize) -> bool {
 /// alignment, search mode, Task View / Widgets toggles, auto-hide, Task
 /// Manager, Taskbar settings, and replacement/startup options.
 pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
-    let Some((hwnd, autohide, align_left, search_mode, show_taskview, show_widgets)) =
+    let Some((hwnd, autohide, align_left, align_right, search_mode, show_taskview, show_widgets)) =
         crate::state::with_state(|st| {
             st.bars.get(bar_index).map(|b| {
                 (
                     b.hwnd,
                     st.autohide,
                     st.align_left,
+                    st.align_right,
                     st.search_mode,
                     st.show_taskview,
                     st.show_widgets,
@@ -890,6 +911,13 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
         MF_STRING | if align_left { MF_CHECKED } else { 0 },
         MENU_ALIGN_LEFT as usize,
         w_left.as_ptr(),
+    );
+    let w_right = wide("Right");
+    AppendMenuW(
+        align_sub,
+        MF_STRING | if align_right { MF_CHECKED } else { 0 },
+        MENU_ALIGN_RIGHT as usize,
+        w_right.as_ptr(),
     );
     let w_align = wide("Taskbar alignment");
     AppendMenuW(menu, MF_POPUP, align_sub as usize, w_align.as_ptr());
@@ -977,6 +1005,7 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
         MENU_ALIGN_CENTER => {
             crate::state::with_state(|st| {
                 st.align_left = false;
+                st.align_right = false;
                 st.save_settings();
             });
             true
@@ -984,6 +1013,15 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
         MENU_ALIGN_LEFT => {
             crate::state::with_state(|st| {
                 st.align_left = true;
+                st.align_right = false;
+                st.save_settings();
+            });
+            true
+        }
+        MENU_ALIGN_RIGHT => {
+            crate::state::with_state(|st| {
+                st.align_left = false;
+                st.align_right = true;
                 st.save_settings();
             });
             true
@@ -1081,7 +1119,13 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     }
 
     let inline_n = st.inline_tray.len();
-    let align_left = st.align_left;
+    let align = if st.align_left {
+        0
+    } else if st.align_right {
+        2
+    } else {
+        1
+    };
     let search_mode = st.search_mode;
     let show_taskview = st.show_taskview;
     let show_widgets = st.show_widgets;
@@ -1090,7 +1134,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         width,
         height,
         inline_n,
-        align_left,
+        align,
         search_mode,
         show_taskview,
         show_widgets,
@@ -1140,7 +1184,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_QUALITY as u32,
+        ANTIALIASED_QUALITY as u32,
         DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
         wide("Segoe UI").as_ptr(),
     );
@@ -1243,24 +1287,23 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         let alpha = hover_alpha(&bar, Hover::Entry(i));
         let pressed = matches!(bar.drag, Some(d) if d.kind == DragKind::Entry && d.to == i);
         // Focused apps keep a soft glass tile even without hover; hovering lifts it.
-        let mut lift = alpha * 0.11 + if entry.focused { 0.055 } else { 0.0 };
+        let mut lift = alpha * 0.11;
         if pressed {
             lift *= 0.65;
         }
 
-        // Multi-window apps show a subtle stacked card peeking out on the right
-        // edge, matching Windows 11's grouped taskbar button.
-        if entry.tasks.len() > 1 {
-            let main_t = tile(&rect, box_h);
-            let stack_r = RECT {
-                left: main_t.right - px(6),
-                top: main_t.top + px(3),
-                right: main_t.right + px(3),
-                bottom: main_t.bottom - px(3),
+        // Windows 11 marks the focused app with a neutral filled rounded square
+        // behind the icon — no outline, no accent wash. The accent shows up
+        // only in the running pill underneath.
+        if entry.focused {
+            let focus_a = if th.light { 0.085 } else { 0.125 };
+            let r = RECT {
+                left: rect.left + px(1),
+                top: px(2),
+                right: rect.right - px(1),
+                bottom: height - px(2),
             };
-            let stack_a = if th.light { 0.045 } else { 0.06 } + alpha * 0.025;
-            canvas.blend_round_rect(&stack_r, tile_rad, th.bar_hover, stack_a);
-            canvas.stroke_round_rect_aa(&stack_r, tile_rad, th.bar_top_border, stack_a * 1.1);
+            canvas.blend_round_rect(&r, px(7), th.bar_hover, focus_a);
         }
 
         paint_tile(&mut canvas, &rect, box_h, lift);
@@ -1587,24 +1630,13 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         draw_text(dc, &date, &mut r2, font, th.text, true);
     }
 
-    // Notification bell, between the clock and the show-desktop sliver. A
-    // small accent dot marks unread notifications harvested from the shell.
+    // Notification badge on the clock. Windows 11 24H2 removed the standalone
+    // bell, so unread notifications are marked on the clock itself.
     {
-        let alpha = hover_alpha(&bar, Hover::Bell);
-        let a = hover_mix(alpha, flyout_open);
-        paint_tile(&mut canvas, &bar.bell_rect, px(28), a);
-        let cx = (bar.bell_rect.left + bar.bell_rect.right) / 2;
-        glyphs::paint(&mut canvas, glyphs::BELL, cx, height / 2, px(16), th.text);
         let unread: usize = st.flyout.groups.iter().map(|g| g.items.len()).sum();
         if unread > 0 {
-            glyphs::paint(
-                &mut canvas,
-                glyphs::DOT,
-                cx + px(5),
-                height / 2 - px(5),
-                px(6),
-                th.accent,
-            );
+            let cx = bar.clock_rect.right - px(5);
+            glyphs::paint(&mut canvas, glyphs::DOT, cx, px(9), px(7), th.accent);
         }
     }
 
@@ -1684,25 +1716,31 @@ pub unsafe fn activate_entry(st: &mut AppState, bar_index: usize, slot: usize) -
         return None;
     }
 
-    // Several windows: cycle to the next one, like Windows 11 does.
-    let focused = st.tasks[entry.tasks[0]].hwnd;
-    let next = entry
-        .tasks
-        .iter()
-        .map(|&t| st.tasks[t].hwnd)
-        .find(|&h| h != focused);
-    if let Some(hwnd) = next {
-        if IsIconic(hwnd) != 0 {
-            ShowWindow(hwnd, SW_RESTORE);
-        }
-        press_keys(&[VK_MENU]);
-        SetForegroundWindow(hwnd);
-    }
+    // Several windows: Windows 11 pops up the thumbnail list so you can pick
+    // the window you want, rather than silently cycling through them.
+    crate::preview::show_entry(st, bar_index, slot);
     None
 }
 
+/// Windows hidden by the last "Show desktop" action, so the next press can
+/// restore exactly the arrangement the user had before.
+static DESKTOP_HIDDEN: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
+
+/// Toggle the desktop: the first press minimises every window, the next one
+/// puts them back where they were. Windows 11's Win+D behaves this way.
 pub unsafe fn show_desktop(st: &AppState) {
+    let mut hidden = DESKTOP_HIDDEN.lock().unwrap_or_else(|e| e.into_inner());
+    if !hidden.is_empty() {
+        for hwnd in hidden.drain(..) {
+            ShowWindow(hwnd as HWND, SW_RESTORE);
+        }
+        return;
+    }
     for task in &st.tasks {
+        if IsIconic(task.hwnd) != 0 {
+            continue;
+        }
+        hidden.push(task.hwnd as isize);
         ShowWindow(task.hwnd, SW_MINIMIZE);
     }
 }

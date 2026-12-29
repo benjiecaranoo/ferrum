@@ -122,6 +122,15 @@ unsafe fn show(st: &mut AppState, bar_index: usize) {
     let th = theme::current();
     let radius = (22.0 * scale).round().max(1.0) as i32;
     let mut backdrop = capture_blurred(mon.left, mon.top, w, h, radius);
+    // Windows 11 dims the wallpaper, not the taskbar. Our own bar would
+    // otherwise show up as a ghost strip along the bottom, so smear the
+    // row just above it down over the band it occupies.
+    let bar_band = st
+        .bars
+        .iter()
+        .find(|b| b.rc_monitor.left == mon.left && b.rc_monitor.top == mon.top)
+        .map(|b| (b.rc_shown.top - mon.top).max(0) as usize)
+        .unwrap_or(h as usize);
     if let Some(pixels) = backdrop.as_mut() {
         let tint: (u8, u8, u8) = if th.light {
             (240, 240, 244)
@@ -135,6 +144,17 @@ unsafe fn show(st: &mut AppState, bar_index: usize) {
             p[1] = (p[1] as f32 * inv + tint.1 as f32 * strength) as u8;
             p[2] = (p[2] as f32 * inv + tint.0 as f32 * strength) as u8;
             p[3] = 255;
+        }
+
+        let rows = h as usize;
+        if bar_band > 0 && bar_band < rows {
+            let stride = w as usize * 4;
+            let src = (bar_band - 1) * stride;
+            let row = pixels[src..src + stride].to_vec();
+            for y in bar_band..rows {
+                let dst = y * stride;
+                pixels[dst..dst + stride].copy_from_slice(&row);
+            }
         }
     }
 
@@ -352,7 +372,9 @@ fn build_layout(hwnds: &[HWND], w: i32, h: i32, scale: f64) -> (Vec<TaskViewCard
         return (Vec::new(), 1);
     }
     let px = |v: f64| -> i32 { (v * scale).round() as i32 };
-    let header_h = px(96.0);
+    // Windows 11's Task View overlay has no heading and no keyboard legend,
+    // so the grid gets nearly the whole panel.
+    let header_h = px(24.0);
     let margin_x = px(56.0);
     let margin_bottom = px(52.0);
     let gap = px(24.0);
@@ -366,6 +388,22 @@ fn build_layout(hwnds: &[HWND], w: i32, h: i32, scale: f64) -> (Vec<TaskViewCard
         5..=9 => px(410.0),
         _ => px(350.0),
     };
+
+    // Windows 11 sizes every card to the real aspect ratio of its window,
+    // so a 4:3 window is not letterboxed inside a 16:9 frame.
+    let aspects: Vec<f64> = hwnds
+        .iter()
+        .map(|&h| unsafe {
+            let mut r: RECT = std::mem::zeroed();
+            if GetWindowRect(h, &mut r) == 0 {
+                16.0 / 9.0
+            } else {
+                let cw = (r.right - r.left).max(1) as f64;
+                let ch = (r.bottom - r.top).max(1) as f64;
+                ch / cw
+            }
+        })
+        .collect();
 
     let mut best_cols = 1usize;
     let mut best_w = 0i32;
@@ -396,10 +434,27 @@ fn build_layout(hwnds: &[HWND], w: i32, h: i32, scale: f64) -> (Vec<TaskViewCard
 
     let cols = best_cols;
     let card_w = best_w;
-    let thumb_h = ((card_w as f64 * 9.0 / 16.0).round() as i32).max(1);
-    let card_h = thumb_h + title;
     let rows = (n + cols - 1) / cols;
-    let grid_h = rows as i32 * card_h + (rows as i32 - 1) * gap;
+
+    // Each card's thumbnail follows its window's aspect ratio; a row is as
+    // tall as its tallest card.
+    let thumb_heights: Vec<i32> = aspects
+        .iter()
+        .map(|&a| {
+            ((card_w as f64 * a).round() as i32)
+                .clamp(px(60.0), px(460.0))
+                .max(1)
+        })
+        .collect();
+    let row_heights: Vec<i32> = (0..rows)
+        .map(|r| {
+            let start = r * cols;
+            let end = (start + cols).min(n);
+            let tallest = thumb_heights[start..end].iter().copied().max().unwrap_or(1);
+            tallest + title
+        })
+        .collect();
+    let grid_h: i32 = row_heights.iter().sum::<i32>() + gap * (rows as i32 - 1);
     let grid_top = header_h + ((avail_h - grid_h) / 2).max(0);
 
     let mut cards = Vec::with_capacity(n);
@@ -407,14 +462,16 @@ fn build_layout(hwnds: &[HWND], w: i32, h: i32, scale: f64) -> (Vec<TaskViewCard
         let row_n = (n - r * cols).min(cols);
         let row_w = row_n as i32 * card_w + (row_n as i32 - 1) * gap;
         let row_left = (w - row_w) / 2;
+        let row_top = grid_top + row_heights[..r].iter().sum::<i32>() + gap * r as i32;
         for c in 0..row_n {
+            let idx = r * cols + c;
             let left = row_left + c as i32 * (card_w + gap);
-            let top = grid_top + r as i32 * (card_h + gap);
+            let thumb_h = thumb_heights[idx];
             let rect = RECT {
                 left,
-                top,
+                top: row_top,
                 right: left + card_w,
-                bottom: top + card_h,
+                bottom: row_top + row_heights[r],
             };
             let inset = px(2.0).max(1);
             let thumb = RECT {
@@ -424,7 +481,7 @@ fn build_layout(hwnds: &[HWND], w: i32, h: i32, scale: f64) -> (Vec<TaskViewCard
                 bottom: rect.top + thumb_h - inset,
             };
             cards.push(TaskViewCard {
-                hwnd: hwnds[r * cols + c],
+                hwnd: hwnds[idx],
                 rect,
                 thumb,
             });
@@ -644,7 +701,7 @@ unsafe fn paint(hwnd: HWND, st: &AppState) {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_QUALITY as u32,
+        ANTIALIASED_QUALITY as u32,
         DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
         wide("Segoe UI Semibold").as_ptr(),
     );
@@ -660,7 +717,7 @@ unsafe fn paint(hwnd: HWND, st: &AppState) {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_QUALITY as u32,
+        ANTIALIASED_QUALITY as u32,
         DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
         wide("Segoe UI").as_ptr(),
     );
@@ -676,26 +733,14 @@ unsafe fn paint(hwnd: HWND, st: &AppState) {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_QUALITY as u32,
+        ANTIALIASED_QUALITY as u32,
         DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
         wide("Segoe UI").as_ptr(),
     );
 
-    // Heading and a subtle keyboard hint.
-    let mut head = RECT {
-        left: px(56.0),
-        top: px(34.0),
-        right: w - px(56.0),
-        bottom: px(34.0) + px(40.0),
-    };
-    draw_text(dc, "Task View", &mut head, font_title, th.text, false);
-    let mut hint = RECT {
-        left: w - px(280.0),
-        top: px(40.0),
-        right: w - px(56.0),
-        bottom: px(40.0) + px(28.0),
-    };
-    draw_text(dc, "Arrows / Tab  ·  Enter  ·  Esc", &mut hint, font_hint, th.text_dim, true);
+    // Windows 11's Task View overlay shows no heading and no keyboard
+    // legend, so the window grid gets the whole panel.
+    let _ = (&font_title, &font_hint);
 
     if view.cards.is_empty() {
         let mut centered = RECT {

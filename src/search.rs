@@ -973,7 +973,7 @@ unsafe fn make_font(pt: i32, dpi: i32, weight: i32, face: &str) -> HFONT {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_QUALITY as u32,
+        ANTIALIASED_QUALITY as u32,
         DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
         face_w.as_ptr(),
     )
@@ -1227,7 +1227,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     if st.search.query.is_empty() {
         draw_text_flags(
             dc,
-            "Type to search apps, settings and files",
+            "Search for apps, settings, and documents",
             &mut tr,
             font_med,
             th.text_dim,
@@ -1353,7 +1353,8 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         );
     }
 
-    // Footer hint.
+    // Windows 11's search flyout has no instructional strip at the bottom,
+    // so the result list simply runs to the edge of the panel.
     let footer = RECT {
         left: 0,
         top: height - px(FOOTER_H),
@@ -1363,29 +1364,22 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let fb = CreateSolidBrush(th.panel_footer);
     FillRect(dc, &footer, fb);
     DeleteObject(fb as HGDIOBJ);
-    let hint = if rows.is_empty() {
-        "No matches".to_string()
-    } else {
-        format!(
-            "{} result{}   ·   Up / Down to choose   ·   Enter to open   ·   Esc to close",
-            rows.len(),
-            if rows.len() == 1 { "" } else { "s" }
-        )
-    };
-    let mut fr = RECT {
-        left: px(24),
-        top: footer.top,
-        right: width - px(24),
-        bottom: footer.bottom,
-    };
-    draw_text_flags(
-        dc,
-        &hint,
-        &mut fr,
-        font_body,
-        th.text_dim,
-        DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
-    );
+    if rows.is_empty() {
+        let mut fr = RECT {
+            left: px(24),
+            top: footer.top,
+            right: width - px(24),
+            bottom: footer.bottom,
+        };
+        draw_text_flags(
+            dc,
+            "No matches",
+            &mut fr,
+            font_body,
+            th.text_dim,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+        );
+    }
     let _ = font_semi;
 
     BitBlt(hdc, 0, 0, width, height, dc, 0, 0, SRCCOPY);

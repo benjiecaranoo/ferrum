@@ -97,6 +97,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "winrust-settings"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
+]
+
+[[package]]
 name = "winrust-taskbar"
 version = "0.1.0"
 dependencies = [
