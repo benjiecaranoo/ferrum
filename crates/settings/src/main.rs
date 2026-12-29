@@ -502,6 +502,105 @@ unsafe fn current_wallpaper_name() -> String {
     }
 }
 
+const DISPLAY_HERO_H: i32 = 166;
+const DISPLAY_HERO_GAP: i32 = 14;
+
+unsafe fn current_scale_pct() -> u32 {
+    let hdc = GetDC(null_mut());
+    if hdc.is_null() {
+        return 100;
+    }
+    let dpi = GetDeviceCaps(hdc, LOGPIXELSX as i32);
+    ReleaseDC(null_mut(), hdc);
+    ((dpi as f32 / 96.0) * 100.0).round().max(100.0) as u32
+}
+
+unsafe fn current_orientation() -> u32 {
+    let mut dm: DEVMODEW = std::mem::zeroed();
+    dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+    if EnumDisplaySettingsW(null_mut(), ENUM_CURRENT_SETTINGS, &mut dm) != 0 {
+        dm.Anonymous1.Anonymous2.dmDisplayOrientation
+    } else {
+        0
+    }
+}
+
+fn orientation_label(o: u32) -> &'static str {
+    match o {
+        1 => "Portrait",
+        2 => "Landscape (flipped)",
+        3 => "Portrait (flipped)",
+        _ => "Landscape",
+    }
+}
+
+unsafe fn cycle_orientation() -> String {
+    let mut cur: DEVMODEW = std::mem::zeroed();
+    cur.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+    if EnumDisplaySettingsW(null_mut(), ENUM_CURRENT_SETTINGS, &mut cur) == 0 {
+        return "Unable to query display orientation".to_string();
+    }
+    let old_o = cur.Anonymous1.Anonymous2.dmDisplayOrientation;
+    let new_o = (old_o + 1) % 4;
+    if (old_o % 2) != (new_o % 2) {
+        std::mem::swap(&mut cur.dmPelsWidth, &mut cur.dmPelsHeight);
+    }
+    cur.Anonymous1.Anonymous2.dmDisplayOrientation = new_o;
+    cur.dmFields = DM_DISPLAYORIENTATION | DM_PELSWIDTH | DM_PELSHEIGHT;
+    let rc = ChangeDisplaySettingsW(&cur, CDS_UPDATEREGISTRY);
+    if rc == DISP_CHANGE_SUCCESSFUL {
+        format!("Orientation set to {}", orientation_label(new_o))
+    } else {
+        format!("Could not change orientation (code {})", rc)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct MonBox {
+    rc: RECT,
+    primary: bool,
+}
+
+unsafe extern "system" fn collect_mon_cb(
+    hmon: HMONITOR,
+    _hdc: HDC,
+    _lprc: *mut RECT,
+    lparam: LPARAM,
+) -> i32 {
+    let out = &mut *(lparam as *mut Vec<MonBox>);
+    let mut mi: MONITORINFO = std::mem::zeroed();
+    mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    if GetMonitorInfoW(hmon, &mut mi) != 0 {
+        out.push(MonBox {
+            rc: mi.rcMonitor,
+            primary: (mi.dwFlags & 1) != 0,
+        });
+    }
+    1
+}
+
+unsafe fn list_monitors() -> Vec<MonBox> {
+    let mut mons: Vec<MonBox> = Vec::new();
+    EnumDisplayMonitors(
+        null_mut(),
+        null_mut(),
+        Some(collect_mon_cb),
+        &mut mons as *mut Vec<MonBox> as LPARAM,
+    );
+    if mons.is_empty() {
+        mons.push(MonBox {
+            rc: RECT {
+                left: 0,
+                top: 0,
+                right: GetSystemMetrics(SM_CXSCREEN).max(1920),
+                bottom: GetSystemMetrics(SM_CYSCREEN).max(1080),
+            },
+            primary: true,
+        });
+    }
+    mons
+}
+
 unsafe fn cycle_resolution() -> String {
     let mut cur: DEVMODEW = std::mem::zeroed();
     cur.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
@@ -718,6 +817,7 @@ unsafe fn copy_text_to_clipboard(text: &str) {
 enum Page {
     Home,
     System,
+    Display,
     Bluetooth,
     Network,
     Personalization,
@@ -775,6 +875,7 @@ enum CardAction {
     CyclePowerPlan,
     CycleScreenTimeout,
     CycleResolution,
+    CycleOrientation,
     CycleRefreshRate,
     ToggleFastMenus,
     ToggleZeroStartupDelay,
@@ -980,7 +1081,7 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
             SettingCard { glyph: "\u{EDA2}", title: "Storage (C:)".to_string(), subtitle: format!("{:.1} GB free of {:.1} GB", info.disk_free_gb, info.disk_total_gb), toggle: None, action: CardAction::LaunchTool("winrust-cleaner.exe") },
             SettingCard { glyph: "\u{E708}", title: "Dark mode".to_string(), subtitle: "App & shell theme".to_string(), toggle: Some(dark), action: CardAction::ToggleDark },
             SettingCard { glyph: "\u{E737}", title: "Ferrum Suite".to_string(), subtitle: "Taskbar, Explorer & tools".to_string(), toggle: None, action: CardAction::GoPage(Page::Ferrum) },
-            SettingCard { glyph: "\u{E7F4}", title: "Display".to_string(), subtitle: format!("{} × {} px  ·  {} Hz", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), current_refresh_hz()), toggle: None, action: CardAction::GoPage(Page::System) },
+            SettingCard { glyph: "\u{E7F4}", title: "Display".to_string(), subtitle: format!("{} × {} px  ·  {} Hz", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), current_refresh_hz()), toggle: None, action: CardAction::GoPage(Page::Display) },
             SettingCard { glyph: "\u{E71D}", title: "Installed apps".to_string(), subtitle: "Search & uninstall programs".to_string(), toggle: None, action: CardAction::GoPage(Page::Apps) },
             SettingCard { glyph: "\u{EA18}", title: "Privacy & security".to_string(), subtitle: "Permissions, Defender & backup".to_string(), toggle: None, action: CardAction::GoPage(Page::Security) },
             SettingCard { glyph: "\u{E895}", title: "Windows Update".to_string(), subtitle: "Check for OS & driver updates".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:windowsupdate") },
@@ -1012,14 +1113,21 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
             SettingCard { glyph: "\u{E8D2}", title: "Text size & visual effects".to_string(), subtitle: "Scale text larger across Windows apps".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:easeofaccess-display") },
             SettingCard { glyph: "\u{E7F0}", title: "Captions".to_string(), subtitle: "Live captions style & language settings".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:easeofaccess-closedcaptioning") },
         ],
+        Page::Display => vec![
+            SettingCard { glyph: "\u{E8D2}", title: "Scale".to_string(), subtitle: "Change the size of text, apps, and other items".to_string(), toggle: None, action: CardAction::RunCmd("control.exe", "desk.cpl") },
+            SettingCard { glyph: "\u{E740}", title: "Display resolution".to_string(), subtitle: "Click to cycle supported monitor resolutions".to_string(), toggle: None, action: CardAction::CycleResolution },
+            SettingCard { glyph: "\u{E7AD}", title: "Display orientation".to_string(), subtitle: "Click to rotate between Landscape and Portrait".to_string(), toggle: None, action: CardAction::CycleOrientation },
+            SettingCard { glyph: "\u{E72C}", title: "Refresh rate".to_string(), subtitle: "Higher refresh rates make motion feel smoother".to_string(), toggle: None, action: CardAction::CycleRefreshRate },
+            SettingCard { glyph: "\u{E708}", title: "Night light".to_string(), subtitle: "Use warmer colors to help block blue light".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:nightlight") },
+            SettingCard { glyph: "\u{E7FC}", title: "Graphics".to_string(), subtitle: "GPU preference & hardware-accelerated scheduling".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:display-advancedgraphics") },
+            SettingCard { glyph: "\u{E7F4}", title: "Advanced display".to_string(), subtitle: "Open classic Windows Display properties (desk.cpl)".to_string(), toggle: None, action: CardAction::RunCmd("control.exe", "desk.cpl") },
+        ],
         Page::System => vec![
+            SettingCard { glyph: "\u{E7F4}", title: "Display".to_string(), subtitle: format!("{} × {} px  ·  {} Hz  ·  Monitors, scale & orientation", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), current_refresh_hz()), toggle: None, action: CardAction::GoPage(Page::Display) },
             SettingCard { glyph: "\u{EA8F}", title: "Notifications".to_string(), subtitle: "Allow app toast notifications across Windows".to_string(), toggle: Some(notif), action: CardAction::ToggleNotifications },
             SettingCard { glyph: "\u{E74F}", title: "Toggle system mute".to_string(), subtitle: "Presses system volume mute key immediately".to_string(), toggle: None, action: CardAction::MuteVolume },
             SettingCard { glyph: "\u{E992}", title: "Volume down".to_string(), subtitle: "Step system output volume lower".to_string(), toggle: None, action: CardAction::VolumeDown },
             SettingCard { glyph: "\u{E767}", title: "Volume up".to_string(), subtitle: "Step system output volume higher".to_string(), toggle: None, action: CardAction::VolumeUp },
-            SettingCard { glyph: "\u{E7F4}", title: "Display".to_string(), subtitle: format!("Resolution: {} × {} px  ·  {} Hz  ·  Open Windows Display settings", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), current_refresh_hz()), toggle: None, action: CardAction::RunCmd("control.exe", "desk.cpl") },
-            SettingCard { glyph: "\u{E740}", title: format!("Resolution  ({} × {} px)", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)), subtitle: "Click to cycle supported monitor resolutions immediately".to_string(), toggle: None, action: CardAction::CycleResolution },
-            SettingCard { glyph: "\u{E72C}", title: format!("Refresh rate  ({} Hz)", current_refresh_hz()), subtitle: "Click to cycle supported monitor refresh rates immediately".to_string(), toggle: None, action: CardAction::CycleRefreshRate },
             SettingCard { glyph: "\u{E945}", title: "Power & battery".to_string(), subtitle: power_status_label(), toggle: None, action: CardAction::OpenUri("ms-settings:powersleep") },
             SettingCard { glyph: "\u{EC4A}", title: "Power mode (Balanced / High perf)".to_string(), subtitle: "Switch active Windows power plan immediately via powercfg".to_string(), toggle: None, action: CardAction::CyclePowerPlan },
             SettingCard { glyph: "\u{E706}", title: "Screen timeout (10m / 30m / Never)".to_string(), subtitle: "Cycle AC display sleep timeout immediately".to_string(), toggle: None, action: CardAction::CycleScreenTimeout },
@@ -1230,7 +1338,12 @@ fn card_rect_for(page: Page, search_empty: bool, w: i32, idx: usize, scroll: i32
             bottom: top + bh,
         };
     }
-    let top = 78 + idx as i32 * (CARD_H + CARD_GAP) - scroll;
+    let extra_top = if page == Page::Display && search_empty {
+        DISPLAY_HERO_H + DISPLAY_HERO_GAP
+    } else {
+        0
+    };
+    let top = 78 + extra_top + idx as i32 * (CARD_H + CARD_GAP) - scroll;
     RECT {
         left: left_base,
         top,
@@ -1248,7 +1361,13 @@ fn content_total_height(page: Page, search_empty: bool, count: usize) -> i32 {
             88 + (rows - 1) * (68 + 12) + 12
         }
     } else {
-        let extra = if page == Page::Personalization && search_empty { 82 } else { 0 };
+        let extra = if page == Page::Personalization && search_empty {
+            82
+        } else if page == Page::Display && search_empty {
+            DISPLAY_HERO_H + DISPLAY_HERO_GAP
+        } else {
+            0
+        };
         count as i32 * (CARD_H + CARD_GAP) + extra
     }
 }
@@ -1261,8 +1380,17 @@ fn card_badge(page: Page, card: &SettingCard, info: &SysInfo) -> Option<String> 
         CardAction::OpenUri("ms-settings:display") | CardAction::CycleResolution => unsafe {
             Some(format!("{} × {}", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)))
         },
+        CardAction::CycleOrientation => unsafe {
+            Some(orientation_label(current_orientation()).to_string())
+        },
         CardAction::CycleRefreshRate => unsafe { Some(format!("{} Hz", current_refresh_hz())) },
+        CardAction::RunCmd("control.exe", "desk.cpl") if card.title == "Scale" => unsafe {
+            Some(format!("{}%", current_scale_pct()))
+        },
         CardAction::RunCmd("control.exe", "desk.cpl") => Some("Windows Display".to_string()),
+        CardAction::GoPage(Page::Display) => unsafe {
+            Some(format!("{} × {}", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)))
+        },
         CardAction::LaunchTool("winrust-cleaner.exe") if card.title.starts_with("Storage") => {
             Some(format!("{:.0} GB free", info.disk_free_gb))
         }
@@ -1555,11 +1683,11 @@ unsafe fn paint(hwnd: HWND) {
         // Sidebar pages (flat pills with monochrome Fluent Icons)
         for (i, (p, label, _)) in PAGES.iter().enumerate() {
             let r = side_rect(i);
-            let act = s.page == *p;
+            let act = s.page == *p || (s.page == Page::Display && *p == Page::System);
             let hov = s.hover == HIT_SIDE_BASE - i as i32;
             let glyph = match p {
                 Page::Home => "\u{E80F}",
-                Page::System => "\u{E7F4}",
+                Page::System | Page::Display => "\u{E7F4}",
                 Page::Bluetooth => "\u{E702}",
                 Page::Network => "\u{E701}",
                 Page::Personalization => "\u{E790}",
@@ -1616,31 +1744,161 @@ unsafe fn paint(hwnd: HWND) {
             );
         }
 
-        // Page title
-        let page_title = PAGES
-            .iter()
-            .find(|(p, _, _)| *p == s.page)
-            .map(|(_, l, _)| *l)
-            .unwrap_or("Settings");
-        draw_text(
-            mem,
-            page_title,
-            &RECT {
-                left: SIDEBAR_W + 28,
-                top: 22,
-                right: w - 28,
-                bottom: 62,
-            },
-            f_title,
-            pal.text,
-            DT_SINGLELINE | DT_VCENTER | DT_LEFT,
-        );
+        // Page title (with clickable "System > Display" breadcrumb on Display sub-page)
+        if s.page == Page::Display {
+            draw_text(
+                mem,
+                "System",
+                &RECT {
+                    left: SIDEBAR_W + 28,
+                    top: 22,
+                    right: SIDEBAR_W + 124,
+                    bottom: 62,
+                },
+                f_title,
+                pal.dim,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+            );
+            draw_text(
+                mem,
+                "\u{E76C}",
+                &RECT {
+                    left: SIDEBAR_W + 122,
+                    top: 25,
+                    right: SIDEBAR_W + 148,
+                    bottom: 62,
+                },
+                f_icon,
+                pal.dim,
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+            );
+            draw_text(
+                mem,
+                "Display",
+                &RECT {
+                    left: SIDEBAR_W + 150,
+                    top: 22,
+                    right: w - 28,
+                    bottom: 62,
+                },
+                f_title,
+                pal.text,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+            );
+        } else {
+            let page_title = PAGES
+                .iter()
+                .find(|(p, _, _)| *p == s.page)
+                .map(|(_, l, _)| *l)
+                .unwrap_or("Settings");
+            draw_text(
+                mem,
+                page_title,
+                &RECT {
+                    left: SIDEBAR_W + 28,
+                    top: 22,
+                    right: w - 28,
+                    bottom: 62,
+                },
+                f_title,
+                pal.text,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+            );
+        }
 
         // Clipped scrollable cards area
         let saved = SaveDC(mem);
         IntersectClipRect(mem, SIDEBAR_W, 72, w, h - 30);
 
         let search_empty = s.search.trim().is_empty();
+
+        // Windows 11 Monitor arrangement preview box on Display page
+        if s.page == Page::Display && search_empty {
+            let tray = RECT {
+                left: SIDEBAR_W + 28,
+                top: 78 - s.scroll,
+                right: w - 28,
+                bottom: 78 + DISPLAY_HERO_H - s.scroll,
+            };
+            round_fill(mem, &tray, 8, pal.card, Some(pal.border));
+            let mons = list_monitors();
+            let mut min_x = i32::MAX;
+            let mut min_y = i32::MAX;
+            let mut max_x = i32::MIN;
+            let mut max_y = i32::MIN;
+            for m in &mons {
+                min_x = min_x.min(m.rc.left);
+                min_y = min_y.min(m.rc.top);
+                max_x = max_x.max(m.rc.right);
+                max_y = max_y.max(m.rc.bottom);
+            }
+            let span_w = (max_x - min_x).max(1) as f32;
+            let span_h = (max_y - min_y).max(1) as f32;
+            let avail_w = (tray.right - tray.left - 80).max(120) as f32;
+            let avail_h = (DISPLAY_HERO_H - 64) as f32;
+            let sc = (avail_w / span_w).min(avail_h / span_h).min(0.11);
+            let draw_w = span_w * sc;
+            let draw_h = span_h * sc;
+            let ox = tray.left as f32 + ((tray.right - tray.left) as f32 - draw_w) * 0.5;
+            let oy = tray.top as f32 + 16.0 + (avail_h - draw_h) * 0.5;
+            for (i, m) in mons.iter().enumerate() {
+                let mx = ox + (m.rc.left - min_x) as f32 * sc;
+                let my = oy + (m.rc.top - min_y) as f32 * sc;
+                let mw = ((m.rc.right - m.rc.left) as f32 * sc).max(52.0);
+                let mh = ((m.rc.bottom - m.rc.top) as f32 * sc).max(34.0);
+                let mr = RECT {
+                    left: mx.round() as i32 + 2,
+                    top: my.round() as i32 + 2,
+                    right: (mx + mw).round() as i32 - 2,
+                    bottom: (my + mh).round() as i32 - 2,
+                };
+                round_fill(
+                    mem,
+                    &mr,
+                    6,
+                    if m.primary { pal.accent } else { pal.card_hov },
+                    Some(if m.primary { rgb(255, 255, 255) } else { pal.border }),
+                );
+                draw_text(
+                    mem,
+                    &format!("{}", i + 1),
+                    &mr,
+                    f_title,
+                    rgb(255, 255, 255),
+                    DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+                );
+            }
+            let summary = if mons.len() == 1 {
+                format!(
+                    "1 display connected  ·  {} × {} px  ·  {} Hz  ·  {}% scale",
+                    GetSystemMetrics(SM_CXSCREEN),
+                    GetSystemMetrics(SM_CYSCREEN),
+                    current_refresh_hz(),
+                    current_scale_pct()
+                )
+            } else {
+                format!(
+                    "{} displays connected  ·  Primary {} × {} px  ·  {} Hz",
+                    mons.len(),
+                    GetSystemMetrics(SM_CXSCREEN),
+                    GetSystemMetrics(SM_CYSCREEN),
+                    current_refresh_hz()
+                )
+            };
+            draw_text(
+                mem,
+                &summary,
+                &RECT {
+                    left: tray.left + 16,
+                    top: tray.bottom - 34,
+                    right: tray.right - 16,
+                    bottom: tray.bottom - 8,
+                },
+                f_sm,
+                pal.dim,
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+            );
+        }
         let vis = visible_cards(&s);
         for (vi, (_, card)) in vis.iter().enumerate() {
             let cr = card_rect_for(s.page, search_empty, w, vi, s.scroll);
@@ -1926,7 +2184,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if let Some(arg) = std::env::args().nth(1) {
                 let page = match arg.to_ascii_lowercase().as_str() {
                     "home" => Page::Home,
-                    "system" | "display" | "sound" => Page::System,
+                    "system" | "sound" => Page::System,
+                    "display" | "monitor" => Page::Display,
                     "bluetooth" | "devices" | "mouse" | "touchpad" => Page::Bluetooth,
                     "personalization" | "theme" | "colors" => Page::Personalization,
                     "ferrum" | "taskbar" => Page::Ferrum,
@@ -2005,6 +2264,22 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 return 0;
             }
             let h = hit_test(rc.right, rc.bottom, x, y);
+            // Clickable "System" breadcrumb on the Display sub-page
+            if STATE.with(|s| s.borrow().page == Page::Display)
+                && x >= SIDEBAR_W + 24
+                && x <= SIDEBAR_W + 132
+                && y >= 22
+                && y <= 62
+            {
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    s.page = Page::System;
+                    s.scroll = 0;
+                    s.status_note.clear();
+                });
+                refresh_state(hwnd);
+                return 0;
+            }
             let changed = STATE.with(|s| {
                 let mut s = s.borrow_mut();
                 if s.hover != h {
@@ -2066,6 +2341,22 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
             }
             let h = hit_test(rc.right, rc.bottom, x, y);
+            // Clickable "System" breadcrumb on the Display sub-page
+            if STATE.with(|s| s.borrow().page == Page::Display)
+                && x >= SIDEBAR_W + 24
+                && x <= SIDEBAR_W + 132
+                && y >= 22
+                && y <= 62
+            {
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    s.page = Page::System;
+                    s.scroll = 0;
+                    s.status_note.clear();
+                });
+                refresh_state(hwnd);
+                return 0;
+            }
             if h == HIT_SEARCH {
                 STATE.with(|s| s.borrow_mut().search_focus = true);
             } else {
@@ -2342,6 +2633,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                             }
                             CardAction::CycleResolution => {
                                 let msg = cycle_resolution();
+                                STATE.with(|s| s.borrow_mut().status_note = msg);
+                                ""
+                            }
+                            CardAction::CycleOrientation => {
+                                let msg = cycle_orientation();
                                 STATE.with(|s| s.borrow_mut().status_note = msg);
                                 ""
                             }
