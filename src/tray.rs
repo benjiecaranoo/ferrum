@@ -43,7 +43,7 @@ const PANEL_PAD: i32 = 12;
 const TILE: i32 = 46;
 const ICON_SIZE: i32 = 22;
 const EMPTY_H: i32 = 42;
-const FOOTER_H: i32 = 34;
+const FOOTER_H: i32 = 0;
 #[allow(dead_code)]
 const MAX_COLS: usize = 5;
 
@@ -294,8 +294,9 @@ fn compute_layout(width: i32, scale: f64, n: usize, cols: usize, rows: usize) ->
     let pad = px(PANEL_PAD);
     let tile = px(TILE);
     let foot_h = px(FOOTER_H);
+    let _ = foot_h;
 
-    // Center the grid horizontally if the panel was widened to fit the footer.
+    // Center the grid horizontally inside the compact panel.
     let grid_w = cols as i32 * tile;
     let start_x = ((width - grid_w) / 2).max(pad);
 
@@ -318,19 +319,17 @@ fn compute_layout(width: i32, scale: f64, n: usize, cols: usize, rows: usize) ->
     } else {
         rows as i32 * tile
     };
-    let footer_top = pad * 2 + body_h;
     let footer = RECT {
         left: 0,
-        top: footer_top,
-        right: width,
-        bottom: footer_top + foot_h,
+        top: 0,
+        right: 0,
+        bottom: 0,
     };
-    let btn_sz = px(24);
     let settings_btn = RECT {
-        left: width - pad - btn_sz,
-        top: footer_top + (foot_h - btn_sz) / 2,
-        right: width - pad,
-        bottom: footer_top + (foot_h + btn_sz) / 2,
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
     };
 
     let empty = if n == 0 {
@@ -349,7 +348,7 @@ fn compute_layout(width: i32, scale: f64, n: usize, cols: usize, rows: usize) ->
         empty,
         footer,
         settings_btn,
-        height: footer_top + foot_h,
+        height: pad * 2 + body_h,
     }
 }
 
@@ -811,9 +810,9 @@ unsafe fn show(st: &mut AppState, bar_index: usize, items: Vec<TrayItem>) {
     let scale = st.bars[bar_index].scale.max(0.5);
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
     let width = if cols > 0 {
-        (px(PANEL_PAD) * 2 + cols as i32 * px(TILE)).max(px(236))
+        px(PANEL_PAD) * 2 + cols as i32 * px(TILE)
     } else {
-        px(236)
+        px(160)
     };
     let height = compute_layout(width, scale, n, cols, rows).height;
 
@@ -1224,8 +1223,6 @@ unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let th = crate::theme::current();
 
     let font = make_font(9, dpi, 400, "Segoe UI Variable Text");
-    let font_badge = make_font(8, dpi, 600, "Segoe UI Variable Text");
-    let f_icon = make_font(10, dpi, 400, "Segoe Fluent Icons");
     let ice = rgb(242, 246, 255);
 
     canvas.paint_mica_panel(&client, px(12));
@@ -1296,105 +1293,10 @@ unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         );
     }
 
-    // Optical glass divider + footer with hovered app name, count badge pill, and Settings gear
-    let foot_bg = if th.light { rgb(238, 242, 249) } else { rgb(18, 20, 26) };
-    canvas.blend_round_rect(&lay.footer, 0, foot_bg, if th.light { 0.45 } else { 0.36 });
-    canvas.blend_hline(
-        px(PANEL_PAD),
-        width - px(PANEL_PAD),
-        lay.footer.top,
-        ice,
-        if th.light { 0.38 } else { 0.14 },
-    );
-
-    let show_count = st.tray.hover == HOVER_NONE && n > 0;
-    let badge_w = if show_count { px(24) } else { 0 };
-    let foot_label = if st.tray.hover == HOVER_SETTINGS {
-        "Taskbar settings".to_string()
-    } else if st.tray.hover >= 0 {
-        st.tray
-            .items
-            .get(st.tray.hover as usize)
-            .map(|it| it.name.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "Hidden icons".to_string())
-    } else {
-        "Hidden icons".to_string()
-    };
-    let mut lbl_r = RECT {
-        left: px(PANEL_PAD) + px(2),
-        top: lay.footer.top,
-        right: lay.settings_btn.left - px(8) - badge_w,
-        bottom: lay.footer.bottom,
-    };
-    draw_text_flags(
-        dc,
-        &foot_label,
-        &mut lbl_r,
-        font,
-        if st.tray.hover != HOVER_NONE { th.text } else { th.text_dim },
-        DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
-    );
-    if show_count {
-        let bh = px(18);
-        let badge = RECT {
-            left: lay.settings_btn.left - px(6) - px(22),
-            top: lay.footer.top + (lay.footer.bottom - lay.footer.top - bh) / 2,
-            right: lay.settings_btn.left - px(6),
-            bottom: lay.footer.top + (lay.footer.bottom - lay.footer.top + bh) / 2,
-        };
-        canvas.blend_round_rect(
-            &badge,
-            bh / 2,
-            ice,
-            if th.light { 0.45 } else { 0.12 },
-        );
-        canvas.stroke_round_rect_aa(
-            &badge,
-            bh / 2,
-            ice,
-            if th.light { 0.35 } else { 0.18 },
-        );
-        let mut br = badge;
-        draw_text_flags(
-            dc,
-            &n.to_string(),
-            &mut br,
-            font_badge,
-            th.text,
-            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
-        );
-    }
-    if st.tray.hover == HOVER_SETTINGS {
-        canvas.blend_round_rect(
-            &lay.settings_btn,
-            px(7),
-            if th.light { rgb(255, 255, 255) } else { ice },
-            if th.light { 0.55 } else { 0.14 },
-        );
-        canvas.stroke_round_rect_aa(
-            &lay.settings_btn,
-            px(7),
-            ice,
-            if th.light { 0.45 } else { 0.28 },
-        );
-    }
-    let mut gear_r = lay.settings_btn;
-    draw_text_flags(
-        dc,
-        "\u{E713}",
-        &mut gear_r,
-        f_icon,
-        if st.tray.hover == HOVER_SETTINGS { th.text } else { th.text_dim },
-        DT_SINGLELINE | DT_VCENTER | DT_CENTER,
-    );
-
     BitBlt(hdc, 0, 0, width, height, dc, 0, 0, SRCCOPY);
     drop(canvas);
 
     DeleteObject(font as HGDIOBJ);
-    DeleteObject(font_badge as HGDIOBJ);
-    DeleteObject(f_icon as HGDIOBJ);
     EndPaint(hwnd, &ps);
 }
 
