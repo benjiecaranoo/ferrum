@@ -200,9 +200,13 @@ unsafe extern "system" fn wnd_proc(
             let (x, y) = point(lparam);
             let mut pt = POINT { x, y };
             ClientToScreen(hwnd, &mut pt);
-            let action = try_with_state(|st| on_left_down(st, x, y)).flatten();
-            if let Some((name, index)) = action {
+            let hit = try_with_state(|st| hit_tile(st, x, y)).flatten();
+            if let Some((name, index)) = hit {
+                try_with_state(|st| hide(st));
                 interact_tray_icon(&name, index, pt.x, pt.y, ClickKind::Right);
+            } else {
+                try_with_state(|st| hide(st));
+                show_tray_bg_menu(hwnd);
             }
             0
         }
@@ -880,6 +884,156 @@ unsafe fn on_mouse_move(st: &mut AppState, x: i32, y: i32) {
             SetTimer(hwnd, TIMER_TIP, TIP_DELAY_MS, None);
         }
         InvalidateRect(hwnd, null_mut(), FALSE);
+    }
+}
+
+unsafe fn hit_tile(st: &AppState, x: i32, y: i32) -> Option<(String, usize)> {
+    let hwnd = st.tray.hwnd;
+    let mut client: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut client);
+    let width = client.right - client.left;
+    if width <= 0 {
+        return None;
+    }
+    let lay = compute_layout(
+        width,
+        scale_of(st),
+        st.tray.items.len(),
+        st.tray.cols,
+        st.tray.rows,
+    );
+    for (i, r) in lay.tiles.iter().enumerate() {
+        if point_in(r, x, y) {
+            let name = st.tray.items.get(i).map(|it| it.name.clone()).unwrap_or_default();
+            return Some((name, i));
+        }
+    }
+    None
+}
+
+unsafe fn launch_taskmgr() {
+    let sibling = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("winrust-taskmgr.exe")));
+    if let Some(p) = sibling.filter(|p| p.exists()) {
+        let _ = std::process::Command::new(p).spawn();
+    } else {
+        crate::util::launch("taskmgr.exe");
+    }
+}
+
+unsafe fn show_tray_bg_menu(owner: HWND) {
+    const CMD_REFRESH: usize = 1;
+    const CMD_SETTINGS: usize = 2;
+    const CMD_TASKMGR: usize = 3;
+
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+    AppendMenuW(menu, MF_STRING, CMD_REFRESH, wide("Refresh hidden icons").as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+    AppendMenuW(menu, MF_STRING, CMD_SETTINGS, wide("Taskbar settings").as_ptr());
+    AppendMenuW(menu, MF_STRING, CMD_TASKMGR, wide("Task Manager").as_ptr());
+
+    let cmd = crate::menu::track_popup_menu(owner, menu, true) as usize;
+    match cmd {
+        CMD_REFRESH => {
+            let bar = with_state(|st| st.tray.bar);
+            toggle(bar);
+        }
+        CMD_SETTINGS => crate::util::open_settings(Some("taskbar")),
+        CMD_TASKMGR => launch_taskmgr(),
+        _ => {}
+    }
+}
+
+/// Right-click context menu for an inline (promoted) tray icon on the taskbar.
+pub unsafe fn show_inline_menu(bar_index: usize, icon_index: usize) {
+    const CMD_OPEN: usize = 1;
+    const CMD_CORNER: usize = 2;
+    const CMD_SETTINGS: usize = 3;
+    const CMD_TASKMGR: usize = 4;
+
+    let (owner, name) = with_state(|st| {
+        let own = st.bars.get(bar_index).map(|b| b.hwnd).unwrap_or(null_mut());
+        let nm = st
+            .inline_tray
+            .get(icon_index)
+            .map(|t| t.name.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Tray icon".to_string());
+        (own, nm)
+    });
+    if owner.is_null() {
+        return;
+    }
+
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+    let mut header = name.clone();
+    if header.chars().count() > 36 {
+        header = header.chars().take(35).collect::<String>() + "…";
+    }
+    AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, wide(&header).as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+    AppendMenuW(menu, MF_STRING, CMD_OPEN, wide("Open").as_ptr());
+    AppendMenuW(
+        menu,
+        MF_STRING,
+        CMD_CORNER,
+        wide("System tray icon settings").as_ptr(),
+    );
+    AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+    AppendMenuW(menu, MF_STRING, CMD_SETTINGS, wide("Taskbar settings").as_ptr());
+    AppendMenuW(menu, MF_STRING, CMD_TASKMGR, wide("Task Manager").as_ptr());
+
+    let cmd = crate::menu::track_popup_menu(owner, menu, true) as usize;
+    match cmd {
+        CMD_OPEN => invoke_inline(&name, icon_index),
+        CMD_CORNER => crate::util::open_uri("ms-settings:taskbar"),
+        CMD_SETTINGS => crate::util::open_settings(Some("taskbar")),
+        CMD_TASKMGR => launch_taskmgr(),
+        _ => {}
+    }
+}
+
+/// Right-click context menu for the hidden-icons chevron (`^`) button.
+pub unsafe fn show_chevron_menu(bar_index: usize) {
+    const CMD_TOGGLE: usize = 1;
+    const CMD_SETTINGS: usize = 2;
+    const CMD_TASKMGR: usize = 3;
+
+    let (owner, visible) = with_state(|st| {
+        let own = st.bars.get(bar_index).map(|b| b.hwnd).unwrap_or(null_mut());
+        (own, st.tray.visible)
+    });
+    if owner.is_null() {
+        return;
+    }
+
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+    let lbl = if visible {
+        "Hide hidden icons"
+    } else {
+        "Show hidden icons"
+    };
+    AppendMenuW(menu, MF_STRING, CMD_TOGGLE, wide(lbl).as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+    AppendMenuW(menu, MF_STRING, CMD_SETTINGS, wide("Taskbar settings").as_ptr());
+    AppendMenuW(menu, MF_STRING, CMD_TASKMGR, wide("Task Manager").as_ptr());
+
+    let cmd = crate::menu::track_popup_menu(owner, menu, true) as usize;
+    match cmd {
+        CMD_TOGGLE => toggle(bar_index),
+        CMD_SETTINGS => crate::util::open_settings(Some("taskbar")),
+        CMD_TASKMGR => launch_taskmgr(),
+        _ => {}
     }
 }
 

@@ -464,6 +464,12 @@ unsafe extern "system" fn bar_wnd_proc(
                     Hover::Quick => {
                         bar::show_quick_menu(i);
                     }
+                    Hover::InlineTray(idx) => {
+                        tray::show_inline_menu(i, idx);
+                    }
+                    Hover::Chevron => {
+                        tray::show_chevron_menu(i);
+                    }
                     Hover::None => {
                         bar::show_bar_menu(i);
                     }
