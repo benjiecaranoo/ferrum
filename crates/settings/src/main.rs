@@ -32,8 +32,8 @@ use windows_sys::Win32::System::SystemInformation::{
 };
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    keybd_event, SwapMouseButton, TrackMouseEvent, KEYEVENTF_KEYUP, TME_LEAVE, TRACKMOUSEEVENT,
-    VK_ESCAPE, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
+    keybd_event, ReleaseCapture, SetCapture, SwapMouseButton, TrackMouseEvent, KEYEVENTF_KEYUP,
+    TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
 };
 use windows_sys::Win32::UI::Shell::{
     ExtractIconExW, SHChangeNotify, ShellExecuteW, SHCNE_ASSOCCHANGED, SHCNF_IDLIST,
@@ -803,13 +803,14 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
 
     match page {
         Page::Home => vec![
-            SettingCard { glyph: "\u{E7F8}", title: info.pc_name.clone(), subtitle: format!("{}  ·  {:.0} GB RAM  ·  Click for device specs", info.os_name, info.ram_total_gb), toggle: None, action: CardAction::GoPage(Page::About) },
-            SettingCard { glyph: "\u{EDA2}", title: "Storage".to_string(), subtitle: format!("{:.1} GB free of {:.1} GB on C:  ·  Open Disk Cleaner", info.disk_free_gb, info.disk_total_gb), toggle: None, action: CardAction::LaunchTool("winrust-cleaner.exe") },
-            SettingCard { glyph: "\u{E708}", title: "Dark mode".to_string(), subtitle: "Recommended  ·  Switch app & shell theme immediately".to_string(), toggle: Some(dark), action: CardAction::ToggleDark },
-            SettingCard { glyph: "\u{E737}", title: "Ferrum Suite & Taskbar".to_string(), subtitle: "Alignment, auto-hide, Widgets, Task View & Explorer".to_string(), toggle: None, action: CardAction::GoPage(Page::Ferrum) },
-            SettingCard { glyph: "\u{E7F4}", title: "Display".to_string(), subtitle: format!("Resolution: {} × {} px  ·  Scale, brightness & orientation", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)), toggle: None, action: CardAction::OpenUri("ms-settings:display") },
-            SettingCard { glyph: "\u{EA18}", title: "Privacy & security".to_string(), subtitle: "Permissions, clipboard history, Defender & updates".to_string(), toggle: None, action: CardAction::GoPage(Page::Security) },
-            SettingCard { glyph: "\u{E895}", title: "Windows Update".to_string(), subtitle: "Check for OS, security & driver updates".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:windowsupdate") },
+            SettingCard { glyph: "\u{E7F8}", title: info.pc_name.clone(), subtitle: format!("{}  ·  {:.0} GB RAM", info.os_name, info.ram_total_gb), toggle: None, action: CardAction::GoPage(Page::About) },
+            SettingCard { glyph: "\u{EDA2}", title: "Storage (C:)".to_string(), subtitle: format!("{:.1} GB free of {:.1} GB", info.disk_free_gb, info.disk_total_gb), toggle: None, action: CardAction::LaunchTool("winrust-cleaner.exe") },
+            SettingCard { glyph: "\u{E708}", title: "Dark mode".to_string(), subtitle: "App & shell theme".to_string(), toggle: Some(dark), action: CardAction::ToggleDark },
+            SettingCard { glyph: "\u{E737}", title: "Ferrum Suite".to_string(), subtitle: "Taskbar, Explorer & tools".to_string(), toggle: None, action: CardAction::GoPage(Page::Ferrum) },
+            SettingCard { glyph: "\u{E7F4}", title: "Display".to_string(), subtitle: format!("{} × {} px  ·  Scale & layout", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)), toggle: None, action: CardAction::OpenUri("ms-settings:display") },
+            SettingCard { glyph: "\u{E71D}", title: "Installed apps".to_string(), subtitle: "Search & uninstall programs".to_string(), toggle: None, action: CardAction::GoPage(Page::Apps) },
+            SettingCard { glyph: "\u{EA18}", title: "Privacy & security".to_string(), subtitle: "Permissions, Defender & backup".to_string(), toggle: None, action: CardAction::GoPage(Page::Security) },
+            SettingCard { glyph: "\u{E895}", title: "Windows Update".to_string(), subtitle: "Check for OS & driver updates".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:windowsupdate") },
         ],
         Page::Bluetooth => {
             let speed = mouse_speed();
@@ -935,6 +936,7 @@ struct AppState {
     cards: Vec<SettingCard>,
     hover: i32,
     scroll: i32,
+    dragging_sb: bool,
     search: String,
     search_focus: bool,
     status_note: String,
@@ -957,6 +959,7 @@ thread_local! {
         cards: Vec::new(),
         hover: HIT_NONE,
         scroll: 0,
+        dragging_sb: false,
         search: String::new(),
         search_focus: false,
         status_note: String::new(),
@@ -971,6 +974,13 @@ unsafe fn refresh_state(hwnd: HWND) {
         hwnd,
         20,
         &flag as *const i32 as *const core::ffi::c_void,
+        std::mem::size_of::<i32>() as u32,
+    );
+    let backdrop: i32 = 4; // DWMSBT_TABBEDWINDOW (Mica Alt)
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        38,
+        &backdrop as *const i32 as *const core::ffi::c_void,
         std::mem::size_of::<i32>() as u32,
     );
     let info = gather_sys_info();
@@ -1014,13 +1024,65 @@ fn swatch_rect(idx: usize, scroll: i32) -> RECT {
     }
 }
 
-fn card_rect(w: i32, idx: usize, scroll: i32) -> RECT {
+fn card_rect_for(page: Page, search_empty: bool, w: i32, idx: usize, scroll: i32) -> RECT {
+    let left_base = SIDEBAR_W + 28;
+    let right_base = w - 28;
+    if page == Page::Home && search_empty {
+        let gap = 12;
+        let col_w = ((right_base - left_base - gap) / 2).max(160);
+        let col = (idx % 2) as i32;
+        let row = (idx / 2) as i32;
+        let l = left_base + col * (col_w + gap);
+        let (top, bh) = if row == 0 {
+            (78 - scroll, 88)
+        } else {
+            (78 + 88 + gap + (row - 1) * (68 + gap) - scroll, 68)
+        };
+        return RECT {
+            left: l,
+            top,
+            right: l + col_w,
+            bottom: top + bh,
+        };
+    }
     let top = 78 + idx as i32 * (CARD_H + CARD_GAP) - scroll;
     RECT {
-        left: SIDEBAR_W + 28,
+        left: left_base,
         top,
-        right: w - 28,
+        right: right_base,
         bottom: top + CARD_H,
+    }
+}
+
+fn content_total_height(page: Page, search_empty: bool, count: usize) -> i32 {
+    if page == Page::Home && search_empty {
+        let rows = ((count + 1) / 2) as i32;
+        if rows <= 0 {
+            0
+        } else {
+            88 + (rows - 1) * (68 + 12) + 12
+        }
+    } else {
+        let extra = if page == Page::Personalization && search_empty { 82 } else { 0 };
+        count as i32 * (CARD_H + CARD_GAP) + extra
+    }
+}
+
+fn card_badge(page: Page, card: &SettingCard, info: &SysInfo) -> Option<String> {
+    if card.toggle.is_some() || page == Page::Home {
+        return None;
+    }
+    match &card.action {
+        CardAction::OpenUri("ms-settings:display") => unsafe {
+            Some(format!("{} × {}", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)))
+        },
+        CardAction::LaunchTool("winrust-cleaner.exe") if card.title.starts_with("Storage") => {
+            Some(format!("{:.0} GB free", info.disk_free_gb))
+        }
+        CardAction::StepMouseSpeed(2) => unsafe { Some(format!("{} / 20", mouse_speed())) },
+        CardAction::RunCmd("appwiz.cpl", _) => Some("Control Panel".to_string()),
+        CardAction::GoPage(Page::About) => Some(format!("{:.0} GB RAM", info.ram_total_gb)),
+        _ => None,
     }
 }
 
@@ -1062,7 +1124,7 @@ fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
         (s.page, visible_cards(&s).len(), s.search.trim().is_empty(), s.scroll)
     });
     for i in 0..vis_count {
-        if pt_in(&card_rect(w, i, scroll), x, y) {
+        if pt_in(&card_rect_for(page, search_empty, w, i, scroll), x, y) {
             return HIT_CARD_BASE - i as i32;
         }
     }
@@ -1391,13 +1453,15 @@ unsafe fn paint(hwnd: HWND) {
         let saved = SaveDC(mem);
         IntersectClipRect(mem, SIDEBAR_W, 72, w, h - 30);
 
+        let search_empty = s.search.trim().is_empty();
         let vis = visible_cards(&s);
         for (vi, (_, card)) in vis.iter().enumerate() {
-            let cr = card_rect(w, vi, s.scroll);
+            let cr = card_rect_for(s.page, search_empty, w, vi, s.scroll);
             if cr.bottom < 72 || cr.top > h - 30 {
                 continue;
             }
             let hov = s.hover == HIT_CARD_BASE - vi as i32;
+            let is_home_hero = s.page == Page::Home && search_empty && vi < 2;
             round_fill(
                 mem,
                 &cr,
@@ -1405,6 +1469,7 @@ unsafe fn paint(hwnd: HWND) {
                 if hov { pal.card_hov } else { pal.card },
                 None,
             );
+            let icon_bot = if is_home_hero && vi == 1 { cr.bottom - 18 } else { cr.bottom };
             draw_text(
                 mem,
                 card.glyph,
@@ -1412,21 +1477,24 @@ unsafe fn paint(hwnd: HWND) {
                     left: cr.left + 14,
                     top: cr.top,
                     right: cr.left + 44,
-                    bottom: cr.bottom,
+                    bottom: icon_bot,
                 },
                 f_icon,
-                pal.text,
+                if is_home_hero { pal.accent } else { pal.text },
                 DT_SINGLELINE | DT_VCENTER | DT_CENTER,
             );
-            let right_pad = if card.toggle.is_some() { 70 } else { 40 };
+            let badge = card_badge(s.page, card, &s.info);
+            let badge_w = badge.as_ref().map(|b| (b.len() as i32 * 7 + 18).clamp(58, 112)).unwrap_or(0);
+            let right_pad = if card.toggle.is_some() { 70 } else { 38 + badge_w };
+            let title_top = if is_home_hero { cr.top + 14 } else { cr.top + 10 };
             draw_text(
                 mem,
                 &card.title,
                 &RECT {
                     left: cr.left + 50,
-                    top: cr.top + 10,
+                    top: title_top,
                     right: cr.right - right_pad,
-                    bottom: cr.top + 32,
+                    bottom: title_top + 22,
                 },
                 f_semi,
                 pal.text,
@@ -1437,14 +1505,54 @@ unsafe fn paint(hwnd: HWND) {
                 &card.subtitle,
                 &RECT {
                     left: cr.left + 50,
-                    top: cr.top + 32,
+                    top: title_top + 22,
                     right: cr.right - right_pad,
-                    bottom: cr.bottom - 8,
+                    bottom: title_top + 42,
                 },
                 f_sm,
                 pal.dim,
                 DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
             );
+            if is_home_hero && vi == 1 && s.info.disk_total_gb > 0.0 {
+                let used_frac = ((s.info.disk_total_gb - s.info.disk_free_gb) / s.info.disk_total_gb)
+                    .clamp(0.0, 1.0) as f32;
+                let bar = RECT {
+                    left: cr.left + 18,
+                    top: cr.bottom - 16,
+                    right: cr.right - 18,
+                    bottom: cr.bottom - 10,
+                };
+                round_fill(mem, &bar, 3, pal.border, None);
+                let fw = ((bar.right - bar.left) as f32 * used_frac).round().max(6.0) as i32;
+                round_fill(
+                    mem,
+                    &RECT {
+                        right: (bar.left + fw).min(bar.right),
+                        ..bar
+                    },
+                    3,
+                    pal.accent,
+                    None,
+                );
+            }
+            if let Some(ref btxt) = badge {
+                let cy = (cr.top + cr.bottom) / 2;
+                let br = RECT {
+                    left: cr.right - 36 - badge_w,
+                    top: cy - 11,
+                    right: cr.right - 36,
+                    bottom: cy + 11,
+                };
+                round_fill(mem, &br, 5, pal.bg, None);
+                draw_text(
+                    mem,
+                    btxt,
+                    &br,
+                    f_sm,
+                    pal.dim,
+                    DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+                );
+            }
             if let Some(on) = card.toggle {
                 draw_toggle(mem, cr.right - 18, (cr.top + cr.bottom) / 2, on, pal);
             } else {
@@ -1452,10 +1560,10 @@ unsafe fn paint(hwnd: HWND) {
                     mem,
                     "\u{E76C}",
                     &RECT {
-                        left: cr.right - 34,
+                        left: cr.right - 32,
                         top: cr.top,
-                        right: cr.right - 14,
-                        bottom: cr.bottom,
+                        right: cr.right - 12,
+                        bottom: icon_bot,
                     },
                     f_chev,
                     pal.dim,
@@ -1502,13 +1610,7 @@ unsafe fn paint(hwnd: HWND) {
         RestoreDC(mem, saved);
 
         // Visible rounded scrollbar thumb when content exceeds viewport
-        let total_cards = vis.len() as i32;
-        let total_h = total_cards * (CARD_H + CARD_GAP)
-            + if s.page == Page::Personalization && s.search.trim().is_empty() {
-                82
-            } else {
-                0
-            };
+        let total_h = content_total_height(s.page, search_empty, vis.len());
         let view_h = (h - 108).max(100);
         if total_h > view_h {
             let track_top = 78;
@@ -1528,7 +1630,7 @@ unsafe fn paint(hwnd: HWND) {
                     bottom: thumb_y + thumb_h,
                 },
                 3,
-                pal.dim,
+                if s.dragging_sb { pal.accent } else { pal.border },
                 None,
             );
         }
@@ -1626,9 +1728,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let h = rc.bottom - rc.top;
             STATE.with(|s| {
                 let mut s = s.borrow_mut();
-                let count = visible_cards(&s).len() as i32;
-                let extra = if s.page == Page::Personalization && s.search.trim().is_empty() { 82 } else { 0 };
-                let total_h = count * (CARD_H + CARD_GAP) + extra;
+                let total_h = content_total_height(s.page, s.search.trim().is_empty(), visible_cards(&s).len());
                 let view_h = (h - 108).max(100);
                 let max_scroll = (total_h - view_h).max(0);
                 s.scroll = s.scroll.clamp(0, max_scroll);
@@ -1642,9 +1742,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let h = rc.bottom - rc.top;
             STATE.with(|s| {
                 let mut s = s.borrow_mut();
-                let count = visible_cards(&s).len() as i32;
-                let extra = if s.page == Page::Personalization && s.search.trim().is_empty() { 82 } else { 0 };
-                let total_h = count * (CARD_H + CARD_GAP) + extra;
+                let total_h = content_total_height(s.page, s.search.trim().is_empty(), visible_cards(&s).len());
                 let view_h = (h - 108).max(100);
                 let max_scroll = (total_h - view_h).max(0);
                 let step = if delta > 0 { -44 } else { 44 };
@@ -1658,6 +1756,22 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
+            let dragging = STATE.with(|s| s.borrow().dragging_sb);
+            if dragging {
+                let h = rc.bottom - rc.top;
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    let total_h = content_total_height(s.page, s.search.trim().is_empty(), visible_cards(&s).len());
+                    let view_h = (h - 108).max(100);
+                    let max_scroll = (total_h - view_h).max(0);
+                    let track_top = 78;
+                    let track_h = (h - 36 - track_top).max(40) as f32;
+                    let frac = ((y - track_top) as f32 / track_h).clamp(0.0, 1.0);
+                    s.scroll = (frac * max_scroll as f32).round() as i32;
+                });
+                InvalidateRect(hwnd, null_mut(), FALSE);
+                return 0;
+            }
             let h = hit_test(rc.right, rc.bottom, x, y);
             let changed = STATE.with(|s| {
                 let mut s = s.borrow_mut();
@@ -1678,6 +1792,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             TrackMouseEvent(&mut tme);
             0
         }
+        WM_LBUTTONUP => {
+            if STATE.with(|s| s.borrow().dragging_sb) {
+                STATE.with(|s| s.borrow_mut().dragging_sb = false);
+                ReleaseCapture();
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            }
+            0
+        }
         WM_MOUSELEAVE => {
             STATE.with(|s| s.borrow_mut().hover = HIT_NONE);
             InvalidateRect(hwnd, null_mut(), FALSE);
@@ -1688,6 +1810,29 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
+            if x >= rc.right - 18 && y >= 74 && y < rc.bottom - 30 {
+                let can_scroll = STATE.with(|s| {
+                    let s = s.borrow();
+                    let total_h = content_total_height(s.page, s.search.trim().is_empty(), visible_cards(&s).len());
+                    total_h > (rc.bottom - rc.top - 108).max(100)
+                });
+                if can_scroll {
+                    STATE.with(|s| {
+                        let mut s = s.borrow_mut();
+                        s.dragging_sb = true;
+                        let total_h = content_total_height(s.page, s.search.trim().is_empty(), visible_cards(&s).len());
+                        let view_h = (rc.bottom - rc.top - 108).max(100);
+                        let max_scroll = (total_h - view_h).max(0);
+                        let track_top = 78;
+                        let track_h = (rc.bottom - rc.top - 36 - track_top).max(40) as f32;
+                        let frac = ((y - track_top) as f32 / track_h).clamp(0.0, 1.0);
+                        s.scroll = (frac * max_scroll as f32).round() as i32;
+                    });
+                    SetCapture(hwnd);
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                    return 0;
+                }
+            }
             let h = hit_test(rc.right, rc.bottom, x, y);
             if h == HIT_SEARCH {
                 STATE.with(|s| s.borrow_mut().search_focus = true);

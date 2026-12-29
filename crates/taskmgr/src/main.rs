@@ -482,6 +482,40 @@ unsafe fn apply_theme(hwnd: HWND) {
         &flag as *const i32 as *const core::ffi::c_void,
         std::mem::size_of::<i32>() as u32,
     );
+    let backdrop: i32 = 4; // DWMSBT_TABBEDWINDOW (Mica Alt)
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        38,
+        &backdrop as *const i32 as *const core::ffi::c_void,
+        std::mem::size_of::<i32>() as u32,
+    );
+}
+
+thread_local! {
+    static PROC_ICONS: RefCell<HashMap<String, Option<HICON>>> = RefCell::new(HashMap::new());
+}
+
+unsafe fn proc_small_icon(name: &str, pid: u32) -> Option<HICON> {
+    let key = name.to_ascii_lowercase();
+    if let Some(cached) = PROC_ICONS.with(|c| c.borrow().get(&key).copied()) {
+        return cached;
+    }
+    let mut icon = None;
+    if let Some(path) = proc_image_path(pid) {
+        let mut sm: HICON = null_mut();
+        let n = windows_sys::Win32::UI::Shell::ExtractIconExW(
+            wide(&path.to_string_lossy()).as_ptr(),
+            0,
+            null_mut(),
+            &mut sm,
+            1,
+        );
+        if n > 0 && !sm.is_null() {
+            icon = Some(sm);
+        }
+    }
+    PROC_ICONS.with(|c| c.borrow_mut().insert(key, icon));
+    icon
 }
 
 unsafe fn read_network_totals() -> (u64, u64, String, u64) {
@@ -987,6 +1021,7 @@ unsafe fn paint(hwnd: HWND) {
     let f_body = make_font(13, 400, "Segoe UI Variable Text");
     let f_semi = make_font(13, 600, "Segoe UI Variable Text");
     let f_mono = make_font(12, 400, "Cascadia Mono");
+    let f_icon = make_font(13, 400, "Segoe Fluent Icons");
 
     DATA.with(|d| {
         let d = d.borrow();
@@ -1029,8 +1064,8 @@ unsafe fn paint(hwnd: HWND) {
                 3 => {
                     let nm = d.net_hist.iter().copied().fold(1.0f64, f64::max);
                     draw_text(mem, &format!("NET  ↓{:.1} ↑{:.1}", d.net_down_mbps, d.net_up_mbps), &RECT { left: c.left + 10, top: c.top + 7, right: c.right - 6, bottom: c.top + 23 }, f_title, pal.dim, DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS);
-                    draw_text(mem, &format!("{:.1}", d.net_mbps), &RECT { left: c.left + 10, top: c.top + 24, right: c.left + 68, bottom: c.bottom - 20 }, f_big, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-                    draw_text(mem, "Mbps", &RECT { left: c.left + 10, top: c.bottom - 19, right: c.left + 68, bottom: c.bottom - 6 }, f_title, pal.net, DT_SINGLELINE | DT_LEFT);
+                    draw_text(mem, &format!("{:.1}", d.net_mbps), &RECT { left: c.left + 10, top: c.top + 26, right: c.left + 44, bottom: c.bottom - 10 }, f_big, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                    draw_text(mem, "Mb", &RECT { left: c.left + 44, top: c.top + 30, right: c.left + 72, bottom: c.bottom - 10 }, f_title, pal.net, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
                     draw_area_graph(mem, &sp_r, &d.net_hist, nm, pal.net, fill, None, 2);
                 }
                 _ => {
@@ -1178,11 +1213,26 @@ unsafe fn paint(hwnd: HWND) {
                     if bar_w > 2 {
                         round_rect_fill(mem, &RECT { left: col_thr - 8 - bar_w, top: bot - 3, right: col_thr - 8, bottom: bot - 1 }, 1, pal.accent, None);
                     }
-                    draw_text(mem, &p.name, &RECT { left: 28, top, right: col_pid - 8, bottom: bot }, if is_sel { f_semi } else { f_body }, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+                    let iy = top + (bot - top - 16) / 2;
+                    if let Some(ic) = proc_small_icon(&p.name, p.pid) {
+                        DrawIconEx(mem, 28, iy, ic, 16, 16, 0, null_mut(), DI_NORMAL);
+                    } else {
+                        draw_text(mem, "\u{E756}", &RECT { left: 28, top, right: 44, bottom: bot }, f_icon, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                    }
+                    draw_text(mem, &p.name, &RECT { left: 50, top, right: col_pid - 8, bottom: bot }, if is_sel { f_semi } else { f_body }, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
                     draw_text(mem, &format!("{}", p.pid), &RECT { left: col_pid, top, right: col_cpu - 8, bottom: bot }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
                     draw_text(mem, &format!("{:.1}%", p.cpu_pct), &RECT { left: col_cpu, top, right: col_ram - 8, bottom: bot }, f_mono, if p.cpu_pct >= 5.0 { pal.accent } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
                     draw_text(mem, &format!("{:.1} MB", p.ram_mb), &RECT { left: col_ram, top: top + 1, right: col_thr - 8, bottom: bot - 5 }, f_mono, pal.text, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
                     draw_text(mem, &format!("{}", p.threads), &RECT { left: col_thr, top, right: w - 24, bottom: bot }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                }
+
+                // Thin dark rounded scrollbar thumb
+                if d.procs.len() > vis {
+                    let track_h = (list_bot - list_top - 8).max(20);
+                    let thumb_h = ((vis as f32 / d.procs.len() as f32) * track_h as f32).round().max(24.0) as i32;
+                    let max_sc = (d.procs.len() - vis).max(1) as f32;
+                    let thumb_y = list_top + 4 + ((d.scroll as f32 / max_sc) * (track_h - thumb_h) as f32).round() as i32;
+                    round_rect_fill(mem, &RECT { left: w - 22, top: thumb_y, right: w - 18, bottom: thumb_y + thumb_h }, 2, pal.bar_bg, None);
                 }
 
                 let (r_ref, r_sort, r_startup, r_pin, r_filter, r_end) = footer_rects(w, h);
@@ -1217,7 +1267,7 @@ unsafe fn paint(hwnd: HWND) {
     });
 
     BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
-    for f in [f_title, f_big, f_huge, f_body, f_semi, f_mono] { DeleteObject(f as HGDIOBJ); }
+    for f in [f_title, f_big, f_huge, f_body, f_semi, f_mono, f_icon] { DeleteObject(f as HGDIOBJ); }
     SelectObject(mem, old_bmp);
     DeleteObject(bmp as HGDIOBJ);
     DeleteDC(mem);

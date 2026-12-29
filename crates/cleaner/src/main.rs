@@ -258,6 +258,24 @@ unsafe fn apply_theme(hwnd: HWND) {
     STATE.with(|s| s.borrow_mut().pal = palette_for(dark));
     let flag: i32 = if dark { 1 } else { 0 };
     let _ = DwmSetWindowAttribute(hwnd, 20, &flag as *const i32 as *const core::ffi::c_void, std::mem::size_of::<i32>() as u32);
+    let backdrop: i32 = 4; // DWMSBT_TABBEDWINDOW (Mica Alt)
+    let _ = DwmSetWindowAttribute(hwnd, 38, &backdrop as *const i32 as *const core::ffi::c_void, std::mem::size_of::<i32>() as u32);
+}
+
+fn target_glyph_and_color(label: &str, pal: Palette) -> (&'static str, u32) {
+    if label.contains("Recycle") {
+        ("\u{E74D}", pal.ok)
+    } else if label.contains("Temp") {
+        ("\u{E8B7}", pal.accent)
+    } else if label.contains("Chrome") || label.contains("Edge") || label.contains("Brave") {
+        ("\u{E774}", rgb(240, 176, 76))
+    } else if label.contains("Shader") {
+        ("\u{E7F4}", rgb(168, 138, 246))
+    } else if label.contains("Crash") {
+        ("\u{E7BA}", pal.danger)
+    } else {
+        ("\u{E895}", rgb(168, 138, 246))
+    }
 }
 
 unsafe fn clean_selected(hwnd: HWND) {
@@ -388,6 +406,7 @@ unsafe fn paint(hwnd: HWND) {
     let f_small = make_font(11, 400, "Segoe UI Variable Text");
     let f_mono = make_font(12, 400, "Cascadia Mono");
     let f_chk = make_font(11, 600, "Segoe Fluent Icons");
+    let f_cat = make_font(15, 400, "Segoe Fluent Icons");
 
     STATE.with(|s| {
         let s = s.borrow();
@@ -405,14 +424,34 @@ unsafe fn paint(hwnd: HWND) {
         draw_text(mem, &fmt_size(sel_bytes), &RECT { left: 30, top: 35, right: 260, bottom: 67 }, f_big, pal.accent, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
         draw_text(mem, &s.status, &RECT { left: 190, top: 38, right: w - 30, bottom: 66 }, f_ui, if s.progress >= 1.0 { pal.ok } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS);
 
-        let track = RECT { left: 30, top: hdr.bottom - 18, right: w - 30, bottom: hdr.bottom - 12 };
+        let track = RECT { left: 30, top: hdr.bottom - 18, right: w - 30, bottom: hdr.bottom - 11 };
         round_rect_fill(mem, &track, 3, pal.bar_bg, None);
-        let fill_frac = if s.progress > 0.0 { s.progress } else {
+        let tw = (track.right - track.left).max(1) as f32;
+        if s.progress > 0.0 {
+            let fw = (tw * s.progress.clamp(0.0, 1.0)).round() as i32;
+            if fw > 0 { round_rect_fill(mem, &RECT { right: (track.left + fw).min(track.right), ..track }, 3, if s.progress >= 1.0 { pal.ok } else { pal.accent }, None); }
+        } else {
+            // Segmented category storage bar (Temp, Browsers, System/Shaders, Recycle Bin)
             let max_b: u64 = s.targets.iter().map(|t| t.bytes).sum();
-            if max_b > 0 { sel_bytes as f32 / max_b as f32 } else { 0.0 }
-        };
-        let fw = ((track.right - track.left) as f32 * fill_frac.clamp(0.0, 1.0)).round() as i32;
-        if fw > 0 { round_rect_fill(mem, &RECT { right: (track.left + fw).min(track.right), ..track }, 3, if s.progress >= 1.0 { pal.ok } else { pal.accent }, None); }
+            if max_b > 0 {
+                let mut cur_x = track.left;
+                let buckets = [
+                    (pal.accent, s.targets.iter().filter(|t| t.checked && t.label.contains("Temp")).map(|t| t.bytes).sum::<u64>()),
+                    (rgb(240, 176, 76), s.targets.iter().filter(|t| t.checked && (t.label.contains("Chrome") || t.label.contains("Edge") || t.label.contains("Brave"))).map(|t| t.bytes).sum::<u64>()),
+                    (rgb(168, 138, 246), s.targets.iter().filter(|t| t.checked && (t.label.contains("Shader") || t.label.contains("Crash") || t.label.contains("Update"))).map(|t| t.bytes).sum::<u64>()),
+                    (pal.ok, s.targets.iter().filter(|t| t.checked && t.label.contains("Recycle")).map(|t| t.bytes).sum::<u64>()),
+                ];
+                for (col, bytes) in buckets {
+                    if bytes == 0 { continue; }
+                    let seg_w = ((bytes as f32 / max_b as f32) * tw).round().max(4.0) as i32;
+                    let right = (cur_x + seg_w).min(track.right);
+                    if right > cur_x {
+                        round_rect_fill(mem, &RECT { left: cur_x, top: track.top, right, bottom: track.bottom }, 3, col, None);
+                        cur_x = (right + 2).min(track.right);
+                    }
+                }
+            }
+        }
 
         let panel = RECT { left: 16, top: HDR_H + 4, right: w - 16, bottom: h - FOOTER_H - 2 };
         round_rect_fill(mem, &panel, 10, pal.card, None);
@@ -432,13 +471,17 @@ unsafe fn paint(hwnd: HWND) {
             round_rect_fill(mem, &cb, 4, if t.checked { pal.accent } else { pal.bg }, Some(if t.checked { pal.accent } else { pal.border }));
             if t.checked { draw_text(mem, "\u{E73E}", &cb, f_chk, rgb(255, 255, 255), DT_SINGLELINE | DT_VCENTER | DT_CENTER); }
 
-            draw_text(mem, &t.label, &RECT { left: cb.right + 12, top: r.top + 3, right: w - 160, bottom: cy + 1 }, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+            let (cat_glyph, cat_col) = target_glyph_and_color(&t.label, pal);
+            let ic_r = RECT { left: cb.right + 10, top: r.top, right: cb.right + 30, bottom: r.bottom };
+            draw_text(mem, cat_glyph, &ic_r, f_cat, if t.checked { cat_col } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+
+            draw_text(mem, &t.label, &RECT { left: ic_r.right + 8, top: r.top + 3, right: w - 160, bottom: cy + 1 }, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
             let sub_line = if s.preview_mode {
                 t.path.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| "Windows Recycle Bin (all drives)".to_string())
             } else {
                 format!("{}  ·  {} items", t.desc, t.files)
             };
-            draw_text(mem, &sub_line, &RECT { left: cb.right + 12, top: cy + 1, right: w - 160, bottom: r.bottom - 3 }, f_small, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+            draw_text(mem, &sub_line, &RECT { left: ic_r.right + 8, top: cy + 1, right: w - 160, bottom: r.bottom - 3 }, f_small, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
             draw_text(mem, &fmt_size(t.bytes), &RECT { left: w - 150, top: r.top, right: r.right - 14, bottom: r.bottom }, f_mono, if t.bytes > 0 { pal.text } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
         }
 
@@ -461,7 +504,7 @@ unsafe fn paint(hwnd: HWND) {
     });
 
     BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
-    for f in [f_big, f_semi, f_ui, f_small, f_mono, f_chk] { DeleteObject(f as HGDIOBJ); }
+    for f in [f_big, f_semi, f_ui, f_small, f_mono, f_chk, f_cat] { DeleteObject(f as HGDIOBJ); }
     SelectObject(mem, old_bmp);
     DeleteObject(bmp as HGDIOBJ);
     DeleteDC(mem);

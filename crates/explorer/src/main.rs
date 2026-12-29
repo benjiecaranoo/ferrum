@@ -1365,6 +1365,13 @@ unsafe fn apply_theme(hwnd: HWND) {
         &flag as *const i32 as *const core::ffi::c_void,
         std::mem::size_of::<i32>() as u32,
     );
+    let backdrop: i32 = 4; // DWMSBT_TABBEDWINDOW (Mica Alt)
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        38,
+        &backdrop as *const i32 as *const core::ffi::c_void,
+        std::mem::size_of::<i32>() as u32,
+    );
 }
 
 unsafe fn copy_text_to_clipboard(text: &str) {
@@ -1506,21 +1513,24 @@ fn cmd_rects(w: i32, view: ViewMode, show_hidden: bool) -> Vec<(RECT, String, i3
         "Preview"
     };
     let items: [(i32, &str, i32); 12] = [
-        (82, "+ New ▾", HIT_CMD_NEW),
+        (74, "New", HIT_CMD_NEW),
         (56, "Cut", HIT_CMD_CUT),
-        (60, "Copy", HIT_CMD_COPY),
-        (64, "Paste", HIT_CMD_PASTE),
-        (74, "Rename", HIT_CMD_RENAME),
-        (68, "Delete", HIT_CMD_DELETE),
-        (72, "Sort ▾", HIT_CMD_SORT),
-        (68, view_lbl, HIT_CMD_VIEW),
-        (88, hid_lbl, HIT_CMD_HIDDEN),
-        (90, prev_lbl, HIT_CMD_PREVIEW),
-        (74, "Terminal", HIT_CMD_TERM),
-        (80, "Copy path", HIT_CMD_COPYPATH),
+        (64, "Copy", HIT_CMD_COPY),
+        (68, "Paste", HIT_CMD_PASTE),
+        (78, "Rename", HIT_CMD_RENAME),
+        (74, "Delete", HIT_CMD_DELETE),
+        (68, "Sort", HIT_CMD_SORT),
+        (74, view_lbl, HIT_CMD_VIEW),
+        (104, hid_lbl, HIT_CMD_HIDDEN),
+        (96, prev_lbl, HIT_CMD_PREVIEW),
+        (86, "Terminal", HIT_CMD_TERM),
+        (96, "Copy path", HIT_CMD_COPYPATH),
     ];
     let mut out = Vec::with_capacity(items.len());
     for (cw, lbl, id) in items {
+        if id == HIT_CMD_SORT {
+            x += 8; // visual gap for hairline divider between file ops & view tools
+        }
         if x + cw > w - 10 {
             break;
         }
@@ -1534,7 +1544,7 @@ fn cmd_rects(w: i32, view: ViewMode, show_hidden: bool) -> Vec<(RECT, String, i3
             lbl.to_string(),
             id,
         ));
-        x += cw + 6;
+        x += cw + 4;
     }
     out
 }
@@ -2364,18 +2374,74 @@ unsafe fn paint(hwnd: HWND) {
             } else {
                 pal.text
             };
-            draw_text(
-                mem,
-                &lbl,
-                &r,
-                if id == HIT_CMD_NEW || active_toggle {
-                    f_semi
-                } else {
-                    f_ui
-                },
-                fg,
-                DT_SINGLELINE | DT_VCENTER | DT_CENTER,
-            );
+            let glyph = match id {
+                HIT_CMD_NEW => "\u{E710}",
+                HIT_CMD_CUT => "\u{E8C6}",
+                HIT_CMD_COPY => "\u{E8C8}",
+                HIT_CMD_PASTE => "\u{E77F}",
+                HIT_CMD_RENAME => "\u{E8AC}",
+                HIT_CMD_DELETE => "\u{E74D}",
+                HIT_CMD_SORT => "\u{E8CB}",
+                HIT_CMD_VIEW => if s.view == ViewMode::Details { "\u{F0E2}" } else { "\u{E8FD}" },
+                HIT_CMD_HIDDEN => "\u{E7B3}",
+                HIT_CMD_PREVIEW => "\u{E890}",
+                HIT_CMD_TERM => "\u{E756}",
+                HIT_CMD_COPYPATH => "\u{E71B}",
+                _ => "",
+            };
+            if id == HIT_CMD_SORT {
+                let sep_p = CreatePen(PS_SOLID, 1, pal.border);
+                let old_p = SelectObject(mem, sep_p as HGDIOBJ);
+                MoveToEx(mem, r.left - 6, r.top + 6, null_mut());
+                LineTo(mem, r.left - 6, r.bottom - 6);
+                SelectObject(mem, old_p);
+                DeleteObject(sep_p as HGDIOBJ);
+            }
+            if !glyph.is_empty() {
+                draw_text(
+                    mem,
+                    glyph,
+                    &RECT {
+                        left: r.left + 7,
+                        top: r.top,
+                        right: r.left + 23,
+                        bottom: r.bottom,
+                    },
+                    f_icon,
+                    fg,
+                    DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+                );
+                draw_text(
+                    mem,
+                    &lbl,
+                    &RECT {
+                        left: r.left + 24,
+                        top: r.top,
+                        right: r.right - 5,
+                        bottom: r.bottom,
+                    },
+                    if id == HIT_CMD_NEW || active_toggle {
+                        f_semi
+                    } else {
+                        f_ui
+                    },
+                    fg,
+                    DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+                );
+            } else {
+                draw_text(
+                    mem,
+                    &lbl,
+                    &r,
+                    if id == HIT_CMD_NEW || active_toggle {
+                        f_semi
+                    } else {
+                        f_ui
+                    },
+                    fg,
+                    DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+                );
+            }
         }
 
         // Dividers
@@ -3034,13 +3100,13 @@ unsafe fn paint(hwnd: HWND) {
                     round_rect_fill(
                         mem,
                         &RECT {
-                            left: cw - 9,
+                            left: cw - 8,
                             top: thumb_y,
                             right: cw - 4,
                             bottom: thumb_y + thumb_h,
                         },
-                        3,
-                        pal.dim,
+                        2,
+                        pal.bar_bg,
                         None,
                     );
                 }
