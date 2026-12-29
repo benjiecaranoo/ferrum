@@ -453,7 +453,14 @@ unsafe fn create_popup_window(
     let scr_h = GetSystemMetrics(SM_CYSCREEN);
     let px = if x + w > scr_w - 6 { (x - w).max(6) } else { x.max(6) };
     let py = if bottom_align {
-        (y - h).clamp(6, (scr_h - h - 6).max(6))
+        let mut anchor_y = y;
+        if !parent.is_null() {
+            let mut prc: RECT = std::mem::zeroed();
+            if GetWindowRect(parent, &mut prc) != 0 && prc.top > 0 && y >= prc.top {
+                anchor_y = prc.top;
+            }
+        }
+        (anchor_y - h - 8).clamp(6, (scr_h - h - 6).max(6))
     } else if y + h > scr_h - 6 {
         (scr_h - h - 6).max(6)
     } else {

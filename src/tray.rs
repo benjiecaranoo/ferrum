@@ -228,25 +228,15 @@ unsafe extern "system" fn wnd_proc(
         WM_ACTIVATE => {
             let active = (wparam as u32 & 0xFFFF) != 0;
             if !active {
-                // A click on our own bar keeps the flyout up until the bar's
-                // mouse handler decides: its chevron toggles us closed and
-                // every other target dismisses us there. Hiding here instead
-                // would race that handler and reopen the flyout. Any other
-                // window taking focus dismisses us, deferred so the click
-                // that activated it is not swallowed.
-                let fg = GetForegroundWindow();
-                let on_bar = try_with_state(|st| st.bars.iter().any(|b| b.hwnd == fg))
-                    .unwrap_or(false);
-                if !on_bar {
-                    PostMessageW(hwnd, WM_TRAY_DISMISS, 0, 0);
-                }
+                PostMessageW(hwnd, WM_TRAY_DISMISS, 0, 0);
             }
             0
         }
         WM_TRAY_DISMISS => {
             try_with_state(|st| {
-                if GetForegroundWindow() != st.tray.hwnd {
-                    hide(st);
+                let fg = GetForegroundWindow();
+                if fg != st.tray.hwnd {
+                    dismiss(st);
                 }
             });
             0
