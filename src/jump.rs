@@ -513,10 +513,7 @@ unsafe fn show(
         y = work.top + px(8);
     }
 
-    let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, px(12) * 2, px(12) * 2);
-    if !region.is_null() {
-        SetWindowRgn(st.jump.hwnd, region, TRUE);
-    }
+    crate::util::round_window_smooth(st.jump.hwnd, false);
     SetWindowPos(
         st.jump.hwnd,
         HWND_TOPMOST,

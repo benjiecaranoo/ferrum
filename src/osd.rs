@@ -86,10 +86,7 @@ pub unsafe fn show(volume: f32, muted: bool, bar_rect: &RECT, scale: f64) {
     let x = mx + (mw - w) / 2;
     let y = bar_rect.top - h - px(36);
 
-    let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, px(8), px(8));
-    if !rgn.is_null() {
-        SetWindowRgn(hwnd, rgn, TRUE);
-    }
+    crate::util::round_window_smooth(hwnd, true);
     SetWindowPos(
         hwnd,
         HWND_TOPMOST,

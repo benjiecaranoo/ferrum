@@ -449,10 +449,7 @@ unsafe fn show(st: &mut AppState) {
     let x = raw_x.clamp(min_x, max_x);
     let y = bar_rect.top - total_h - px(10);
 
-    let region = CreateRoundRectRgn(0, 0, total_w + 1, total_h + 1, px(8) * 2, px(8) * 2);
-    if !region.is_null() {
-        SetWindowRgn(st.preview.hwnd, region, TRUE);
-    }
+    crate::util::round_window_smooth(st.preview.hwnd, false);
 
     SetWindowPos(
         st.preview.hwnd,

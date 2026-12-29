@@ -423,6 +423,22 @@ pub unsafe fn format_local_date(now: &SYSTEMTIME) -> String {
     }
 }
 
+/// Apply Windows 11 hardware-accelerated anti-aliased rounded corners
+/// (replaces jagged 1-bit `CreateRoundRectRgn` / `SetWindowRgn` masks).
+pub unsafe fn round_window_smooth(hwnd: HWND, small: bool) {
+    if hwnd.is_null() {
+        return;
+    }
+    windows_sys::Win32::Graphics::Gdi::SetWindowRgn(hwnd, std::ptr::null_mut(), TRUE);
+    let pref: u32 = if small { 3 } else { 2 }; // DWMWCP_ROUNDSMALL=3, DWMWCP_ROUND=2
+    let _ = windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+        hwnd,
+        33, // DWMWA_WINDOW_CORNER_PREFERENCE
+        &pref as *const u32 as *const _,
+        std::mem::size_of::<u32>() as u32,
+    );
+}
+
 /// True when an 802.11 adapter is connected, so the tray should show Wi-Fi
 /// rather than the wired Ethernet glyph.
 pub unsafe fn network_is_wifi() -> bool {

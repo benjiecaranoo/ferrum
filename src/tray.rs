@@ -524,10 +524,7 @@ unsafe fn show_tip_for_hover(st: &AppState) {
             tx = tx.clamp(min_x, max_x);
         }
     }
-    let rgn = CreateRoundRectRgn(0, 0, tw + 1, th + 1, px(10), px(10));
-    if !rgn.is_null() {
-        SetWindowRgn(tip, rgn, TRUE);
-    }
+    crate::util::round_window_smooth(tip, true);
     SetWindowPos(
         tip,
         HWND_TOPMOST,
@@ -831,10 +828,7 @@ unsafe fn show(st: &mut AppState, bar_index: usize, items: Vec<TrayItem>) {
         y = work.top + px(8);
     }
 
-    let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, px(12) * 2, px(12) * 2);
-    if !region.is_null() {
-        SetWindowRgn(st.tray.hwnd, region, TRUE);
-    }
+    crate::util::round_window_smooth(st.tray.hwnd, false);
     SetWindowPos(
         st.tray.hwnd,
         HWND_TOPMOST,

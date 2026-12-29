@@ -806,10 +806,7 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
         y = work.top + px(8);
     }
 
-    let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, px(12) * 2, px(12) * 2);
-    if !region.is_null() {
-        SetWindowRgn(st.quick.hwnd, region, TRUE);
-    }
+    crate::util::round_window_smooth(st.quick.hwnd, false);
     SetWindowPos(st.quick.hwnd, HWND_TOPMOST, x, y, width, height, SWP_SHOWWINDOW);
     ShowWindow(st.quick.hwnd, SW_SHOW);
     SetForegroundWindow(st.quick.hwnd);
@@ -1024,10 +1021,7 @@ unsafe fn resize_for_view(st: &AppState, view: QuickView) {
     if y < work.top + px(8) {
         y = work.top + px(8);
     }
-    let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, px(12) * 2, px(12) * 2);
-    if !region.is_null() {
-        SetWindowRgn(st.quick.hwnd, region, TRUE);
-    }
+    crate::util::round_window_smooth(st.quick.hwnd, false);
     SetWindowPos(
         st.quick.hwnd,
         HWND_TOPMOST,

@@ -370,10 +370,7 @@ pub unsafe fn tick_tooltip(st: &AppState) {
     let x = (cx - w / 2).clamp(bar.rc_shown.left + px(6), (bar.rc_shown.right - w - px(6)).max(bar.rc_shown.left + px(6)));
     let y = bar.rc_shown.top - h - px(6);
 
-    let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, 10, 10);
-    if !rgn.is_null() {
-        SetWindowRgn(hwnd, rgn, TRUE);
-    }
+    crate::util::round_window_smooth(hwnd, true);
     SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(hwnd, null_mut(), FALSE);
     TIP_SHOWN.store(true, Ordering::Relaxed);

@@ -450,10 +450,7 @@ unsafe fn apply_geometry(st: &mut AppState) {
         y = work.top + px(8);
     }
 
-    let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, px(8) * 2, px(8) * 2);
-    if !region.is_null() {
-        SetWindowRgn(hwnd, region, TRUE);
-    }
+    crate::util::round_window_smooth(hwnd, false);
     SetWindowPos(
         hwnd,
         HWND_TOPMOST,

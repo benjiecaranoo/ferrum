@@ -701,10 +701,7 @@ unsafe fn show_at(target: HWND, x: i32, y: i32, activate: bool, hover_opened: bo
     let cx = x.clamp(work.left + 8, (work.right - POPUP_W - 8).max(work.left + 8));
     let cy = y.clamp(work.top + 8, (work.bottom - POPUP_H - 8).max(work.top + 8));
 
-    let rgn = CreateRoundRectRgn(0, 0, POPUP_W + 1, POPUP_H + 1, CORNER_R * 2, CORNER_R * 2);
-    if !rgn.is_null() {
-        SetWindowRgn(hwnd, rgn, TRUE);
-    }
+    crate::util::round_window_smooth(hwnd, false);
     SNAP.with(|s| {
         let mut s = s.borrow_mut();
         s.target = target;
@@ -1486,10 +1483,7 @@ unsafe fn show_assist(layout: usize, mut remaining: Vec<usize>, used: Vec<HWND>,
         }
     }
 
-    let rgn = CreateRoundRectRgn(0, 0, zw + 1, zh + 1, CORNER_R * 2, CORNER_R * 2);
-    if !rgn.is_null() {
-        SetWindowRgn(hwnd, rgn, TRUE);
-    }
+    crate::util::round_window_smooth(hwnd, false);
     ASSIST.with(|s| {
         let mut s = s.borrow_mut();
         s.layout = layout;

@@ -196,10 +196,7 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
     let avail = (bar_rect.top - px(8) - y).max(px(300));
     let height = px(PANEL_MAX_HEIGHT).min(avail);
 
-    let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, px(10) * 2, px(10) * 2);
-    if !region.is_null() {
-        SetWindowRgn(st.widgets.hwnd, region, TRUE);
-    }
+    crate::util::round_window_smooth(st.widgets.hwnd, false);
     SetWindowPos(
         st.widgets.hwnd,
         HWND_TOPMOST,
