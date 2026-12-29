@@ -534,14 +534,16 @@ fn orientation_label(o: u32) -> &'static str {
     }
 }
 
-unsafe fn cycle_orientation() -> String {
+unsafe fn apply_orientation(new_o: u32) -> String {
     let mut cur: DEVMODEW = std::mem::zeroed();
     cur.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
     if EnumDisplaySettingsW(null_mut(), ENUM_CURRENT_SETTINGS, &mut cur) == 0 {
         return "Unable to query display orientation".to_string();
     }
     let old_o = cur.Anonymous1.Anonymous2.dmDisplayOrientation;
-    let new_o = (old_o + 1) % 4;
+    if old_o == new_o {
+        return format!("Orientation is already {}", orientation_label(new_o));
+    }
     if (old_o % 2) != (new_o % 2) {
         std::mem::swap(&mut cur.dmPelsWidth, &mut cur.dmPelsHeight);
     }
@@ -601,11 +603,11 @@ unsafe fn list_monitors() -> Vec<MonBox> {
     mons
 }
 
-unsafe fn cycle_resolution() -> String {
+unsafe fn list_resolutions() -> (Vec<(u32, u32)>, (u32, u32)) {
     let mut cur: DEVMODEW = std::mem::zeroed();
     cur.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
     if EnumDisplaySettingsW(null_mut(), ENUM_CURRENT_SETTINGS, &mut cur) == 0 {
-        return "Unable to query display modes".to_string();
+        return (Vec::new(), (1920, 1080));
     }
     let mut modes: Vec<(u32, u32)> = Vec::new();
     let mut i = 0u32;
@@ -616,22 +618,24 @@ unsafe fn cycle_resolution() -> String {
             break;
         }
         i += 1;
-        if dm.dmBitsPerPel == cur.dmBitsPerPel && dm.dmPelsWidth >= 1024 && dm.dmPelsHeight >= 720 {
+        if dm.dmBitsPerPel == cur.dmBitsPerPel && dm.dmPelsWidth >= 800 && dm.dmPelsHeight >= 600 {
             let pair = (dm.dmPelsWidth, dm.dmPelsHeight);
             if !modes.contains(&pair) {
                 modes.push(pair);
             }
         }
     }
-    modes.sort_by_key(|&(w, h)| (w * h, w));
-    if modes.len() <= 1 {
-        return format!("Display supports {} × {} only", cur.dmPelsWidth, cur.dmPelsHeight);
+    // Windows 11 lists highest resolution first
+    modes.sort_by(|a, b| (b.0 * b.1, b.0).cmp(&(a.0 * a.1, a.0)));
+    (modes, (cur.dmPelsWidth, cur.dmPelsHeight))
+}
+
+unsafe fn apply_resolution(nw: u32, nh: u32) -> String {
+    let mut cur: DEVMODEW = std::mem::zeroed();
+    cur.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+    if EnumDisplaySettingsW(null_mut(), ENUM_CURRENT_SETTINGS, &mut cur) == 0 {
+        return "Unable to query display modes".to_string();
     }
-    let pos = modes
-        .iter()
-        .position(|&(w, h)| w == cur.dmPelsWidth && h == cur.dmPelsHeight)
-        .unwrap_or(modes.len() - 1);
-    let (nw, nh) = modes[(pos + 1) % modes.len()];
     cur.dmPelsWidth = nw;
     cur.dmPelsHeight = nh;
     cur.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
@@ -653,11 +657,11 @@ unsafe fn current_refresh_hz() -> u32 {
     }
 }
 
-unsafe fn cycle_refresh_rate() -> String {
+unsafe fn list_refresh_rates() -> (Vec<u32>, u32) {
     let mut cur: DEVMODEW = std::mem::zeroed();
     cur.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
     if EnumDisplaySettingsW(null_mut(), ENUM_CURRENT_SETTINGS, &mut cur) == 0 {
-        return "Unable to query display modes".to_string();
+        return (Vec::new(), 60);
     }
     let mut freqs: Vec<u32> = Vec::new();
     let mut i = 0u32;
@@ -676,19 +680,60 @@ unsafe fn cycle_refresh_rate() -> String {
             freqs.push(dm.dmDisplayFrequency);
         }
     }
-    freqs.sort();
-    if freqs.len() <= 1 {
-        return format!("Display supports {} Hz only", cur.dmDisplayFrequency);
+    // Highest refresh rate first
+    freqs.sort_by(|a, b| b.cmp(a));
+    (freqs, cur.dmDisplayFrequency)
+}
+
+unsafe fn apply_refresh_rate(hz: u32) -> String {
+    let mut cur: DEVMODEW = std::mem::zeroed();
+    cur.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+    if EnumDisplaySettingsW(null_mut(), ENUM_CURRENT_SETTINGS, &mut cur) == 0 {
+        return "Unable to query display modes".to_string();
     }
-    let pos = freqs.iter().position(|&f| f == cur.dmDisplayFrequency).unwrap_or(0);
-    let next_hz = freqs[(pos + 1) % freqs.len()];
-    cur.dmDisplayFrequency = next_hz;
+    cur.dmDisplayFrequency = hz;
     cur.dmFields = DM_DISPLAYFREQUENCY;
     let rc = ChangeDisplaySettingsW(&cur, CDS_UPDATEREGISTRY);
     if rc == DISP_CHANGE_SUCCESSFUL {
-        format!("Refresh rate set to {} Hz", next_hz)
+        format!("Refresh rate set to {} Hz", hz)
     } else {
-        format!("Could not switch to {} Hz (code {})", next_hz, rc)
+        format!("Could not switch to {} Hz (code {})", hz, rc)
+    }
+}
+
+unsafe fn show_dropdown(hwnd: HWND, anchor_client: RECT, items: &[(String, bool)]) -> Option<usize> {
+    if items.is_empty() {
+        return None;
+    }
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return None;
+    }
+    for (i, (label, checked)) in items.iter().enumerate() {
+        let flags = MF_STRING | if *checked { MF_CHECKED } else { 0 };
+        AppendMenuW(menu, flags, i + 1, wide(label).as_ptr());
+    }
+    let mut pt = POINT {
+        x: anchor_client.right - 14,
+        y: anchor_client.bottom - 2,
+    };
+    ClientToScreen(hwnd, &mut pt);
+    SetForegroundWindow(hwnd);
+    let cmd = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_TOPALIGN,
+        pt.x,
+        pt.y,
+        0,
+        hwnd,
+        null_mut(),
+    ) as usize;
+    PostMessageW(hwnd, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+    if cmd > 0 && cmd <= items.len() {
+        Some(cmd - 1)
+    } else {
+        None
     }
 }
 
@@ -1115,9 +1160,9 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
         ],
         Page::Display => vec![
             SettingCard { glyph: "\u{E8D2}", title: "Scale".to_string(), subtitle: "Change the size of text, apps, and other items".to_string(), toggle: None, action: CardAction::RunCmd("control.exe", "desk.cpl") },
-            SettingCard { glyph: "\u{E740}", title: "Display resolution".to_string(), subtitle: "Click to cycle supported monitor resolutions".to_string(), toggle: None, action: CardAction::CycleResolution },
-            SettingCard { glyph: "\u{E7AD}", title: "Display orientation".to_string(), subtitle: "Click to rotate between Landscape and Portrait".to_string(), toggle: None, action: CardAction::CycleOrientation },
-            SettingCard { glyph: "\u{E72C}", title: "Refresh rate".to_string(), subtitle: "Higher refresh rates make motion feel smoother".to_string(), toggle: None, action: CardAction::CycleRefreshRate },
+            SettingCard { glyph: "\u{E740}", title: "Display resolution".to_string(), subtitle: "Adjust the resolution to fit your connected display".to_string(), toggle: None, action: CardAction::CycleResolution },
+            SettingCard { glyph: "\u{E7AD}", title: "Display orientation".to_string(), subtitle: "Select the orientation of your display".to_string(), toggle: None, action: CardAction::CycleOrientation },
+            SettingCard { glyph: "\u{E72C}", title: "Refresh rate".to_string(), subtitle: "A higher rate gives smoother motion".to_string(), toggle: None, action: CardAction::CycleRefreshRate },
             SettingCard { glyph: "\u{E708}", title: "Night light".to_string(), subtitle: "Use warmer colors to help block blue light".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:nightlight") },
             SettingCard { glyph: "\u{E7FC}", title: "Graphics".to_string(), subtitle: "GPU preference & hardware-accelerated scheduling".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:display-advancedgraphics") },
             SettingCard { glyph: "\u{E7F4}", title: "Advanced display".to_string(), subtitle: "Open classic Windows Display properties (desk.cpl)".to_string(), toggle: None, action: CardAction::RunCmd("control.exe", "desk.cpl") },
@@ -2015,9 +2060,19 @@ unsafe fn paint(hwnd: HWND) {
                 );
                 draw_toggle(mem, cr.right - 18, cy, on, pal);
             } else {
+                let chev = if matches!(
+                    card.action,
+                    CardAction::CycleResolution
+                        | CardAction::CycleOrientation
+                        | CardAction::CycleRefreshRate
+                ) {
+                    "\u{E70D}"
+                } else {
+                    "\u{E76C}"
+                };
                 draw_text(
                     mem,
-                    "\u{E76C}",
+                    chev,
                     &RECT {
                         left: cr.right - 32,
                         top: cr.top,
@@ -2632,18 +2687,58 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                 lbl
                             }
                             CardAction::CycleResolution => {
-                                let msg = cycle_resolution();
-                                STATE.with(|s| s.borrow_mut().status_note = msg);
+                                let anchor = STATE.with(|s| {
+                                    let s = s.borrow();
+                                    card_rect_for(s.page, s.search.trim().is_empty(), rc.right, vi, s.scroll)
+                                });
+                                let (modes, cur) = list_resolutions();
+                                let items: Vec<(String, bool)> = modes
+                                    .iter()
+                                    .map(|&(mw, mh)| {
+                                        let lbl = if (mw, mh) == modes[0] {
+                                            format!("{} × {} (Recommended)", mw, mh)
+                                        } else {
+                                            format!("{} × {}", mw, mh)
+                                        };
+                                        (lbl, (mw, mh) == cur)
+                                    })
+                                    .collect();
+                                if let Some(pick) = show_dropdown(hwnd, anchor, &items) {
+                                    let (nw, nh) = modes[pick];
+                                    let msg = apply_resolution(nw, nh);
+                                    STATE.with(|s| s.borrow_mut().status_note = msg);
+                                }
                                 ""
                             }
                             CardAction::CycleOrientation => {
-                                let msg = cycle_orientation();
-                                STATE.with(|s| s.borrow_mut().status_note = msg);
+                                let anchor = STATE.with(|s| {
+                                    let s = s.borrow();
+                                    card_rect_for(s.page, s.search.trim().is_empty(), rc.right, vi, s.scroll)
+                                });
+                                let cur = current_orientation();
+                                let items: Vec<(String, bool)> = (0u32..4)
+                                    .map(|o| (orientation_label(o).to_string(), o == cur))
+                                    .collect();
+                                if let Some(pick) = show_dropdown(hwnd, anchor, &items) {
+                                    let msg = apply_orientation(pick as u32);
+                                    STATE.with(|s| s.borrow_mut().status_note = msg);
+                                }
                                 ""
                             }
                             CardAction::CycleRefreshRate => {
-                                let msg = cycle_refresh_rate();
-                                STATE.with(|s| s.borrow_mut().status_note = msg);
+                                let anchor = STATE.with(|s| {
+                                    let s = s.borrow();
+                                    card_rect_for(s.page, s.search.trim().is_empty(), rc.right, vi, s.scroll)
+                                });
+                                let (freqs, cur) = list_refresh_rates();
+                                let items: Vec<(String, bool)> = freqs
+                                    .iter()
+                                    .map(|&f| (format!("{} Hz", f), f == cur))
+                                    .collect();
+                                if let Some(pick) = show_dropdown(hwnd, anchor, &items) {
+                                    let msg = apply_refresh_rate(freqs[pick]);
+                                    STATE.with(|s| s.borrow_mut().status_note = msg);
+                                }
                                 ""
                             }
                             CardAction::ToggleFastMenus => {
