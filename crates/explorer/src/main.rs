@@ -1395,16 +1395,49 @@ unsafe fn copy_text_to_clipboard(text: &str) {
 unsafe fn open_entry(e: &Entry) {
     if e.is_dir {
         navigate_active(Location::Dir(e.path.clone()), true);
-    } else {
-        let _ = ShellExecuteW(
-            null_mut(),
-            wide("open").as_ptr(),
-            wide(&e.path.to_string_lossy()).as_ptr(),
-            null_mut(),
-            null_mut(),
-            SW_SHOWNORMAL,
-        );
+        return;
     }
+    let ext = e
+        .path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let companion = if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "bmp" | "gif" | "ico" | "tif" | "tiff") {
+        Some("winrust-viewer.exe")
+    } else if matches!(ext.as_str(), "txt" | "log" | "md" | "ini" | "cfg") {
+        Some("winrust-notepad.exe")
+    } else {
+        None
+    };
+    if let Some(exe_name) = companion {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let exe = PathBuf::from(local)
+                .join("Programs")
+                .join("winrust-taskbar")
+                .join(exe_name);
+            if exe.exists() {
+                let arg = format!("\"{}\"", e.path.to_string_lossy());
+                let _ = ShellExecuteW(
+                    null_mut(),
+                    wide("open").as_ptr(),
+                    wide(&exe.to_string_lossy()).as_ptr(),
+                    wide(&arg).as_ptr(),
+                    null_mut(),
+                    SW_SHOWNORMAL,
+                );
+                return;
+            }
+        }
+    }
+    let _ = ShellExecuteW(
+        null_mut(),
+        wide("open").as_ptr(),
+        wide(&e.path.to_string_lossy()).as_ptr(),
+        null_mut(),
+        null_mut(),
+        SW_SHOWNORMAL,
+    );
 }
 
 fn selected_entries(s: &ExState) -> Vec<Entry> {

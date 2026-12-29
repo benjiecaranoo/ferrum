@@ -408,6 +408,60 @@ unsafe fn set_window_animations(on: bool) {
     );
 }
 
+unsafe fn list_system_wallpapers() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let root = PathBuf::from("C:\\Windows\\Web\\Wallpaper");
+    fn walk(dir: &std::path::Path, acc: &mut Vec<PathBuf>) {
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if p.is_dir() {
+                    walk(&p, acc);
+                } else if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+                    if ext.eq_ignore_ascii_case("jpg")
+                        || ext.eq_ignore_ascii_case("jpeg")
+                        || ext.eq_ignore_ascii_case("png")
+                    {
+                        acc.push(p);
+                    }
+                }
+            }
+        }
+    }
+    walk(&root, &mut out);
+    out.sort();
+    out
+}
+
+unsafe fn cycle_next_wallpaper() -> String {
+    let list = list_system_wallpapers();
+    if list.is_empty() {
+        return "No built-in wallpapers found".to_string();
+    }
+    let cur = current_wallpaper_name();
+    let cur_idx = list
+        .iter()
+        .position(|p| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().eq_ignore_ascii_case(&cur))
+                .unwrap_or(false)
+        })
+        .unwrap_or(list.len() - 1);
+    let next = &list[(cur_idx + 1) % list.len()];
+    let wpath = wide(&next.to_string_lossy());
+    SystemParametersInfoW(
+        SPI_SETDESKWALLPAPER,
+        0,
+        wpath.as_ptr() as *mut core::ffi::c_void,
+        SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+    );
+    let name = next
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "Wallpaper".to_string());
+    format!("Wallpaper set to {}", name)
+}
+
 unsafe fn current_wallpaper_name() -> String {
     let mut buf = [0u16; 260];
     if SystemParametersInfoW(
@@ -605,6 +659,9 @@ enum CardAction {
     ToggleAlwaysScrollbars,
     ToggleGameMode,
     ToggleGameBar,
+    CycleWallpaper,
+    CyclePowerPlan,
+    CycleScreenTimeout,
     MuteVolume,
     VolumeDown,
     VolumeUp,
@@ -846,6 +903,8 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
             SettingCard { glyph: "\u{E767}", title: "Volume up".to_string(), subtitle: "Step system output volume higher".to_string(), toggle: None, action: CardAction::VolumeUp },
             SettingCard { glyph: "\u{E7F4}", title: "Display".to_string(), subtitle: format!("Resolution: {} × {} px  ·  Open display settings", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)), toggle: None, action: CardAction::OpenUri("ms-settings:display") },
             SettingCard { glyph: "\u{E945}", title: "Power & battery".to_string(), subtitle: power_status_label(), toggle: None, action: CardAction::OpenUri("ms-settings:powersleep") },
+            SettingCard { glyph: "\u{EC4A}", title: "Power mode (Balanced / High perf)".to_string(), subtitle: "Switch active Windows power plan immediately via powercfg".to_string(), toggle: None, action: CardAction::CyclePowerPlan },
+            SettingCard { glyph: "\u{E706}", title: "Screen timeout (10m / 30m / Never)".to_string(), subtitle: "Cycle AC display sleep timeout immediately".to_string(), toggle: None, action: CardAction::CycleScreenTimeout },
             SettingCard { glyph: "\u{E72E}", title: "Lock this PC".to_string(), subtitle: "Immediately lock the current Windows session".to_string(), toggle: None, action: CardAction::LockPc },
             SettingCard { glyph: "\u{EDA2}", title: "Storage".to_string(), subtitle: format!("{:.1} GB free of {:.1} GB on C:  ·  Open Disk Cleaner", info.disk_free_gb, info.disk_total_gb), toggle: None, action: CardAction::LaunchTool("winrust-cleaner.exe") },
             SettingCard { glyph: "\u{E946}", title: "About".to_string(), subtitle: format!("{}  ·  {:.0} GB RAM", info.pc_name, info.ram_total_gb), toggle: None, action: CardAction::GoPage(Page::About) },
@@ -854,7 +913,8 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
             SettingCard { glyph: "\u{E708}", title: "Dark mode".to_string(), subtitle: "Switches app & shell theme immediately across Windows".to_string(), toggle: Some(dark), action: CardAction::ToggleDark },
             SettingCard { glyph: "\u{E790}", title: "Transparency effects".to_string(), subtitle: "Enable Acrylic & Mica translucency across Windows".to_string(), toggle: Some(transp), action: CardAction::ToggleTransparency },
             SettingCard { glyph: "\u{E8A9}", title: "Show desktop icons".to_string(), subtitle: "Toggle visibility of desktop icons".to_string(), toggle: Some(desk_ic), action: CardAction::ToggleDesktopIcons },
-            SettingCard { glyph: "\u{E915}", title: "Window animations".to_string(), subtitle: format!("Smooth animations & transitions  ·  Wallpaper: {}", current_wallpaper_name()), toggle: Some(window_animations_enabled()), action: CardAction::ToggleWindowAnimations },
+            SettingCard { glyph: "\u{E915}", title: "Window animations".to_string(), subtitle: "Smooth animations & transitions across Windows".to_string(), toggle: Some(window_animations_enabled()), action: CardAction::ToggleWindowAnimations },
+            SettingCard { glyph: "\u{EB9F}", title: "Next desktop wallpaper".to_string(), subtitle: format!("Current: {}  ·  Click to cycle built-in wallpapers", current_wallpaper_name()), toggle: None, action: CardAction::CycleWallpaper },
             SettingCard { glyph: "\u{E737}", title: "Taskbar".to_string(), subtitle: "Open Ferrum Taskbar alignment, auto-hide & button toggles".to_string(), toggle: None, action: CardAction::GoPage(Page::Ferrum) },
         ],
         Page::Ferrum => vec![
@@ -868,6 +928,8 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
             SettingCard { glyph: "\u{E8B7}", title: "Ferrum Files".to_string(), subtitle: "Launch File Explorer with drag & drop and thumbnails".to_string(), toggle: None, action: CardAction::LaunchTool("winrust-explorer.exe") },
             SettingCard { glyph: "\u{E9D2}", title: "Ferrum Task Manager".to_string(), subtitle: "Launch live CPU, RAM, GPU, network & startup monitor".to_string(), toggle: None, action: CardAction::LaunchTool("winrust-taskmgr.exe") },
             SettingCard { glyph: "\u{EA99}", title: "Ferrum Disk Cleaner".to_string(), subtitle: "Launch temp file & Recycle Bin cleaner".to_string(), toggle: None, action: CardAction::LaunchTool("winrust-cleaner.exe") },
+            SettingCard { glyph: "\u{EB9F}", title: "Ferrum Photos".to_string(), subtitle: "Fast native image viewer with zoom, pan & rotate".to_string(), toggle: None, action: CardAction::LaunchTool("winrust-viewer.exe") },
+            SettingCard { glyph: "\u{E70F}", title: "Ferrum Notepad".to_string(), subtitle: "Fast dark Fluent text & code editor".to_string(), toggle: None, action: CardAction::LaunchTool("winrust-notepad.exe") },
         ],
         Page::Network => vec![
             SettingCard { glyph: "\u{E774}", title: "Manual proxy server".to_string(), subtitle: "Toggle system WinINET proxy on or off immediately".to_string(), toggle: Some(proxy), action: CardAction::ToggleProxy },
@@ -1015,7 +1077,7 @@ fn search_rect() -> RECT {
 
 fn swatch_rect(idx: usize, scroll: i32) -> RECT {
     let l = SIDEBAR_W + 32 + idx as i32 * 40;
-    let t = 78 + 5 * (CARD_H + CARD_GAP) + 38 - scroll;
+    let t = 78 + 6 * (CARD_H + CARD_GAP) + 38 - scroll;
     RECT {
         left: l,
         top: t,
@@ -1574,7 +1636,7 @@ unsafe fn paint(hwnd: HWND) {
 
         // Accent color swatches on Personalization page
         if s.page == Page::Personalization && s.search.trim().is_empty() {
-            let lbl_y = 78 + 5 * (CARD_H + CARD_GAP) + 12 - s.scroll;
+            let lbl_y = 78 + 6 * (CARD_H + CARD_GAP) + 12 - s.scroll;
             draw_text(
                 mem,
                 "Accent color",
@@ -2057,6 +2119,50 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                 let next = if game_bar_enabled() { 0 } else { 1 };
                                 reg_write_dword(HKEY_CURRENT_USER, GAMEDVR_KEY, "AppCaptureEnabled", next);
                                 if next == 1 { "Xbox Game Bar enabled" } else { "Xbox Game Bar disabled" }
+                            }
+                            CardAction::CycleWallpaper => {
+                                let msg = cycle_next_wallpaper();
+                                STATE.with(|s| s.borrow_mut().status_note = msg);
+                                ""
+                            }
+                            CardAction::CyclePowerPlan => {
+                                static HIGH_PERF: std::sync::atomic::AtomicBool =
+                                    std::sync::atomic::AtomicBool::new(false);
+                                let hp = !HIGH_PERF.load(std::sync::atomic::Ordering::Relaxed);
+                                HIGH_PERF.store(hp, std::sync::atomic::Ordering::Relaxed);
+                                let guid = if hp {
+                                    "/setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
+                                } else {
+                                    "/setactive 381b4222-f694-41f0-9685-ff5bb260df2e"
+                                };
+                                ShellExecuteW(
+                                    null_mut(),
+                                    wide("open").as_ptr(),
+                                    wide("powercfg.exe").as_ptr(),
+                                    wide(guid).as_ptr(),
+                                    null_mut(),
+                                    SW_HIDE,
+                                );
+                                if hp { "Power plan: High performance" } else { "Power plan: Balanced" }
+                            }
+                            CardAction::CycleScreenTimeout => {
+                                static STEP: std::sync::atomic::AtomicU8 =
+                                    std::sync::atomic::AtomicU8::new(0);
+                                let st = (STEP.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1) % 3;
+                                let (arg, lbl) = match st {
+                                    0 => ("/change monitor-timeout-ac 10", "Screen timeout: 10 minutes"),
+                                    1 => ("/change monitor-timeout-ac 30", "Screen timeout: 30 minutes"),
+                                    _ => ("/change monitor-timeout-ac 0", "Screen timeout: Never"),
+                                };
+                                ShellExecuteW(
+                                    null_mut(),
+                                    wide("open").as_ptr(),
+                                    wide("powercfg.exe").as_ptr(),
+                                    wide(arg).as_ptr(),
+                                    null_mut(),
+                                    SW_HIDE,
+                                );
+                                lbl
                             }
                             CardAction::LockPc => {
                                 ShellExecuteW(

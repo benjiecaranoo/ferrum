@@ -45,6 +45,12 @@ pub const WM_WINKEY_SNAP_DOWN: u32 = WM_APP + 0x6B;
 pub const WM_WINKEY_SETTINGS: u32 = WM_APP + 0x6C;
 /// Posted when Win+Tab is pressed: toggles Task View.
 pub const WM_WINKEY_TASKVIEW: u32 = WM_APP + 0x6D;
+/// Posted when Win+R is pressed: opens Ferrum Run dialog.
+pub const WM_WINKEY_RUN: u32 = WM_APP + 0x6E;
+/// Posted when Win+V is pressed: opens Ferrum Clipboard History.
+pub const WM_WINKEY_CLIP: u32 = WM_APP + 0x6F;
+/// Posted when Win+X is pressed: opens Windows 11 Power User menu.
+pub const WM_WINKEY_WINX: u32 = WM_APP + 0x73;
 
 /// Virtual-key code of the S key, a Win shortcut we claim.
 const VK_S_CODE: u32 = 0x53;
@@ -62,6 +68,10 @@ const VK_Z_CODE: u32 = 0x5A;
 const VK_I_CODE: u32 = 0x49;
 /// Virtual-key code of the Tab key, claimed for Task View.
 const VK_TAB_CODE: u32 = 0x09;
+/// Virtual-key codes for Win+R (Run), Win+V (Clipboard), Win+X (Power User).
+const VK_R_CODE: u32 = 0x52;
+const VK_V_CODE: u32 = 0x56;
+const VK_X_CODE: u32 = 0x58;
 /// Arrow virtual-key codes, claimed for Win+Arrow window tiling.
 const VK_LEFT_CODE: u32 = 0x25;
 const VK_UP_CODE: u32 = 0x26;
@@ -95,6 +105,9 @@ static WIN_Z: AtomicBool = AtomicBool::new(false);
 static WIN_I: AtomicBool = AtomicBool::new(false);
 /// Set while a plain Win+Tab gesture is in progress.
 static WIN_TAB: AtomicBool = AtomicBool::new(false);
+static WIN_R: AtomicBool = AtomicBool::new(false);
+static WIN_V: AtomicBool = AtomicBool::new(false);
+static WIN_X: AtomicBool = AtomicBool::new(false);
 /// Tracked directly in the hook so `Win+Shift+S` works regardless of key order
 /// or `GetAsyncKeyState` timing.
 static SHIFT_HELD: AtomicBool = AtomicBool::new(false);
@@ -164,6 +177,9 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 WIN_Z.store(false, Ordering::Relaxed);
                 WIN_I.store(false, Ordering::Relaxed);
                 WIN_TAB.store(false, Ordering::Relaxed);
+                WIN_R.store(false, Ordering::Relaxed);
+                WIN_V.store(false, Ordering::Relaxed);
+                WIN_X.store(false, Ordering::Relaxed);
             }
         } else if is_win && up {
             if WIN_VK.load(Ordering::Relaxed) == vk {
@@ -179,7 +195,31 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 let win_z = WIN_Z.swap(false, Ordering::Relaxed);
                 let win_i = WIN_I.swap(false, Ordering::Relaxed);
                 let win_tab = WIN_TAB.swap(false, Ordering::Relaxed);
+                let win_r = WIN_R.swap(false, Ordering::Relaxed);
+                let win_v = WIN_V.swap(false, Ordering::Relaxed);
+                let win_x = WIN_X.swap(false, Ordering::Relaxed);
                 let target = TARGET.load(Ordering::Relaxed);
+                if win_r {
+                    release_win_masked(vk, kb.scanCode);
+                    if target != 0 {
+                        PostMessageW(target as HWND, WM_WINKEY_RUN, 0, 0);
+                    }
+                    return 1;
+                }
+                if win_v {
+                    release_win_masked(vk, kb.scanCode);
+                    if target != 0 {
+                        PostMessageW(target as HWND, WM_WINKEY_CLIP, 0, 0);
+                    }
+                    return 1;
+                }
+                if win_x {
+                    release_win_masked(vk, kb.scanCode);
+                    if target != 0 {
+                        PostMessageW(target as HWND, WM_WINKEY_WINX, 0, 0);
+                    }
+                    return 1;
+                }
                 if win_tab {
                     release_win_masked(vk, kb.scanCode);
                     if target != 0 {
@@ -256,6 +296,9 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                     || (vk == VK_Z_CODE && WIN_Z.load(Ordering::Relaxed))
                     || (vk == VK_I_CODE && WIN_I.load(Ordering::Relaxed))
                     || (vk == VK_TAB_CODE && WIN_TAB.load(Ordering::Relaxed))
+                    || (vk == VK_R_CODE && WIN_R.load(Ordering::Relaxed))
+                    || (vk == VK_V_CODE && WIN_V.load(Ordering::Relaxed))
+                    || (vk == VK_X_CODE && WIN_X.load(Ordering::Relaxed))
                 {
                     return 1;
                 }
@@ -312,6 +355,21 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                     COMBO.store(true, Ordering::Relaxed);
                     return 1;
                 }
+                if vk == VK_R_CODE && !COMBO.load(Ordering::Relaxed) && !modifier_held() {
+                    WIN_R.store(true, Ordering::Relaxed);
+                    COMBO.store(true, Ordering::Relaxed);
+                    return 1;
+                }
+                if vk == VK_V_CODE && !COMBO.load(Ordering::Relaxed) && !modifier_held() {
+                    WIN_V.store(true, Ordering::Relaxed);
+                    COMBO.store(true, Ordering::Relaxed);
+                    return 1;
+                }
+                if vk == VK_X_CODE && !COMBO.load(Ordering::Relaxed) && !modifier_held() {
+                    WIN_X.store(true, Ordering::Relaxed);
+                    COMBO.store(true, Ordering::Relaxed);
+                    return 1;
+                }
                 if !modifier_held()
                     && matches!(vk, VK_LEFT_CODE | VK_RIGHT_CODE | VK_UP_CODE | VK_DOWN_CODE)
                 {
@@ -338,7 +396,10 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 || (vk == VK_N_CODE && WIN_N.load(Ordering::Relaxed))
                 || (vk == VK_Z_CODE && WIN_Z.load(Ordering::Relaxed))
                 || (vk == VK_I_CODE && WIN_I.load(Ordering::Relaxed))
-                || (vk == VK_TAB_CODE && WIN_TAB.load(Ordering::Relaxed)))
+                || (vk == VK_TAB_CODE && WIN_TAB.load(Ordering::Relaxed))
+                || (vk == VK_R_CODE && WIN_R.load(Ordering::Relaxed))
+                || (vk == VK_V_CODE && WIN_V.load(Ordering::Relaxed))
+                || (vk == VK_X_CODE && WIN_X.load(Ordering::Relaxed)))
                 && WIN_VK.load(Ordering::Relaxed) != 0
             {
                 return 1;

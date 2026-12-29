@@ -1,0 +1,583 @@
+#![windows_subsystem = "windows"]
+#![allow(non_snake_case)]
+
+//! winrust-notepad: Ferrum Notepad — fast native dark Fluent 2 text editor.
+//! Features:
+//! - Eye-comfort dark slate theme (#18191D canvas, #EEF0F5 text, Cascadia Mono)
+//! - Flat Fluent toolbar (New, Open, Save, Save As, Zoom -, Zoom +)
+//! - Ctrl+N, Ctrl+O, Ctrl+S, Drag & Drop, CLI file arg, live status bar
+
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::path::PathBuf;
+use std::ptr::null_mut;
+
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Controls::Dialogs::{
+    GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
+    OPENFILENAMEW,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+};
+use windows_sys::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, ExtractIconExW, HDROP};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+const TOOLBAR_H: i32 = 42;
+const STATUS_H: i32 = 28;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const EN_CHANGE: u32 = 0x0300;
+const EM_SETMARGINS: u32 = 0x00D3;
+const EC_LEFTMARGIN: usize = 1;
+const EC_RIGHTMARGIN: usize = 2;
+
+const HIT_NONE: i32 = 0;
+const HIT_NEW: i32 = 1;
+const HIT_OPEN: i32 = 2;
+const HIT_SAVE: i32 = 3;
+const HIT_SAVEAS: i32 = 4;
+const HIT_ZOUT: i32 = 5;
+const HIT_ZIN: i32 = 6;
+
+fn rgb(r: u8, g: u8, b: u8) -> u32 {
+    (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+struct NoteState {
+    edit: HWND,
+    edit_font: HFONT,
+    edit_bg_brush: HBRUSH,
+    font_px: i32,
+    path: Option<PathBuf>,
+    dirty: bool,
+    hover: i32,
+    status_note: String,
+    lines: usize,
+    chars: usize,
+}
+
+thread_local! {
+    static STATE: RefCell<NoteState> = RefCell::new(NoteState {
+        edit: null_mut(),
+        edit_font: null_mut(),
+        edit_bg_brush: null_mut(),
+        font_px: 15,
+        path: None,
+        dirty: false,
+        hover: HIT_NONE,
+        status_note: String::new(),
+        lines: 1,
+        chars: 0,
+    });
+}
+
+fn toolbar_btns() -> [(RECT, &'static str, &'static str, i32); 6] {
+    let mut x = 12;
+    let t = 6;
+    let b = TOOLBAR_H - 6;
+    let defs = [
+        (68, "\u{E710}", "New", HIT_NEW),
+        (74, "\u{E8E5}", "Open", HIT_OPEN),
+        (72, "\u{E74E}", "Save", HIT_SAVE),
+        (86, "\u{E792}", "Save As", HIT_SAVEAS),
+        (34, "\u{E71F}", "", HIT_ZOUT),
+        (34, "\u{E8A3}", "", HIT_ZIN),
+    ];
+    let mut out = [(RECT { left: 0, top: 0, right: 0, bottom: 0 }, "", "", 0); 6];
+    for (i, (w, g, lbl, id)) in defs.into_iter().enumerate() {
+        out[i] = (RECT { left: x, top: t, right: x + w, bottom: b }, g, lbl, id);
+        x += w + 6;
+    }
+    out
+}
+
+fn pt_in(r: &RECT, x: i32, y: i32) -> bool {
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+unsafe fn make_font(px: i32, weight: i32, face: &str) -> HFONT {
+    CreateFontW(
+        -px, 0, 0, 0, weight, 0, 0, 0,
+        DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32,
+        CLIP_DEFAULT_PRECIS as u32, CLEARTYPE_QUALITY as u32,
+        DEFAULT_PITCH as u32, wide(face).as_ptr(),
+    )
+}
+
+unsafe fn round_fill(dc: HDC, r: &RECT, rad: i32, fill: u32) {
+    let br = CreateSolidBrush(fill);
+    let ob = SelectObject(dc, br as HGDIOBJ);
+    let op = SelectObject(dc, GetStockObject(NULL_PEN));
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, rad * 2, rad * 2);
+    SelectObject(dc, op);
+    SelectObject(dc, ob);
+    DeleteObject(br as HGDIOBJ);
+}
+
+unsafe fn draw_text(dc: HDC, text: &str, r: &RECT, font: HFONT, color: u32, flags: u32) {
+    let mut rc = *r;
+    let buf = wide(text);
+    let of = SelectObject(dc, font as HGDIOBJ);
+    let oc = SetTextColor(dc, color);
+    SetBkMode(dc, TRANSPARENT as i32);
+    DrawTextW(dc, buf.as_ptr(), buf.len() as i32 - 1, &mut rc, flags | DT_NOPREFIX);
+    SelectObject(dc, of);
+    SetTextColor(dc, oc);
+}
+
+unsafe fn get_edit_text(edit: HWND) -> String {
+    let len = GetWindowTextLengthW(edit);
+    if len <= 0 {
+        return String::new();
+    }
+    let mut buf = vec![0u16; len as usize + 1];
+    GetWindowTextW(edit, buf.as_mut_ptr(), buf.len() as i32);
+    String::from_utf16_lossy(&buf[..len as usize]).replace("\r\n", "\n")
+}
+
+unsafe fn update_counts_and_title(hwnd: HWND) {
+    let edit = STATE.with(|s| s.borrow().edit);
+    if edit.is_null() {
+        return;
+    }
+    let txt = get_edit_text(edit);
+    let chars = txt.chars().count();
+    let lines = txt.lines().count().max(1);
+    let title = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.chars = chars;
+        s.lines = lines;
+        let name = s
+            .path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Untitled.txt".to_string());
+        format!("{}{} — Ferrum Notepad", if s.dirty { "• " } else { "" }, name)
+    });
+    SetWindowTextW(hwnd, wide(&title).as_ptr());
+    InvalidateRect(hwnd, null_mut(), FALSE);
+}
+
+unsafe fn load_file(hwnd: HWND, path: PathBuf) {
+    if let Ok(content) = std::fs::read_to_string(&path) {
+        let crlf = content.replace("\r\n", "\n").replace('\n', "\r\n");
+        let edit = STATE.with(|s| s.borrow().edit);
+        if !edit.is_null() {
+            SetWindowTextW(edit, wide(&crlf).as_ptr());
+        }
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.path = Some(path);
+            s.dirty = false;
+            s.status_note = "Opened".to_string();
+        });
+        update_counts_and_title(hwnd);
+    }
+}
+
+unsafe fn save_file(hwnd: HWND, save_as: bool) {
+    let cur = STATE.with(|s| s.borrow().path.clone());
+    let target = if !save_as && cur.is_some() {
+        cur
+    } else {
+        let mut file_buf = [0u16; 512];
+        let filter = wide("Text Files (*.txt)\0*.txt\0All Files (*.*)\0*.*\0\0");
+        let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = hwnd;
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.lpstrFile = file_buf.as_mut_ptr();
+        ofn.nMaxFile = file_buf.len() as u32;
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+        if GetSaveFileNameW(&mut ofn) != 0 {
+            let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+            Some(PathBuf::from(String::from_utf16_lossy(&file_buf[..len])))
+        } else {
+            None
+        }
+    };
+    if let Some(p) = target {
+        let edit = STATE.with(|s| s.borrow().edit);
+        let txt = get_edit_text(edit);
+        if std::fs::write(&p, txt).is_ok() {
+            STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                s.path = Some(p);
+                s.dirty = false;
+                s.status_note = "Saved".to_string();
+            });
+            update_counts_and_title(hwnd);
+        }
+    }
+}
+
+unsafe fn open_dialog(hwnd: HWND) {
+    let mut file_buf = [0u16; 512];
+    let filter = wide("Text & Code\0*.txt;*.md;*.rs;*.json;*.toml;*.ps1;*.py;*.js;*.ts;*.log\0All Files\0*.*\0\0");
+    let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = hwnd;
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.lpstrFile = file_buf.as_mut_ptr();
+    ofn.nMaxFile = file_buf.len() as u32;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    if GetOpenFileNameW(&mut ofn) != 0 {
+        let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+        load_file(hwnd, PathBuf::from(String::from_utf16_lossy(&file_buf[..len])));
+    }
+}
+
+unsafe fn apply_edit_font() {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        if !s.edit_font.is_null() {
+            DeleteObject(s.edit_font as HGDIOBJ);
+        }
+        s.edit_font = make_font(s.font_px, 400, "Cascadia Mono");
+        if !s.edit.is_null() {
+            SendMessageW(s.edit, WM_SETFONT, s.edit_font as WPARAM, 1);
+        }
+    });
+}
+
+unsafe fn paint(hwnd: HWND) {
+    let mut ps: PAINTSTRUCT = std::mem::zeroed();
+    let hdc = BeginPaint(hwnd, &mut ps);
+    if hdc.is_null() {
+        return;
+    }
+    let mut rc: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut rc);
+    let w = rc.right - rc.left;
+    let h = rc.bottom - rc.top;
+    if w <= 0 || h <= 0 {
+        EndPaint(hwnd, &ps);
+        return;
+    }
+
+    let bar = rgb(19, 20, 24);
+    let card = rgb(33, 35, 41);
+    let hov = rgb(43, 46, 54);
+    let text = rgb(238, 240, 245);
+    let dim = rgb(148, 154, 166);
+    let accent = rgb(86, 168, 250);
+
+    let f_ui = make_font(13, 400, "Segoe UI Variable Text");
+    let f_sm = make_font(12, 400, "Segoe UI Variable Text");
+    let f_ic = make_font(13, 400, "Segoe Fluent Icons");
+
+    let br_bar = CreateSolidBrush(bar);
+    FillRect(hdc, &RECT { left: 0, top: 0, right: w, bottom: TOOLBAR_H }, br_bar);
+    FillRect(hdc, &RECT { left: 0, top: h - STATUS_H, right: w, bottom: h }, br_bar);
+    DeleteObject(br_bar as HGDIOBJ);
+
+    STATE.with(|s| {
+        let s = s.borrow();
+        for (r, glyph, lbl, id) in toolbar_btns() {
+            if s.hover == id {
+                round_fill(hdc, &r, 6, hov);
+            } else if id == HIT_SAVE && s.dirty {
+                round_fill(hdc, &r, 6, card);
+            }
+            let fg = if id == HIT_SAVE && s.dirty { accent } else { text };
+            if lbl.is_empty() {
+                draw_text(hdc, glyph, &r, f_ic, fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            } else {
+                draw_text(hdc, glyph, &RECT { left: r.left + 8, top: r.top, right: r.left + 24, bottom: r.bottom }, f_ic, fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                draw_text(hdc, lbl, &RECT { left: r.left + 25, top: r.top, right: r.right - 6, bottom: r.bottom }, f_ui, fg, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+            }
+        }
+        let fname = s
+            .path
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Untitled.txt".to_string());
+        let st = format!(
+            "{}   ·   {} lines   ·   {} chars   ·   UTF-8   ·   {}px{}",
+            fname,
+            s.lines,
+            s.chars,
+            s.font_px,
+            if s.status_note.is_empty() { String::new() } else { format!("   ·   {}", s.status_note) }
+        );
+        draw_text(
+            hdc,
+            &st,
+            &RECT { left: 14, top: h - STATUS_H, right: w - 14, bottom: h },
+            f_sm,
+            dim,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+        );
+    });
+
+    for f in [f_ui, f_sm, f_ic] {
+        DeleteObject(f as HGDIOBJ);
+    }
+    EndPaint(hwnd, &ps);
+}
+
+unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_CREATE => {
+            let dark: i32 = 1;
+            let _ = DwmSetWindowAttribute(hwnd, 20, &dark as *const i32 as *const c_void, 4);
+            let backdrop: i32 = 4;
+            let _ = DwmSetWindowAttribute(hwnd, 38, &backdrop as *const i32 as *const c_void, 4);
+            DragAcceptFiles(hwnd, 1);
+
+            let hinst = GetModuleHandleW(null_mut());
+            let edit = CreateWindowExW(
+                0,
+                wide("EDIT").as_ptr(),
+                wide("").as_ptr(),
+                WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE as u32 | ES_AUTOVSCROLL as u32 | ES_WANTRETURN as u32,
+                0,
+                TOOLBAR_H,
+                800,
+                500,
+                hwnd,
+                1001 as HMENU,
+                hinst,
+                null_mut(),
+            );
+            let bg_br = CreateSolidBrush(rgb(24, 25, 29));
+            STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                s.edit = edit;
+                s.edit_bg_brush = bg_br;
+            });
+            apply_edit_font();
+            SendMessageW(edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, (16 << 16) | 16);
+
+            if let Some(arg) = std::env::args().nth(1) {
+                let p = PathBuf::from(arg);
+                if p.exists() {
+                    load_file(hwnd, p);
+                }
+            }
+            update_counts_and_title(hwnd);
+            0
+        }
+        WM_SIZE => {
+            let w = (lparam & 0xFFFF) as i32;
+            let h = ((lparam >> 16) & 0xFFFF) as i32;
+            let edit = STATE.with(|s| s.borrow().edit);
+            if !edit.is_null() {
+                MoveWindow(edit, 0, TOOLBAR_H, w, (h - TOOLBAR_H - STATUS_H).max(1), 1);
+            }
+            InvalidateRect(hwnd, null_mut(), FALSE);
+            0
+        }
+        WM_CTLCOLOREDIT => {
+            let hdc = wparam as HDC;
+            SetTextColor(hdc, rgb(238, 240, 245));
+            SetBkColor(hdc, rgb(24, 25, 29));
+            STATE.with(|s| s.borrow().edit_bg_brush as LRESULT)
+        }
+        WM_COMMAND => {
+            let code = ((wparam >> 16) & 0xFFFF) as u32;
+            if code == EN_CHANGE {
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    s.dirty = true;
+                    s.status_note.clear();
+                });
+                update_counts_and_title(hwnd);
+            }
+            0
+        }
+        WM_DROPFILES => {
+            let hdrop = wparam as HDROP;
+            let mut buf = [0u16; 512];
+            let n = DragQueryFileW(hdrop, 0, buf.as_mut_ptr(), buf.len() as u32);
+            DragFinish(hdrop);
+            if n > 0 {
+                load_file(hwnd, PathBuf::from(String::from_utf16_lossy(&buf[..n as usize])));
+            }
+            0
+        }
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            paint(hwnd);
+            0
+        }
+        WM_MOUSEMOVE => {
+            let x = (lparam & 0xFFFF) as i16 as i32;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            let mut h = HIT_NONE;
+            if y < TOOLBAR_H {
+                for (r, _, _, id) in toolbar_btns() {
+                    if pt_in(&r, x, y) {
+                        h = id;
+                        break;
+                    }
+                }
+            }
+            let changed = STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                if s.hover != h {
+                    s.hover = h;
+                    true
+                } else {
+                    false
+                }
+            });
+            if changed {
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            }
+            let mut tme: TRACKMOUSEEVENT = std::mem::zeroed();
+            tme.cbSize = std::mem::size_of::<TRACKMOUSEEVENT>() as u32;
+            tme.dwFlags = TME_LEAVE;
+            tme.hwndTrack = hwnd;
+            TrackMouseEvent(&mut tme);
+            0
+        }
+        WM_MOUSELEAVE => {
+            STATE.with(|s| s.borrow_mut().hover = HIT_NONE);
+            InvalidateRect(hwnd, null_mut(), FALSE);
+            0
+        }
+        WM_LBUTTONDOWN => {
+            let x = (lparam & 0xFFFF) as i16 as i32;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            if y < TOOLBAR_H {
+                for (r, _, _, id) in toolbar_btns() {
+                    if pt_in(&r, x, y) {
+                        match id {
+                            HIT_NEW => {
+                                let edit = STATE.with(|s| s.borrow().edit);
+                                SetWindowTextW(edit, wide("").as_ptr());
+                                STATE.with(|s| {
+                                    let mut s = s.borrow_mut();
+                                    s.path = None;
+                                    s.dirty = false;
+                                    s.status_note = "New document".to_string();
+                                });
+                                update_counts_and_title(hwnd);
+                            }
+                            HIT_OPEN => open_dialog(hwnd),
+                            HIT_SAVE => save_file(hwnd, false),
+                            HIT_SAVEAS => save_file(hwnd, true),
+                            HIT_ZOUT => {
+                                STATE.with(|s| {
+                                    let mut s = s.borrow_mut();
+                                    s.font_px = (s.font_px - 2).clamp(10, 36);
+                                });
+                                apply_edit_font();
+                                InvalidateRect(hwnd, null_mut(), FALSE);
+                            }
+                            HIT_ZIN => {
+                                STATE.with(|s| {
+                                    let mut s = s.borrow_mut();
+                                    s.font_px = (s.font_px + 2).clamp(10, 36);
+                                });
+                                apply_edit_font();
+                                InvalidateRect(hwnd, null_mut(), FALSE);
+                            }
+                            _ => {}
+                        }
+                        return 0;
+                    }
+                }
+            }
+            0
+        }
+        WM_DESTROY => {
+            STATE.with(|s| {
+                let s = s.borrow();
+                if !s.edit_font.is_null() {
+                    DeleteObject(s.edit_font as HGDIOBJ);
+                }
+                if !s.edit_bg_brush.is_null() {
+                    DeleteObject(s.edit_bg_brush as HGDIOBJ);
+                }
+            });
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn main() {
+    unsafe {
+        let hinst = GetModuleHandleW(null_mut());
+        let cls = wide("FerrumNotepad");
+        let mut h_lg: HICON = null_mut();
+        let mut h_sm: HICON = null_mut();
+        let _ = ExtractIconExW(
+            wide("C:\\Windows\\System32\\notepad.exe").as_ptr(),
+            0,
+            &mut h_lg,
+            &mut h_sm,
+            1,
+        );
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinst,
+            hIcon: h_lg,
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hbrBackground: null_mut(),
+            lpszMenuName: null_mut(),
+            lpszClassName: cls.as_ptr(),
+            hIconSm: h_sm,
+        };
+        RegisterClassExW(&wc);
+        let hwnd = CreateWindowExW(
+            0,
+            cls.as_ptr(),
+            wide("Ferrum Notepad").as_ptr(),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            920,
+            640,
+            null_mut(),
+            null_mut(),
+            hinst,
+            null_mut(),
+        );
+        if !hwnd.is_null() {
+            let mut msg: MSG = std::mem::zeroed();
+            while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                if msg.message == WM_KEYDOWN {
+                    let ctrl = (GetKeyState(0x11) as u16 & 0x8000) != 0;
+                    if ctrl {
+                        let vk = msg.wParam as u16;
+                        if vk == b'S' as u16 {
+                            save_file(hwnd, false);
+                            continue;
+                        } else if vk == b'O' as u16 {
+                            open_dialog(hwnd);
+                            continue;
+                        } else if vk == b'N' as u16 {
+                            let edit = STATE.with(|s| s.borrow().edit);
+                            SetWindowTextW(edit, wide("").as_ptr());
+                            STATE.with(|s| {
+                                let mut s = s.borrow_mut();
+                                s.path = None;
+                                s.dirty = false;
+                            });
+                            update_counts_and_title(hwnd);
+                            continue;
+                        }
+                    }
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+}

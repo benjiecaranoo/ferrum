@@ -12,6 +12,7 @@
 
 mod bar;
 mod canvas;
+mod clip;
 mod desktop;
 mod flyout;
 mod glyphs;
@@ -21,6 +22,7 @@ mod mft;
 mod osd;
 mod preview;
 mod quick;
+mod run;
 mod search;
 mod snap;
 mod snip;
@@ -743,6 +745,23 @@ unsafe extern "system" fn controller_wnd_proc(
             }
             0
         }
+        winkey::WM_WINKEY_RUN => {
+            run::toggle();
+            0
+        }
+        winkey::WM_WINKEY_CLIP => {
+            clip::toggle();
+            0
+        }
+        winkey::WM_WINKEY_WINX => {
+            run::show_winx_menu(hwnd);
+            0
+        }
+        0x031D => {
+            // WM_CLIPBOARDUPDATE
+            clip::on_clipboard_update();
+            0
+        }
         0x8072 => {
             // WM_APP + 0x72: live reload settings triggered by Ferrum Settings.
             let ran = state::try_with_state(|st| {
@@ -1263,6 +1282,9 @@ fn main() {
             hinstance,
             null_mut(),
         );
+        if !controller.is_null() {
+            let _ = windows_sys::Win32::System::DataExchange::AddClipboardFormatListener(controller);
+        }
 
         // Taskbar class. WS_EX_LAYERED lets us push a per-pixel canvas.
         let bar_class = wide("TaskbarRustWindow");
