@@ -568,10 +568,11 @@ pub fn dismiss(st: &mut AppState) {
 /// default Windows 11.
 pub unsafe fn toggle(bar_index: usize) {
     let existing = overflow_window();
+    let was_visible = !existing.is_null() && IsWindowVisible(existing) != 0;
     if !existing.is_null() {
         restore_overflow_window(existing);
     }
-    if !existing.is_null() && IsWindowVisible(existing) != 0 {
+    if was_visible {
         ShowWindow(existing, SW_HIDE);
         with_state(|st| {
             st.tray.visible = false;
