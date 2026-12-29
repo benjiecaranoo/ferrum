@@ -30,9 +30,10 @@ use windows_sys::Win32::System::Registry::{
 use windows_sys::Win32::System::SystemInformation::{
     GetLocalTime, GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
+use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     keybd_event, TrackMouseEvent, KEYEVENTF_KEYUP, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
-    VK_VOLUME_MUTE,
+    VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -58,6 +59,7 @@ const PROXY_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Internet 
 const INTL_KEY: &str = "Control Panel\\International";
 const CLIP_KEY: &str = "Software\\Microsoft\\Clipboard";
 const ADV_ID_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo";
+const CONSENT_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_NAME: &str = "winrust-taskbar";
 
@@ -325,6 +327,77 @@ unsafe fn advertising_id_enabled() -> bool {
         .unwrap_or(false)
 }
 
+unsafe fn consent_allowed(cap: &str) -> bool {
+    let sub = format!("{}\\{}", CONSENT_KEY, cap);
+    reg_read_string(HKEY_CURRENT_USER, &sub, "Value")
+        .map(|v| !v.eq_ignore_ascii_case("Deny"))
+        .unwrap_or(true)
+}
+
+unsafe fn set_consent(cap: &str, allow: bool) {
+    let sub = format!("{}\\{}", CONSENT_KEY, cap);
+    reg_write_string(HKEY_CURRENT_USER, &sub, "Value", if allow { "Allow" } else { "Deny" });
+}
+
+unsafe fn window_animations_enabled() -> bool {
+    let mut on: i32 = 1;
+    SystemParametersInfoW(
+        SPI_GETCLIENTAREAANIMATION,
+        0,
+        &mut on as *mut i32 as *mut core::ffi::c_void,
+        0,
+    );
+    on != 0
+}
+
+unsafe fn set_window_animations(on: bool) {
+    let v: usize = if on { 1 } else { 0 };
+    SystemParametersInfoW(
+        SPI_SETCLIENTAREAANIMATION,
+        0,
+        v as *mut core::ffi::c_void,
+        SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+    );
+}
+
+unsafe fn current_wallpaper_name() -> String {
+    let mut buf = [0u16; 260];
+    if SystemParametersInfoW(
+        SPI_GETDESKWALLPAPER,
+        buf.len() as u32,
+        buf.as_mut_ptr() as *mut core::ffi::c_void,
+        0,
+    ) != 0
+    {
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let s = String::from_utf16_lossy(&buf[..len]);
+        std::path::Path::new(&s)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or(s)
+    } else {
+        "Default wallpaper".to_string()
+    }
+}
+
+unsafe fn power_status_label() -> String {
+    let mut sps: SYSTEM_POWER_STATUS = std::mem::zeroed();
+    if GetSystemPowerStatus(&mut sps) != 0 {
+        if sps.BatteryFlag == 128 {
+            "Plugged in (Desktop / AC power)".to_string()
+        } else {
+            let ac = if sps.ACLineStatus == 1 { "Charging" } else { "On battery" };
+            if sps.BatteryLifePercent <= 100 {
+                format!("{}  ·  {}%", ac, sps.BatteryLifePercent)
+            } else {
+                ac.to_string()
+            }
+        }
+    } else {
+        "Power & sleep options".to_string()
+    }
+}
+
 unsafe fn show_ext_enabled() -> bool {
     reg_read_dword(HKEY_CURRENT_USER, EXPLORER_ADV_KEY, "HideFileExt")
         .map(|v| v == 0)
@@ -469,8 +542,15 @@ enum CardAction {
     ToggleClockSeconds,
     ToggleClipboardHistory,
     ToggleAdvertisingId,
+    ToggleWindowAnimations,
+    ToggleConsent(&'static str, &'static str),
     MuteVolume,
+    VolumeDown,
+    VolumeUp,
+    LockPc,
+    FlushDns,
     CopySpecs,
+    RunCmd(&'static str, &'static str),
     OpenUri(&'static str),
     LaunchTool(&'static str),
     GoPage(Page),
@@ -605,18 +685,43 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
                 action: CardAction::MuteVolume,
             },
             SettingCard {
+                glyph: "🔉",
+                title: "Volume down".to_string(),
+                subtitle: "Step system output volume lower".to_string(),
+                toggle: None,
+                action: CardAction::VolumeDown,
+            },
+            SettingCard {
+                glyph: "🔊",
+                title: "Volume up".to_string(),
+                subtitle: "Step system output volume higher".to_string(),
+                toggle: None,
+                action: CardAction::VolumeUp,
+            },
+            SettingCard {
                 glyph: "🖥",
                 title: "Display".to_string(),
-                subtitle: "Monitors, brightness, scaling, night light".to_string(),
+                subtitle: format!(
+                    "Resolution: {} × {} px  ·  Open display settings",
+                    GetSystemMetrics(SM_CXSCREEN),
+                    GetSystemMetrics(SM_CYSCREEN)
+                ),
                 toggle: None,
                 action: CardAction::OpenUri("ms-settings:display"),
             },
             SettingCard {
                 glyph: "⚡",
                 title: "Power & battery".to_string(),
-                subtitle: "Sleep, energy saver, screen timeout".to_string(),
+                subtitle: power_status_label(),
                 toggle: None,
                 action: CardAction::OpenUri("ms-settings:powersleep"),
+            },
+            SettingCard {
+                glyph: "🔐",
+                title: "Lock this PC".to_string(),
+                subtitle: "Immediately lock the current Windows session".to_string(),
+                toggle: None,
+                action: CardAction::LockPc,
             },
             SettingCard {
                 glyph: "💾",
@@ -657,6 +762,16 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
                 subtitle: "Toggle visibility of desktop icons".to_string(),
                 toggle: Some(desk_ic),
                 action: CardAction::ToggleDesktopIcons,
+            },
+            SettingCard {
+                glyph: "🎞",
+                title: "Window animations".to_string(),
+                subtitle: format!(
+                    "Smooth animations & transitions  ·  Wallpaper: {}",
+                    current_wallpaper_name()
+                ),
+                toggle: Some(window_animations_enabled()),
+                action: CardAction::ToggleWindowAnimations,
             },
             SettingCard {
                 glyph: "▬",
@@ -767,6 +882,20 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
                 toggle: None,
                 action: CardAction::OpenUri("ms-settings:network-vpn"),
             },
+            SettingCard {
+                glyph: "🔄",
+                title: "Flush DNS cache".to_string(),
+                subtitle: "Clear cached DNS entries immediately (ipconfig /flushdns)".to_string(),
+                toggle: None,
+                action: CardAction::FlushDns,
+            },
+            SettingCard {
+                glyph: "🧩",
+                title: "Network adapters".to_string(),
+                subtitle: "Open classic Network Connections (ncpa.cpl)".to_string(),
+                toggle: None,
+                action: CardAction::RunCmd("ncpa.cpl", ""),
+            },
         ],
         Page::Apps => vec![
             SettingCard {
@@ -789,6 +918,20 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
                 subtitle: "Choose defaults for browsers, images, and file types".to_string(),
                 toggle: None,
                 action: CardAction::OpenUri("ms-settings:defaultapps"),
+            },
+            SettingCard {
+                glyph: "🗂",
+                title: "Programs and Features".to_string(),
+                subtitle: "Open classic uninstall panel (appwiz.cpl)".to_string(),
+                toggle: None,
+                action: CardAction::RunCmd("appwiz.cpl", ""),
+            },
+            SettingCard {
+                glyph: "🔧",
+                title: "Environment variables".to_string(),
+                subtitle: "Edit PATH, user & system environment variables".to_string(),
+                toggle: None,
+                action: CardAction::RunCmd("rundll32.exe", "sysdm.cpl,EditEnvironmentVariables"),
             },
         ],
         Page::Time => {
@@ -836,6 +979,27 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
                 subtitle: "Let apps use your advertising ID for targeted ads".to_string(),
                 toggle: Some(adv_id),
                 action: CardAction::ToggleAdvertisingId,
+            },
+            SettingCard {
+                glyph: "📍",
+                title: "Location access".to_string(),
+                subtitle: "Allow apps to access your device location".to_string(),
+                toggle: Some(consent_allowed("location")),
+                action: CardAction::ToggleConsent("location", "Location"),
+            },
+            SettingCard {
+                glyph: "📷",
+                title: "Camera access".to_string(),
+                subtitle: "Allow apps to access your camera".to_string(),
+                toggle: Some(consent_allowed("webcam")),
+                action: CardAction::ToggleConsent("webcam", "Camera"),
+            },
+            SettingCard {
+                glyph: "🎤",
+                title: "Microphone access".to_string(),
+                subtitle: "Allow apps to access your microphone".to_string(),
+                toggle: Some(consent_allowed("microphone")),
+                action: CardAction::ToggleConsent("microphone", "Microphone"),
             },
             SettingCard {
                 glyph: "🔄",
@@ -980,7 +1144,7 @@ fn search_rect() -> RECT {
 
 fn swatch_rect(idx: usize) -> RECT {
     let l = SIDEBAR_W + 32 + idx as i32 * 40;
-    let t = 78 + 4 * (CARD_H + CARD_GAP) + 38;
+    let t = 78 + 5 * (CARD_H + CARD_GAP) + 38;
     RECT {
         left: l,
         top: t,
@@ -1393,7 +1557,7 @@ unsafe fn paint(hwnd: HWND) {
 
         // Accent color swatches on Personalization page
         if s.page == Page::Personalization && s.search.trim().is_empty() {
-            let lbl_y = 78 + 4 * (CARD_H + CARD_GAP) + 12;
+            let lbl_y = 78 + 5 * (CARD_H + CARD_GAP) + 12;
             draw_text(
                 mem,
                 "Accent color",
@@ -1689,6 +1853,60 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                 keybd_event(VK_VOLUME_MUTE as u8, 0, 0, 0);
                                 keybd_event(VK_VOLUME_MUTE as u8, 0, KEYEVENTF_KEYUP, 0);
                                 "Toggled system volume mute"
+                            }
+                            CardAction::VolumeDown => {
+                                keybd_event(VK_VOLUME_DOWN as u8, 0, 0, 0);
+                                keybd_event(VK_VOLUME_DOWN as u8, 0, KEYEVENTF_KEYUP, 0);
+                                "Volume lowered"
+                            }
+                            CardAction::VolumeUp => {
+                                keybd_event(VK_VOLUME_UP as u8, 0, 0, 0);
+                                keybd_event(VK_VOLUME_UP as u8, 0, KEYEVENTF_KEYUP, 0);
+                                "Volume raised"
+                            }
+                            CardAction::ToggleWindowAnimations => {
+                                let next = !window_animations_enabled();
+                                set_window_animations(next);
+                                if next { "Window animations enabled" } else { "Window animations disabled" }
+                            }
+                            CardAction::ToggleConsent(cap, _label) => {
+                                let next = !consent_allowed(cap);
+                                set_consent(cap, next);
+                                if next { "Permission allowed" } else { "Permission denied" }
+                            }
+                            CardAction::LockPc => {
+                                ShellExecuteW(
+                                    null_mut(),
+                                    wide("open").as_ptr(),
+                                    wide("rundll32.exe").as_ptr(),
+                                    wide("user32.dll,LockWorkStation").as_ptr(),
+                                    null_mut(),
+                                    SW_HIDE,
+                                );
+                                "Locking PC..."
+                            }
+                            CardAction::FlushDns => {
+                                ShellExecuteW(
+                                    null_mut(),
+                                    wide("open").as_ptr(),
+                                    wide("ipconfig.exe").as_ptr(),
+                                    wide("/flushdns").as_ptr(),
+                                    null_mut(),
+                                    SW_HIDE,
+                                );
+                                "DNS cache flushed"
+                            }
+                            CardAction::RunCmd(exe, args) => {
+                                let wa = if args.is_empty() { None } else { Some(wide(args)) };
+                                ShellExecuteW(
+                                    null_mut(),
+                                    wide("open").as_ptr(),
+                                    wide(exe).as_ptr(),
+                                    wa.as_ref().map(|v| v.as_ptr()).unwrap_or(null_mut()),
+                                    null_mut(),
+                                    SW_SHOWNORMAL,
+                                );
+                                ""
                             }
                             CardAction::CopySpecs => {
                                 let specs = STATE.with(|s| {
