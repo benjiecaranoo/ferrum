@@ -1844,14 +1844,23 @@ pub unsafe fn activate_entry(st: &mut AppState, bar_index: usize, slot: usize) -
     if entry.tasks.len() == 1 {
         let hwnd = st.tasks[entry.tasks[0]].hwnd;
         if IsIconic(hwnd) != 0 {
-            ShowWindow(hwnd, SW_RESTORE);
+            ShowWindowAsync(hwnd, SW_RESTORE);
             press_keys(&[VK_MENU]);
             SetForegroundWindow(hwnd);
+            if let Some(e) = st.bars[bar_index].entries.get_mut(slot) {
+                e.focused = true;
+            }
         } else if GetForegroundWindow() == hwnd || entry.focused {
-            ShowWindow(hwnd, SW_MINIMIZE);
+            ShowWindowAsync(hwnd, SW_MINIMIZE);
+            if let Some(e) = st.bars[bar_index].entries.get_mut(slot) {
+                e.focused = false;
+            }
         } else {
             press_keys(&[VK_MENU]);
             SetForegroundWindow(hwnd);
+            if let Some(e) = st.bars[bar_index].entries.get_mut(slot) {
+                e.focused = true;
+            }
         }
         return None;
     }
