@@ -504,16 +504,16 @@ unsafe fn system_accent_color() -> u32 {
 fn palette_for(dark: bool, accent: u32) -> Palette {
     if dark {
         Palette {
-            bg: rgb(28, 28, 32),
-            sidebar: rgb(22, 22, 25),
-            card: rgb(39, 39, 44),
-            card_hov: rgb(48, 48, 54),
-            border: rgb(56, 56, 62),
-            text: rgb(245, 245, 247),
-            dim: rgb(160, 163, 172),
+            bg: rgb(24, 25, 29),
+            sidebar: rgb(19, 20, 24),
+            card: rgb(33, 35, 41),
+            card_hov: rgb(43, 46, 54),
+            border: rgb(46, 49, 58),
+            text: rgb(238, 240, 245),
+            dim: rgb(148, 154, 166),
             accent,
-            toggle_off: rgb(92, 94, 102),
-            knob: rgb(255, 255, 255),
+            toggle_off: rgb(82, 86, 98),
+            knob: rgb(246, 248, 252),
         }
     } else {
         Palette {
@@ -1164,10 +1164,10 @@ unsafe fn paint(hwnd: HWND) {
     let bmp = CreateCompatibleBitmap(hdc, w, h);
     let old_bmp = SelectObject(mem, bmp as HGDIOBJ);
 
-    let f_title = make_font(26, 600, "Segoe UI Semibold");
-    let f_semi = make_font(14, 600, "Segoe UI Semibold");
-    let f_ui = make_font(13, 400, "Segoe UI");
-    let f_sm = make_font(12, 400, "Segoe UI");
+    let f_title = make_font(26, 600, "Segoe UI Variable Display");
+    let f_semi = make_font(14, 600, "Segoe UI Variable Text");
+    let f_ui = make_font(13, 400, "Segoe UI Variable Text");
+    let f_sm = make_font(12, 400, "Segoe UI Variable Text");
     let f_icon = make_font(16, 400, "Segoe Fluent Icons");
 
     STATE.with(|s| {

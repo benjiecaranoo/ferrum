@@ -71,6 +71,7 @@ const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const DISABLED_KEY: &str = "Software\\Ferrum\\DisabledRun";
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 struct Palette {
     bg: u32,
     card: u32,
@@ -260,22 +261,22 @@ unsafe fn is_dark_theme() -> bool {
 fn palette_for(dark: bool) -> Palette {
     if dark {
         Palette {
-            bg: rgb(24, 24, 24),
-            card: rgb(36, 36, 36),
-            row_alt: rgb(31, 31, 31),
-            row_hov: rgb(46, 46, 46),
-            row_sel: rgb(54, 54, 54),
-            border: rgb(56, 56, 56),
-            grid: rgb(46, 46, 46),
-            text: rgb(244, 244, 244),
-            dim: rgb(160, 160, 160),
-            accent: rgb(60, 154, 255),
-            disk: rgb(245, 166, 35),
-            net: rgb(78, 216, 144),
-            gpu: rgb(160, 128, 240),
-            danger: rgb(232, 74, 74),
-            bar_bg: rgb(52, 52, 52),
-            ok: rgb(78, 216, 144),
+            bg: rgb(24, 25, 29),
+            card: rgb(33, 35, 41),
+            row_alt: rgb(28, 30, 35),
+            row_hov: rgb(43, 46, 54),
+            row_sel: rgb(35, 52, 74),
+            border: rgb(44, 47, 55),
+            grid: rgb(40, 42, 50),
+            text: rgb(238, 240, 245),
+            dim: rgb(148, 154, 166),
+            accent: rgb(86, 168, 250),
+            disk: rgb(240, 176, 76),
+            net: rgb(86, 208, 148),
+            gpu: rgb(168, 138, 246),
+            danger: rgb(236, 98, 102),
+            bar_bg: rgb(46, 49, 58),
+            ok: rgb(86, 208, 148),
         }
     } else {
         Palette {
@@ -980,12 +981,12 @@ unsafe fn paint(hwnd: HWND) {
     let bmp = CreateCompatibleBitmap(hdc, w, h);
     let old_bmp = SelectObject(mem, bmp as HGDIOBJ);
 
-    let f_title = make_font(12, 600, "Segoe UI");
-    let f_big = make_font(20, 600, "Segoe UI");
-    let f_huge = make_font(26, 600, "Segoe UI");
-    let f_body = make_font(13, 400, "Segoe UI");
-    let f_semi = make_font(13, 600, "Segoe UI");
-    let f_mono = make_font(12, 400, "Consolas");
+    let f_title = make_font(12, 600, "Segoe UI Variable Text");
+    let f_big = make_font(20, 600, "Segoe UI Variable Display");
+    let f_huge = make_font(26, 600, "Segoe UI Variable Display");
+    let f_body = make_font(13, 400, "Segoe UI Variable Text");
+    let f_semi = make_font(13, 600, "Segoe UI Variable Text");
+    let f_mono = make_font(12, 400, "Cascadia Mono");
 
     DATA.with(|d| {
         let d = d.borrow();
@@ -1000,9 +1001,9 @@ unsafe fn paint(hwnd: HWND) {
             let is_hov = d.hover == HIT_CARD_BASE - i;
             let is_act = matches!(d.view, ViewMode::Perf(k) if k.idx() as i32 == i);
             let acc = match i { 0 | 1 => pal.accent, 2 => pal.disk, 3 => pal.net, _ => pal.gpu };
-            let bc = if is_act { acc } else if is_hov { blend(acc, pal.border, 0.55) } else { pal.border };
-            let fill = if is_act { blend(acc, pal.card, 0.08) } else { pal.card };
-            round_rect_fill(mem, &c, 8, fill, Some(bc));
+            let fill = if is_act { blend(acc, pal.card, 0.14) } else if is_hov { pal.row_hov } else { pal.card };
+            let border_opt = if is_act { Some(acc) } else { None };
+            round_rect_fill(mem, &c, 8, fill, border_opt);
 
             let sp_r = RECT { left: c.left + 72, top: c.top + 30, right: c.right - 10, bottom: c.bottom - 10 };
             match i {
@@ -1043,9 +1044,9 @@ unsafe fn paint(hwnd: HWND) {
         match d.view {
             ViewMode::Perf(kind) => {
                 let panel = RECT { left: 16, top: HDR_H + 2, right: w - 16, bottom: h - 16 };
-                round_rect_fill(mem, &panel, 10, pal.card, Some(pal.border));
+                round_rect_fill(mem, &panel, 10, pal.card, None);
                 let back_r = back_btn_rect();
-                round_rect_fill(mem, &back_r, 6, if d.hover == HIT_BACK { pal.row_sel } else { pal.row_hov }, Some(pal.border));
+                round_rect_fill(mem, &back_r, 6, if d.hover == HIT_BACK { pal.row_sel } else { pal.row_hov }, None);
                 draw_text(mem, "← Processes", &back_r, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 
                 let (hist, max_v, col, main_val, sub_label, stats): (&VecDeque<f64>, f64, u32, String, String, Vec<(&str, String)>) = match kind {
@@ -1089,7 +1090,7 @@ unsafe fn paint(hwnd: HWND) {
                 draw_text(mem, &sub_label, &RECT { left: back_r.right + 16, top: panel.top + 40, right: panel.right - 18, bottom: panel.top + 58 }, f_body, pal.dim, DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS);
 
                 let graph_r = RECT { left: panel.left + 20, top: panel.top + 68, right: panel.right - 20, bottom: panel.bottom - 94 };
-                round_rect_fill(mem, &graph_r, 6, pal.bg, Some(pal.border));
+                round_rect_fill(mem, &graph_r, 8, pal.bg, None);
                 let inner_g = RECT { left: graph_r.left + 6, top: graph_r.top + 6, right: graph_r.right - 6, bottom: graph_r.bottom - 6 };
                 draw_area_graph(mem, &inner_g, hist, max_v, col, pal.bg, Some(pal.grid), 2);
 
@@ -1097,7 +1098,7 @@ unsafe fn paint(hwnd: HWND) {
                 let stat_w = 190;
                 for (i, (label, val)) in stats.iter().enumerate() {
                     let sr = RECT { left: panel.left + 20 + i as i32 * (stat_w + 14), top: stat_top, right: panel.left + 20 + i as i32 * (stat_w + 14) + stat_w, bottom: panel.bottom - 18 };
-                    round_rect_fill(mem, &sr, 6, pal.bg, Some(pal.border));
+                    round_rect_fill(mem, &sr, 8, pal.bg, None);
                     draw_text(mem, label, &RECT { left: sr.left + 12, top: sr.top + 8, right: sr.right - 12, bottom: sr.top + 24 }, f_title, pal.dim, DT_SINGLELINE | DT_LEFT);
                     draw_text(mem, val, &RECT { left: sr.left + 12, top: sr.top + 24, right: sr.right - 12, bottom: sr.bottom - 8 }, f_big, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
                 }
@@ -1109,7 +1110,7 @@ unsafe fn paint(hwnd: HWND) {
 
                 let list_top = HDR_H + TBL_HDR_H;
                 let list_bot = h - FOOTER_H;
-                round_rect_fill(mem, &RECT { left: 16, top: list_top, right: w - 16, bottom: list_bot }, 8, pal.card, Some(pal.border));
+                round_rect_fill(mem, &RECT { left: 16, top: list_top, right: w - 16, bottom: list_bot }, 8, pal.card, None);
                 if d.startup.is_empty() {
                     draw_text(mem, "No HKCU startup entries found.", &RECT { left: 16, top: list_top, right: w - 16, bottom: list_bot }, f_body, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
                 }
@@ -1129,13 +1130,13 @@ unsafe fn paint(hwnd: HWND) {
                 }
 
                 let (r_ref, r_sort, r_startup, r_pin, _r_filter, _r_end) = footer_rects(w, h);
-                round_rect_fill(mem, &r_ref, 6, if d.hover == HIT_REFRESH { pal.row_sel } else { pal.card }, Some(pal.border));
+                round_rect_fill(mem, &r_ref, 6, if d.hover == HIT_REFRESH { pal.row_hov } else { pal.card }, None);
                 draw_text(mem, "Refresh", &r_ref, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-                round_rect_fill(mem, &r_sort, 6, pal.row_alt, Some(pal.border));
+                round_rect_fill(mem, &r_sort, 6, pal.row_alt, None);
                 draw_text(mem, "Processes", &r_sort, f_semi, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-                round_rect_fill(mem, &r_startup, 6, pal.accent, Some(pal.accent));
+                round_rect_fill(mem, &r_startup, 6, pal.accent, None);
                 draw_text(mem, "Startup", &r_startup, f_semi, rgb(255, 255, 255), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-                round_rect_fill(mem, &r_pin, 6, if d.always_on_top { pal.accent } else { pal.card }, Some(if d.always_on_top { pal.accent } else { pal.border }));
+                round_rect_fill(mem, &r_pin, 6, if d.always_on_top { pal.accent } else { pal.card }, None);
                 draw_text(mem, "Pin", &r_pin, f_semi, if d.always_on_top { rgb(255, 255, 255) } else { pal.text }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
             }
             ViewMode::Processes => {
@@ -1155,7 +1156,7 @@ unsafe fn paint(hwnd: HWND) {
 
                 let list_top = HDR_H + TBL_HDR_H;
                 let list_bot = h - FOOTER_H;
-                round_rect_fill(mem, &RECT { left: 16, top: list_top, right: w - 16, bottom: list_bot }, 8, pal.card, Some(pal.border));
+                round_rect_fill(mem, &RECT { left: 16, top: list_top, right: w - 16, bottom: list_bot }, 8, pal.card, None);
                 let vis = ((list_bot - list_top) / ROW_H).max(1) as usize;
                 let max_ram = d.procs.iter().map(|p| p.ram_mb).fold(1.0f64, f64::max);
 
@@ -1185,23 +1186,23 @@ unsafe fn paint(hwnd: HWND) {
                 }
 
                 let (r_ref, r_sort, r_startup, r_pin, r_filter, r_end) = footer_rects(w, h);
-                round_rect_fill(mem, &r_ref, 6, if d.hover == HIT_REFRESH { pal.row_sel } else { pal.card }, Some(pal.border));
+                round_rect_fill(mem, &r_ref, 6, if d.hover == HIT_REFRESH { pal.row_hov } else { pal.card }, None);
                 draw_text(mem, "Refresh", &r_ref, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 
                 let sort_lbl = match d.sort_col {
                     SortCol::Name => "Sort: Name", SortCol::Pid => "Sort: PID", SortCol::Cpu => "Sort: CPU",
                     SortCol::Ram => "Sort: RAM", SortCol::Threads => "Sort: Thr",
                 };
-                round_rect_fill(mem, &r_sort, 6, if d.hover == HIT_SORT { pal.row_sel } else { pal.card }, Some(pal.border));
+                round_rect_fill(mem, &r_sort, 6, if d.hover == HIT_SORT { pal.row_hov } else { pal.card }, None);
                 draw_text(mem, sort_lbl, &r_sort, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 
-                round_rect_fill(mem, &r_startup, 6, if d.hover == HIT_STARTUP_BTN { pal.row_sel } else { pal.card }, Some(pal.border));
+                round_rect_fill(mem, &r_startup, 6, if d.hover == HIT_STARTUP_BTN { pal.row_hov } else { pal.card }, None);
                 draw_text(mem, "Startup", &r_startup, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 
-                round_rect_fill(mem, &r_pin, 6, if d.always_on_top { pal.accent } else if d.hover == HIT_PIN { pal.row_sel } else { pal.card }, Some(if d.always_on_top { pal.accent } else { pal.border }));
+                round_rect_fill(mem, &r_pin, 6, if d.always_on_top { pal.accent } else if d.hover == HIT_PIN { pal.row_hov } else { pal.card }, None);
                 draw_text(mem, "Pin", &r_pin, f_semi, if d.always_on_top { rgb(255, 255, 255) } else { pal.text }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 
-                round_rect_fill(mem, &r_filter, 6, pal.card, Some(if d.filter_focused { pal.accent } else { pal.border }));
+                round_rect_fill(mem, &r_filter, 6, pal.card, if d.filter_focused { Some(pal.accent) } else { None });
                 let f_owned;
                 let f_txt = if d.filter.is_empty() {
                     if d.filter_focused { "|" } else { "Filter processes…" }
@@ -1209,7 +1210,7 @@ unsafe fn paint(hwnd: HWND) {
                 draw_text(mem, f_txt, &RECT { left: r_filter.left + 10, top: r_filter.top, right: r_filter.right - 10, bottom: r_filter.bottom }, f_body, if d.filter.is_empty() && !d.filter_focused { pal.dim } else { pal.text }, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
 
                 let has_sel = d.selected_pid > 0;
-                round_rect_fill(mem, &r_end, 6, if has_sel && d.hover == HIT_END { pal.danger } else if has_sel { pal.card } else { pal.row_alt }, Some(if has_sel { pal.danger } else { pal.border }));
+                round_rect_fill(mem, &r_end, 6, if has_sel && d.hover == HIT_END { pal.danger } else if has_sel { blend(pal.danger, pal.card, 0.16) } else { pal.card }, None);
                 draw_text(mem, "End task", &r_end, f_semi, if has_sel && d.hover == HIT_END { rgb(255, 255, 255) } else if has_sel { pal.danger } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
             }
         }

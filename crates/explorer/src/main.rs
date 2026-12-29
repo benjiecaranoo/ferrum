@@ -352,21 +352,21 @@ unsafe fn is_dark_theme() -> bool {
 fn palette_for(dark: bool) -> Palette {
     if dark {
         Palette {
-            bg: rgb(22, 22, 25),
-            surface: rgb(32, 32, 37),
-            chrome: rgb(18, 18, 21),
-            cmdbar: rgb(26, 26, 30),
-            row_alt: rgb(26, 26, 30),
-            row_hov: rgb(41, 41, 47),
-            row_sel: rgb(44, 62, 86),
-            border: rgb(44, 44, 50),
-            text: rgb(245, 245, 248),
-            dim: rgb(148, 152, 162),
-            accent: rgb(96, 184, 255),
-            accent_bg: rgb(30, 50, 74),
-            danger: rgb(235, 92, 92),
-            folder: rgb(245, 198, 86),
-            bar_bg: rgb(48, 48, 55),
+            bg: rgb(24, 25, 29),
+            surface: rgb(33, 35, 41),
+            chrome: rgb(19, 20, 24),
+            cmdbar: rgb(28, 30, 35),
+            row_alt: rgb(28, 30, 35),
+            row_hov: rgb(43, 46, 54),
+            row_sel: rgb(35, 52, 74),
+            border: rgb(42, 45, 53),
+            text: rgb(238, 240, 245),
+            dim: rgb(148, 154, 166),
+            accent: rgb(86, 168, 250),
+            accent_bg: rgb(33, 50, 72),
+            danger: rgb(236, 98, 102),
+            folder: rgb(242, 198, 92),
+            bar_bg: rgb(46, 49, 58),
         }
     } else {
         Palette {
@@ -2011,11 +2011,11 @@ unsafe fn paint(hwnd: HWND) {
     let bmp = CreateCompatibleBitmap(hdc, w, h);
     let old_bmp = SelectObject(mem, bmp as HGDIOBJ);
 
-    let f_ui = make_font(13, 400, "Segoe UI");
-    let f_semi = make_font(13, 600, "Segoe UI Semibold");
-    let f_hdr = make_font(14, 600, "Segoe UI Semibold");
-    let f_small = make_font(12, 400, "Segoe UI");
-    let f_mono = make_font(12, 400, "Consolas");
+    let f_ui = make_font(13, 400, "Segoe UI Variable Text");
+    let f_semi = make_font(13, 600, "Segoe UI Variable Text");
+    let f_hdr = make_font(14, 600, "Segoe UI Variable Display");
+    let f_small = make_font(12, 400, "Segoe UI Variable Text");
+    let f_mono = make_font(12, 400, "Cascadia Mono");
     let f_icon = make_font(14, 400, "Segoe Fluent Icons");
 
     // Pre-warm thumbnails for visible image entries and the selected image

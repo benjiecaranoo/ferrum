@@ -73,10 +73,10 @@ unsafe fn is_dark_theme() -> bool {
 fn palette_for(dark: bool) -> Palette {
     if dark {
         Palette {
-            bg: rgb(24, 24, 24), card: rgb(36, 36, 36), row_hov: rgb(46, 46, 46),
-            row_sel: rgb(52, 62, 76), border: rgb(56, 56, 56), text: rgb(244, 244, 244),
-            dim: rgb(156, 156, 156), accent: rgb(60, 154, 255), danger: rgb(232, 74, 74),
-            bar_bg: rgb(52, 52, 52), ok: rgb(78, 216, 144),
+            bg: rgb(24, 25, 29), card: rgb(33, 35, 41), row_hov: rgb(43, 46, 54),
+            row_sel: rgb(35, 52, 74), border: rgb(46, 49, 58), text: rgb(238, 240, 245),
+            dim: rgb(148, 154, 166), accent: rgb(86, 168, 250), danger: rgb(236, 98, 102),
+            bar_bg: rgb(46, 49, 58), ok: rgb(86, 208, 148),
         }
     } else {
         Palette {
@@ -382,11 +382,11 @@ unsafe fn paint(hwnd: HWND) {
     let bmp = CreateCompatibleBitmap(hdc, w, h);
     let old_bmp = SelectObject(mem, bmp as HGDIOBJ);
 
-    let f_big = make_font(24, 600, "Segoe UI");
-    let f_semi = make_font(13, 600, "Segoe UI");
-    let f_ui = make_font(13, 400, "Segoe UI");
-    let f_small = make_font(11, 400, "Segoe UI");
-    let f_mono = make_font(12, 400, "Consolas");
+    let f_big = make_font(24, 600, "Segoe UI Variable Display");
+    let f_semi = make_font(13, 600, "Segoe UI Variable Text");
+    let f_ui = make_font(13, 400, "Segoe UI Variable Text");
+    let f_small = make_font(11, 400, "Segoe UI Variable Text");
+    let f_mono = make_font(12, 400, "Cascadia Mono");
 
     STATE.with(|s| {
         let s = s.borrow();
@@ -396,7 +396,7 @@ unsafe fn paint(hwnd: HWND) {
         DeleteObject(bg as HGDIOBJ);
 
         let hdr = RECT { left: 16, top: 12, right: w - 16, bottom: HDR_H - 4 };
-        round_rect_fill(mem, &hdr, 10, pal.card, Some(pal.border));
+        round_rect_fill(mem, &hdr, 10, pal.card, None);
 
         let sel_bytes: u64 = s.targets.iter().filter(|t| t.checked).map(|t| t.bytes).sum();
         let sel_files: usize = s.targets.iter().filter(|t| t.checked).map(|t| t.files).sum();
@@ -414,7 +414,7 @@ unsafe fn paint(hwnd: HWND) {
         if fw > 0 { round_rect_fill(mem, &RECT { right: (track.left + fw).min(track.right), ..track }, 3, if s.progress >= 1.0 { pal.ok } else { pal.accent }, None); }
 
         let panel = RECT { left: 16, top: HDR_H + 4, right: w - 16, bottom: h - FOOTER_H - 2 };
-        round_rect_fill(mem, &panel, 8, pal.card, Some(pal.border));
+        round_rect_fill(mem, &panel, 10, pal.card, None);
 
         if s.targets.is_empty() && s.scanning {
             draw_text(mem, "Scanning caches and Recycle Bin…", &panel, f_ui, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
@@ -441,20 +441,20 @@ unsafe fn paint(hwnd: HWND) {
         }
 
         let (r_scan, r_all, r_prev, r_clean) = footer_rects(w, h);
-        round_rect_fill(mem, &r_scan, 6, if s.hover == HIT_SCAN { pal.row_sel } else { pal.card }, Some(pal.border));
+        round_rect_fill(mem, &r_scan, 6, if s.hover == HIT_SCAN { pal.row_hov } else { pal.card }, None);
         draw_text(mem, if s.scanning { "Scanning…" } else { "Scan" }, &r_scan, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 
         let all_checked = !s.targets.is_empty() && s.targets.iter().all(|t| t.checked);
-        round_rect_fill(mem, &r_all, 6, if s.hover == HIT_TOGGLE_ALL { pal.row_sel } else { pal.card }, Some(pal.border));
+        round_rect_fill(mem, &r_all, 6, if s.hover == HIT_TOGGLE_ALL { pal.row_hov } else { pal.card }, None);
         draw_text(mem, if all_checked { "Select none" } else { "Select all" }, &r_all, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 
-        round_rect_fill(mem, &r_prev, 6, if s.preview_mode { pal.row_sel } else if s.hover == HIT_PREVIEW { pal.row_hov } else { pal.card }, Some(if s.preview_mode { pal.accent } else { pal.border }));
+        round_rect_fill(mem, &r_prev, 6, if s.preview_mode { pal.row_sel } else if s.hover == HIT_PREVIEW { pal.row_hov } else { pal.card }, if s.preview_mode { Some(pal.accent) } else { None });
         draw_text(mem, if s.preview_mode { "Hide paths" } else { "Preview" }, &r_prev, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 
         let can_clean = (sel_files > 0 || sel_bytes > 0) && !s.scanning;
         let c_bg = if can_clean && s.hover == HIT_CLEAN { pal.danger } else if can_clean { pal.accent } else { pal.card };
         let c_fg = if can_clean { rgb(255, 255, 255) } else { pal.dim };
-        round_rect_fill(mem, &r_clean, 6, c_bg, Some(if can_clean { c_bg } else { pal.border }));
+        round_rect_fill(mem, &r_clean, 6, c_bg, None);
         draw_text(mem, "Clean Selected", &r_clean, f_semi, c_fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     });
 
