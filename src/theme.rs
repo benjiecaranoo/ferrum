@@ -74,25 +74,25 @@ impl Theme {
     fn build(light: bool, accent: u32, accent_prevalence: bool) -> Theme {
         let accent_contrast = contrast_text(accent);
         let (mut bar_tint, bar_alpha) = if light {
-            ((243u8, 243u8, 243u8), 0.84f32)
+            ((243u8, 243u8, 246u8), 0.86f32)
         } else {
-            ((32u8, 32u8, 32u8), 0.86f32)
+            ((22u8, 23u8, 27u8), 0.90f32)
         };
-        let mut panel_bg = if light { rgb(243, 243, 243) } else { rgb(32, 32, 32) };
+        let mut panel_bg = if light { rgb(243, 244, 247) } else { rgb(24, 25, 29) };
         if accent_prevalence {
             // Windows tints the taskbar (and Start) with the accent colour
             // when "Show accent color on Start and taskbar" is on.
             let mixed = if light {
-                mix(accent, rgb(243, 243, 243), 0.58)
+                mix(accent, rgb(243, 244, 247), 0.58)
             } else {
-                mix(accent, rgb(18, 18, 18), 0.72)
+                mix(accent, rgb(18, 19, 23), 0.74)
             };
             bar_tint = (
                 (mixed & 0xFF) as u8,
                 ((mixed >> 8) & 0xFF) as u8,
                 ((mixed >> 16) & 0xFF) as u8,
             );
-            panel_bg = mix(panel_bg, accent, 0.10);
+            panel_bg = mix(panel_bg, accent, 0.08);
         }
         let bar_fallback = rgb(bar_tint.0, bar_tint.1, bar_tint.2);
         let accent_highlight = if light {
@@ -106,8 +106,8 @@ impl Theme {
             let h = highlight_from_accent(r, g, b);
             rgb((h & 0xFF) as u8, ((h >> 8) & 0xFF) as u8, ((h >> 16) & 0xFF) as u8)
         };
-        let flyout_top = if light { rgb(250, 250, 252) } else { rgb(30, 30, 36) };
-        let flyout_bottom = if light { rgb(240, 240, 244) } else { rgb(22, 22, 27) };
+        let flyout_top = if light { rgb(250, 251, 253) } else { rgb(27, 29, 34) };
+        let flyout_bottom = if light { rgb(241, 243, 247) } else { rgb(21, 22, 26) };
         Theme {
             light,
             accent,
@@ -120,37 +120,37 @@ impl Theme {
             bar_tile: bar_fallback,
             bar_hover: if light { rgb(0, 0, 0) } else { rgb(255, 255, 255) },
             bar_top_border: if light { rgb(0, 0, 0) } else { rgb(255, 255, 255) },
-            indicator_dim: if light { rgb(120, 120, 120) } else { rgb(156, 155, 156) },
-            text: if light { rgb(27, 27, 27) } else { rgb(243, 243, 243) },
-            text_dim: if light { rgb(97, 97, 97) } else { rgb(173, 173, 173) },
-            text_secondary: if light { rgb(66, 66, 66) } else { rgb(214, 214, 214) },
-            text_item: if light { rgb(27, 27, 27) } else { rgb(243, 243, 243) },
+            indicator_dim: if light { rgb(120, 124, 134) } else { rgb(148, 154, 166) },
+            text: if light { rgb(24, 26, 30) } else { rgb(238, 240, 245) },
+            text_dim: if light { rgb(98, 102, 112) } else { rgb(148, 154, 166) },
+            text_secondary: if light { rgb(72, 76, 86) } else { rgb(192, 198, 208) },
+            text_item: if light { rgb(24, 26, 30) } else { rgb(238, 240, 245) },
             panel_bg,
-            panel_hover: if light { rgb(226, 226, 226) } else { rgb(54, 54, 54) },
-            panel_item_hover: if light { rgb(232, 232, 232) } else { rgb(48, 48, 48) },
-            panel_field: if light { rgb(255, 255, 255) } else { rgb(44, 44, 44) },
-            panel_footer: if light { rgb(232, 232, 232) } else { rgb(26, 26, 26) },
-            panel_tile: if light { rgb(251, 251, 251) } else { rgb(50, 50, 50) },
-            panel_tile_disabled: if light { rgb(235, 235, 235) } else { rgb(40, 40, 40) },
+            panel_hover: if light { rgb(228, 231, 238) } else { rgb(43, 46, 54) },
+            panel_item_hover: if light { rgb(234, 237, 243) } else { rgb(40, 43, 51) },
+            panel_field: if light { rgb(255, 255, 255) } else { rgb(33, 35, 41) },
+            panel_footer: if light { rgb(234, 237, 242) } else { rgb(19, 20, 24) },
+            panel_tile: if light { rgb(252, 252, 254) } else { rgb(33, 35, 41) },
+            panel_tile_disabled: if light { rgb(236, 238, 242) } else { rgb(28, 30, 35) },
             flyout_top,
             flyout_bottom,
-            flyout_tile: if light { rgb(255, 255, 255) } else { rgb(38, 38, 46) },
+            flyout_tile: if light { rgb(255, 255, 255) } else { rgb(33, 35, 41) },
             flyout_tile_active: if light {
-                mix(accent, rgb(250, 250, 252), 0.62)
+                mix(accent, rgb(250, 251, 253), 0.62)
             } else {
-                mix(accent, rgb(30, 30, 36), 0.52)
+                mix(accent, rgb(27, 29, 34), 0.54)
             },
-            divider: if light { rgb(210, 210, 210) } else { rgb(64, 64, 64) },
-            heading: if light { rgb(96, 96, 96) } else { rgb(160, 160, 160) },
+            divider: if light { rgb(214, 218, 226) } else { rgb(46, 49, 58) },
+            heading: if light { rgb(96, 100, 110) } else { rgb(148, 154, 166) },
             today_bg: accent,
             today_text: accent_contrast,
-            slider_pill: if light { rgb(255, 255, 255) } else { rgb(44, 44, 44) },
-            slider_track: if light { rgb(200, 200, 200) } else { rgb(96, 96, 96) },
-            slider_knob: if light { accent } else { rgb(255, 255, 255) },
-            preview_bg: if light { rgb(249, 249, 249) } else { rgb(20, 20, 24) },
-            preview_header: if light { rgb(236, 236, 236) } else { rgb(32, 32, 38) },
-            preview_text: if light { rgb(26, 26, 26) } else { rgb(236, 236, 240) },
-            preview_icon: if light { rgb(96, 96, 96) } else { rgb(170, 170, 180) },
+            slider_pill: if light { rgb(255, 255, 255) } else { rgb(33, 35, 41) },
+            slider_track: if light { rgb(202, 206, 214) } else { rgb(72, 76, 88) },
+            slider_knob: if light { accent } else { rgb(244, 246, 250) },
+            preview_bg: if light { rgb(249, 250, 252) } else { rgb(22, 23, 27) },
+            preview_header: if light { rgb(238, 240, 245) } else { rgb(30, 32, 38) },
+            preview_text: if light { rgb(24, 26, 30) } else { rgb(238, 240, 245) },
+            preview_icon: if light { rgb(96, 100, 110) } else { rgb(156, 162, 174) },
         }
     }
 }

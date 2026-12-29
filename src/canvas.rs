@@ -363,8 +363,8 @@ impl Canvas {
     /// behind them.
     pub unsafe fn paint_mica_panel(&mut self, rect: &RECT, corner: i32) {
         let th = crate::theme::current();
-        let top = if th.light { rgb(249, 249, 251) } else { rgb(32, 32, 36) };
-        let bottom = if th.light { rgb(240, 240, 244) } else { rgb(26, 26, 30) };
+        let top = if th.light { rgb(249, 250, 252) } else { rgb(27, 29, 34) };
+        let bottom = if th.light { rgb(241, 243, 247) } else { rgb(22, 23, 27) };
         let h = (rect.bottom - rect.top).max(1);
         for y in rect.top.max(0)..rect.bottom.min(self.height) {
             let t = (y - rect.top) as f32 / (h as f32 - 1.0).max(1.0);

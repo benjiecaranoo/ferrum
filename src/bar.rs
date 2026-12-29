@@ -1186,21 +1186,20 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         CLIP_DEFAULT_PRECIS as u32,
         ANTIALIASED_QUALITY as u32,
         DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
-        wide("Segoe UI").as_ptr(),
+        wide("Segoe UI Variable Text").as_ptr(),
     );
 
     // Signature Windows 11 1 px translucent hairline border along the top edge.
-    let top_border_alpha = if th.light { 0.08 } else { 0.085 };
+    let top_border_alpha = if th.light { 0.08 } else { 0.07 };
     canvas.blend_hline(0, width, 0, th.bar_top_border, top_border_alpha);
 
     let bar = &st.bars[index];
     let entries = bar.entries.len();
 
-    // Hover and focus highlights are translucent rounded glass tiles centred in
-    // their slot (4 px radius, matching Windows 11) with a subtle 1 px inner rim
-    // border so the frosted acrylic blur + noise stays visible underneath.
-    let box_h = (height - px(8)).max(px(8));
-    let tile_rad = px(4);
+    // Hover and focus highlights: sleek flat rounded pills (6 px radius)
+    // with balanced 5 px top/bottom breathing room.
+    let box_h = (height - px(10)).max(px(8));
+    let tile_rad = px(6);
     let tile = |rect: &RECT, want_w: i32| -> RECT {
         let max_w = (rect.right - rect.left).max(px(8));
         let box_w = want_w.min(max_w).max(px(8));
@@ -1213,16 +1212,14 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             bottom: cy - box_h / 2 + box_h,
         }
     };
-    let tile_fill_alpha = if th.light { 0.06 } else { 0.085 };
+    let tile_fill_alpha = if th.light { 0.06 } else { 0.08 };
     let paint_tile = |canvas: &mut Canvas, rect: &RECT, want_w: i32, strength: f32| {
         if strength <= 0.001 {
             return;
         }
         let r = tile(rect, want_w);
-        let fill_a = (strength * (tile_fill_alpha / 0.11)).clamp(0.0, 0.22);
-        let rim_a = (fill_a * 0.65).clamp(0.0, 0.11);
+        let fill_a = (strength * (tile_fill_alpha / 0.11)).clamp(0.0, 0.16);
         canvas.blend_round_rect(&r, tile_rad, th.bar_hover, fill_a);
-        canvas.stroke_round_rect_aa(&r, tile_rad, th.bar_top_border, rim_a);
     };
 
     // Buttons whose panel is open keep a lifted glass tile plus a crisp
@@ -1613,7 +1610,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         GetLocalTime(&mut now);
         let clock = format_local_time(&now);
         let date = format_local_date(&now);
-        let right = bar.clock_rect.right - px(6);
+        let right = bar.clock_rect.right - px(8);
         let mut r1 = RECT {
             left: bar.clock_rect.left,
             top: px(7),
@@ -1627,7 +1624,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             right,
             bottom: px(40),
         };
-        draw_text(dc, &date, &mut r2, font, th.text, true);
+        draw_text(dc, &date, &mut r2, font, th.text_secondary, true);
     }
 
     // Notification badge on the clock. Windows 11 24H2 removed the standalone
