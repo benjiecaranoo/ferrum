@@ -383,7 +383,7 @@ unsafe fn draw_text(dc: HDC, text: &str, r: &RECT, font: HFONT, color: u32, flag
 }
 
 unsafe fn make_font(px: i32, weight: i32, face: &str) -> HFONT {
-    CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, CLEARTYPE_QUALITY as u32, DEFAULT_PITCH as u32, wide(face).as_ptr())
+    CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, 6, DEFAULT_PITCH as u32, wide(face).as_ptr())
 }
 
 unsafe fn paint(hwnd: HWND) {

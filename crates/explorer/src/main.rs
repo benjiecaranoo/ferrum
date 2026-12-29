@@ -2009,7 +2009,7 @@ unsafe fn make_font(px: i32, weight: i32, face: &str) -> HFONT {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        CLEARTYPE_QUALITY as u32,
+        6, // CLEARTYPE_NATURAL_QUALITY
         DEFAULT_PITCH as u32,
         wide(face).as_ptr(),
     )
