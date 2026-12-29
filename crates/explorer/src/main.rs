@@ -2168,6 +2168,20 @@ unsafe fn paint(hwnd: HWND) {
                 },
                 if is_drop { Some(pal.accent) } else { None },
             );
+            if act {
+                round_rect_fill(
+                    mem,
+                    &RECT {
+                        left: tr.left + 12,
+                        top: tr.top,
+                        right: tr.right - 12,
+                        bottom: tr.top + 2,
+                    },
+                    1,
+                    pal.accent,
+                    None,
+                );
+            }
             if act && !dir_icon.is_null() {
                 DrawIconEx(mem, tr.left + 9, tr.top + 8, dir_icon, 16, 16, 0, null_mut(), DI_NORMAL);
             }

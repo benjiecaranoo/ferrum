@@ -1039,6 +1039,19 @@ unsafe fn paint(hwnd: HWND) {
             let fill = if is_act { blend(acc, pal.card, 0.14) } else if is_hov { pal.row_hov } else { pal.card };
             let border_opt = if is_act { Some(acc) } else { None };
             round_rect_fill(mem, &c, 8, fill, border_opt);
+            // Crisp 2px color-coded top accent strip
+            round_rect_fill(
+                mem,
+                &RECT {
+                    left: c.left + 12,
+                    top: c.top,
+                    right: c.right - 12,
+                    bottom: c.top + 2,
+                },
+                1,
+                if is_act || is_hov { acc } else { blend(acc, pal.card, 0.55) },
+                None,
+            );
 
             let sp_r = RECT { left: c.left + 72, top: c.top + 30, right: c.right - 10, bottom: c.bottom - 10 };
             match i {

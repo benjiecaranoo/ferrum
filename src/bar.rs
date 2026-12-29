@@ -1242,6 +1242,16 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         let pill_h = px(3).max(2);
         let bottom = height - px(3);
         let left = cx - w / 2;
+        if w >= px(12) {
+            // Soft luminous halo behind the focused app's accent pill
+            let glow = RECT {
+                left: left - px(4),
+                top: bottom - pill_h - px(2),
+                right: left + w + px(4),
+                bottom: (bottom + px(1)).min(height),
+            };
+            canvas.blend_round_rect(&glow, pill_h + px(2), color, 0.22);
+        }
         let r = RECT {
             left,
             top: bottom - pill_h,

@@ -363,8 +363,8 @@ impl Canvas {
     /// behind them.
     pub unsafe fn paint_mica_panel(&mut self, rect: &RECT, corner: i32) {
         let th = crate::theme::current();
-        let top = if th.light { rgb(249, 250, 252) } else { rgb(27, 29, 34) };
-        let bottom = if th.light { rgb(241, 243, 247) } else { rgb(22, 23, 27) };
+        let top = if th.light { rgb(250, 251, 254) } else { rgb(29, 32, 39) };
+        let bottom = if th.light { rgb(240, 243, 248) } else { rgb(21, 23, 28) };
         let h = (rect.bottom - rect.top).max(1);
         for y in rect.top.max(0)..rect.bottom.min(self.height) {
             let t = (y - rect.top) as f32 / (h as f32 - 1.0).max(1.0);
@@ -376,7 +376,16 @@ impl Canvas {
                 self.blend_px(x, y, r, g, b, 1.0);
             }
         }
-        let rim_a = if th.light { 0.16 } else { 0.18 };
+        // Subtle precision top-edge specular sheen + soft rounded border rim
+        let sheen_a = if th.light { 0.45 } else { 0.14 };
+        self.blend_hline(
+            rect.left + corner,
+            rect.right - corner,
+            rect.top + 1,
+            rgb(255, 255, 255),
+            sheen_a,
+        );
+        let rim_a = if th.light { 0.14 } else { 0.12 };
         self.stroke_round_rect_aa(rect, corner, th.bar_top_border, rim_a);
     }
 

@@ -86,6 +86,15 @@ fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
 }
 
+fn blend_col(a: u32, b: u32, t: f32) -> u32 {
+    let f = |s: u32| -> u8 {
+        let ca = ((a >> s) & 0xFF) as f32;
+        let cb = ((b >> s) & 0xFF) as f32;
+        (ca * t + cb * (1.0 - t)).round().clamp(0.0, 255.0) as u8
+    };
+    rgb(f(0), f(8), f(16))
+}
+
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -1500,7 +1509,7 @@ unsafe fn paint(hwnd: HWND) {
                 Page::About => "\u{E946}",
             };
             if act {
-                round_fill(mem, &r, 6, pal.card_hov, None);
+                round_fill(mem, &r, 6, blend_col(pal.accent, pal.card_hov, 0.14), None);
                 round_fill(
                     mem,
                     &RECT {
@@ -1584,6 +1593,20 @@ unsafe fn paint(hwnd: HWND) {
                 if hov { pal.card_hov } else { pal.card },
                 None,
             );
+            if is_home_hero {
+                round_fill(
+                    mem,
+                    &RECT {
+                        left: cr.left + 16,
+                        top: cr.top,
+                        right: cr.right - 16,
+                        bottom: cr.top + 2,
+                    },
+                    1,
+                    blend_col(pal.accent, pal.card, 0.75),
+                    None,
+                );
+            }
             let icon_bot = if is_home_hero && vi == 1 { cr.bottom - 18 } else { cr.bottom };
             draw_text(
                 mem,

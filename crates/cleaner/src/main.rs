@@ -27,7 +27,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_SCAN_DONE: u32 = WM_APP + 1;
-const HDR_H: i32 = 96;
+const HDR_H: i32 = 116;
 const ROW_H: i32 = 43;
 const FOOTER_H: i32 = 54;
 
@@ -424,33 +424,50 @@ unsafe fn paint(hwnd: HWND) {
         draw_text(mem, &fmt_size(sel_bytes), &RECT { left: 30, top: 35, right: 260, bottom: 67 }, f_big, pal.accent, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
         draw_text(mem, &s.status, &RECT { left: 190, top: 38, right: w - 30, bottom: 66 }, f_ui, if s.progress >= 1.0 { pal.ok } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS);
 
-        let track = RECT { left: 30, top: hdr.bottom - 18, right: w - 30, bottom: hdr.bottom - 11 };
-        round_rect_fill(mem, &track, 3, pal.bar_bg, None);
+        let track = RECT { left: 30, top: hdr.bottom - 38, right: w - 30, bottom: hdr.bottom - 30 };
+        round_rect_fill(mem, &track, 4, pal.bar_bg, None);
         let tw = (track.right - track.left).max(1) as f32;
+        let b_temp: u64 = s.targets.iter().filter(|t| t.checked && t.label.contains("Temp")).map(|t| t.bytes).sum();
+        let b_brow: u64 = s.targets.iter().filter(|t| t.checked && (t.label.contains("Chrome") || t.label.contains("Edge") || t.label.contains("Brave"))).map(|t| t.bytes).sum();
+        let b_sys: u64 = s.targets.iter().filter(|t| t.checked && (t.label.contains("Shader") || t.label.contains("Crash") || t.label.contains("Update"))).map(|t| t.bytes).sum();
+        let b_bin: u64 = s.targets.iter().filter(|t| t.checked && t.label.contains("Recycle")).map(|t| t.bytes).sum();
         if s.progress > 0.0 {
             let fw = (tw * s.progress.clamp(0.0, 1.0)).round() as i32;
-            if fw > 0 { round_rect_fill(mem, &RECT { right: (track.left + fw).min(track.right), ..track }, 3, if s.progress >= 1.0 { pal.ok } else { pal.accent }, None); }
+            if fw > 0 { round_rect_fill(mem, &RECT { right: (track.left + fw).min(track.right), ..track }, 4, if s.progress >= 1.0 { pal.ok } else { pal.accent }, None); }
         } else {
-            // Segmented category storage bar (Temp, Browsers, System/Shaders, Recycle Bin)
             let max_b: u64 = s.targets.iter().map(|t| t.bytes).sum();
             if max_b > 0 {
                 let mut cur_x = track.left;
                 let buckets = [
-                    (pal.accent, s.targets.iter().filter(|t| t.checked && t.label.contains("Temp")).map(|t| t.bytes).sum::<u64>()),
-                    (rgb(240, 176, 76), s.targets.iter().filter(|t| t.checked && (t.label.contains("Chrome") || t.label.contains("Edge") || t.label.contains("Brave"))).map(|t| t.bytes).sum::<u64>()),
-                    (rgb(168, 138, 246), s.targets.iter().filter(|t| t.checked && (t.label.contains("Shader") || t.label.contains("Crash") || t.label.contains("Update"))).map(|t| t.bytes).sum::<u64>()),
-                    (pal.ok, s.targets.iter().filter(|t| t.checked && t.label.contains("Recycle")).map(|t| t.bytes).sum::<u64>()),
+                    (pal.accent, b_temp),
+                    (rgb(240, 176, 76), b_brow),
+                    (rgb(168, 138, 246), b_sys),
+                    (pal.ok, b_bin),
                 ];
                 for (col, bytes) in buckets {
                     if bytes == 0 { continue; }
-                    let seg_w = ((bytes as f32 / max_b as f32) * tw).round().max(4.0) as i32;
+                    let seg_w = ((bytes as f32 / max_b as f32) * tw).round().max(5.0) as i32;
                     let right = (cur_x + seg_w).min(track.right);
                     if right > cur_x {
-                        round_rect_fill(mem, &RECT { left: cur_x, top: track.top, right, bottom: track.bottom }, 3, col, None);
-                        cur_x = (right + 2).min(track.right);
+                        round_rect_fill(mem, &RECT { left: cur_x, top: track.top, right, bottom: track.bottom }, 4, col, None);
+                        cur_x = (right + 3).min(track.right);
                     }
                 }
             }
+        }
+        // Color-coded category breakdown legend below the bar
+        let leg_y = hdr.bottom - 22;
+        let legend = [
+            (pal.accent, format!("Temp {}", fmt_size(b_temp))),
+            (rgb(240, 176, 76), format!("Browsers {}", fmt_size(b_brow))),
+            (rgb(168, 138, 246), format!("System {}", fmt_size(b_sys))),
+            (pal.ok, format!("Recycle {}", fmt_size(b_bin))),
+        ];
+        let mut lx = 30;
+        for (col, txt) in legend {
+            round_rect_fill(mem, &RECT { left: lx, top: leg_y + 4, right: lx + 8, bottom: leg_y + 12 }, 4, col, None);
+            draw_text(mem, &txt, &RECT { left: lx + 12, top: leg_y, right: lx + 148, bottom: leg_y + 16 }, f_small, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+            lx += 152;
         }
 
         let panel = RECT { left: 16, top: HDR_H + 4, right: w - 16, bottom: h - FOOTER_H - 2 };
@@ -609,7 +626,7 @@ fn main() {
         let hwnd = CreateWindowExW(
             0, cls.as_ptr(), wide("Ferrum Cleaner").as_ptr(),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
-            CW_USEDEFAULT, CW_USEDEFAULT, 680, 592,
+            CW_USEDEFAULT, CW_USEDEFAULT, 680, 612,
             null_mut(), null_mut(), hinst, null_mut(),
         );
         if hwnd.is_null() { return; }
