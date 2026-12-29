@@ -1311,12 +1311,17 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             window_rect.top,
             width,
             height,
-            10,
+            if island_mode || dock_mode { 18 } else { 10 },
         );
         st.bars[index].backdrop_age = 0;
     }
     if let Some(pixels) = st.bars[index].backdrop.clone() {
-        canvas.blit_tinted(&pixels, th.bar_tint, th.bar_alpha);
+        let glass_alpha = if island_mode || dock_mode {
+            if th.light { 0.30 } else { 0.36 }
+        } else {
+            th.bar_alpha
+        };
+        canvas.blit_tinted(&pixels, th.bar_tint, glass_alpha);
     } else {
         let brush = CreateSolidBrush(th.bar_fallback);
         let old = SelectObject(dc, brush as HGDIOBJ);
@@ -1369,12 +1374,24 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         RECT { left: 0, top: 0, right: 0, bottom: 0 }
     };
     if island_mode {
-        let rim_a = if th.light { 0.24 } else { 0.18 };
-        canvas.stroke_round_rect_aa(&left_island, px(16), th.bar_top_border, rim_a);
-        canvas.stroke_round_rect_aa(&dock_pill, px(16), th.bar_top_border, rim_a);
-        canvas.stroke_round_rect_aa(&right_island, px(16), th.bar_top_border, rim_a);
+        // Apple Liquid Glass (iOS 26 / macOS Tahoe): translucent frosted body,
+        // soft upper specular sheen, bright outer refractive rim, and subtle
+        // lower inner bounce light on each floating island.
+        let white = crate::util::rgb(255, 255, 255);
+        let rim_a = if th.light { 0.50 } else { 0.38 };
         for isl in [&left_island, &dock_pill, &right_island] {
-            canvas.blend_hline(isl.left + px(14), isl.right - px(14), isl.top + px(1), th.bar_top_border, if th.light { 0.22 } else { 0.14 });
+            let sheen_h = ((isl.bottom - isl.top) as f32 * 0.45).round() as i32;
+            for dy in 1..sheen_h {
+                let t = 1.0 - (dy as f32 / sheen_h as f32);
+                let a = (if th.light { 0.24 } else { 0.13 }) * t * t;
+                let inset = if dy < px(6) { px(12) - dy } else { px(6) };
+                canvas.blend_hline(isl.left + inset, isl.right - inset, isl.top + dy, white, a);
+            }
+            // Crisp specular top highlight + subtle bottom bounce rim
+            canvas.blend_hline(isl.left + px(15), isl.right - px(15), isl.top + px(1), white, if th.light { 0.55 } else { 0.34 });
+            canvas.blend_hline(isl.left + px(16), isl.right - px(16), isl.top + px(2), white, if th.light { 0.22 } else { 0.12 });
+            canvas.blend_hline(isl.left + px(16), isl.right - px(16), isl.bottom - px(2), white, if th.light { 0.16 } else { 0.10 });
+            canvas.stroke_round_rect_aa(isl, px(16), white, rim_a);
         }
     } else if dock_mode {
         // macOS Floating Dock glass capsule rim + subtle vertical divider
