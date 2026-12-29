@@ -1467,7 +1467,15 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         }
         let r = tile(rect, want_w);
         let fill_a = (strength * (tile_fill_alpha / 0.11)).clamp(0.0, 0.16);
+        let rust = rgb(198, 108, 62);
+        let rust_hov = rgb(228, 134, 78);
         canvas.blend_round_rect(&r, tile_rad, th.bar_hover, fill_a);
+        canvas.stroke_round_rect_aa(
+            &r,
+            tile_rad,
+            if strength > 0.55 { rust_hov } else { rust },
+            (strength * 0.42).clamp(0.0, 0.52),
+        );
     };
 
     // Buttons whose panel is open keep a lifted glass tile plus a crisp
@@ -1713,9 +1721,9 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         } else {
             th.bar_hover
         };
-        let rim_a = if th.light { 0.12 } else { 0.15 } + alpha * 0.05;
+        let rim_a = if th.light { 0.34 } else { 0.32 } + alpha * 0.14;
         canvas.blend_round_rect(&pill, pill_rad, pill_color, fill_a.clamp(0.0, 0.90));
-        canvas.stroke_round_rect_aa(&pill, pill_rad, th.bar_top_border, rim_a);
+        canvas.stroke_round_rect_aa(&pill, pill_rad, rgb(198, 108, 62), rim_a);
 
         // Clean Fluent outline magnifier inside the Search box pill.
         let icon_cx = pill.left + px(18);
