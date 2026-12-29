@@ -422,17 +422,17 @@ pub fn layout(
 
     let tray_w = chev_w + inline_n as i32 * inline_w + quick_w + clock_w;
     if island_mode {
-        let pad_x = px(10);
-        let gap = px(10);
-        let left_w = pad_x * 2 + px(START_BUTTON) + search_w + tv_w;
+        let pad_x = px(14);
+        let gap = px(12);
+        let left_w = px(10) * 2 + px(START_BUTTON) + search_w + tv_w;
         let center_w = pad_x * 2 + bar.entries.len() as i32 * px(ENTRY_WIDTH);
-        let right_w = pad_x * 2 + tray_w;
+        let right_w = px(12) * 2 + tray_w;
         bar.desktop_rect = empty;
         bar.bell_rect = empty;
         bar.widgets_rect = empty;
 
         // Left island: [Start | Search | Task View]
-        let mut lx = px(12) + pad_x;
+        let mut lx = px(12) + px(10);
         bar.start_rect = RECT { left: lx, top: 0, right: lx + px(START_BUTTON), bottom: height };
         lx += px(START_BUTTON);
         if search_w > 0 {
@@ -460,7 +460,7 @@ pub fn layout(
 
         // Right island: [Chevron | Inline Tray | Quick Settings | Clock]
         let rx0 = width - px(12) - right_w;
-        let mut rx = rx0 + pad_x;
+        let mut rx = rx0 + px(12);
         bar.chevron_rect = RECT { left: rx, top: 0, right: rx + chev_w, bottom: height };
         rx += chev_w;
         bar.inline_rects.clear();
@@ -1360,9 +1360,9 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     let right_island = if island_mode {
         let b = &st.bars[index];
         RECT {
-            left: b.chevron_rect.left - px(10),
+            left: b.chevron_rect.left - px(12),
             top: px(1),
-            right: (b.clock_rect.right + px(10)).min(width - px(4)),
+            right: (b.clock_rect.right + px(12)).min(width - px(4)),
             bottom: height - px(3),
         }
     } else {
@@ -1530,7 +1530,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         let s = if pressed { px(22) } else { px(24) };
         let ix = (rect.left + rect.right) / 2 - s / 2;
         let lift_y = if dock_mode { (alpha * px(3) as f32).round() as i32 } else { 0 };
-        let iy = height / 2 - s / 2 - lift_y - if dock_mode { px(2) } else { 0 };
+        let iy = height / 2 - s / 2 - lift_y - if island_mode || dock_mode { px(1) } else { 0 };
         let is_store = entry
             .pin
             .and_then(|pi| st.pins.get(pi))
@@ -1886,16 +1886,16 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         let right = bar.clock_rect.right - px(8);
         let mut r1 = RECT {
             left: bar.clock_rect.left,
-            top: px(7),
+            top: px(6),
             right,
-            bottom: px(24),
+            bottom: px(23),
         };
         draw_text(dc, &clock, &mut r1, font, th.text, true);
         let mut r2 = RECT {
             left: bar.clock_rect.left,
-            top: px(23),
+            top: px(22),
             right,
-            bottom: px(40),
+            bottom: px(39),
         };
         draw_text(dc, &date, &mut r2, font, th.text_secondary, true);
     }
