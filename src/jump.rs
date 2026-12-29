@@ -24,7 +24,6 @@ use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::canvas::Canvas;
-use crate::glyphs;
 use crate::icons::AppIcon;
 use crate::state::{try_with_state, with_state, AppState, JumpKind, JumpRow};
 use crate::util::*;
@@ -66,6 +65,7 @@ struct JumpInfo {
 
 struct Layout {
     header: RECT,
+    #[allow(dead_code)]
     headings: Vec<(u8, RECT)>,
     rows: Vec<RECT>,
     dividers: Vec<RECT>,
@@ -513,7 +513,7 @@ unsafe fn show(
         y = work.top + px(8);
     }
 
-    let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, px(8) * 2, px(8) * 2);
+    let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, px(12) * 2, px(12) * 2);
     if !region.is_null() {
         SetWindowRgn(st.jump.hwnd, region, TRUE);
     }
@@ -1004,18 +1004,24 @@ unsafe fn make_font(pt: i32, dpi: i32, weight: i32, face: &str) -> HFONT {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        ANTIALIASED_QUALITY as u32,
+        6, // CLEARTYPE_NATURAL_QUALITY for crisp, non-blurry text
         DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
         face_w.as_ptr(),
     )
 }
 
-fn glyph_for(kind: &JumpKind) -> Option<u8> {
+fn fluent_glyph_for(kind: &JumpKind, label: &str) -> Option<&'static str> {
     match kind {
-        JumpKind::NewWindow => Some(glyphs::WINDOW_PLUS),
-        JumpKind::PinToggle => Some(glyphs::PIN),
-        JumpKind::Explore => Some(glyphs::FOLDER),
-        JumpKind::CloseOne(_) | JumpKind::CloseAll => Some(glyphs::CLOSE),
+        JumpKind::NewWindow => Some("\u{E737}"),
+        JumpKind::PinToggle => {
+            if label.to_ascii_lowercase().starts_with("unpin") {
+                Some("\u{E77A}")
+            } else {
+                Some("\u{E718}")
+            }
+        }
+        JumpKind::Explore => Some("\u{E8B7}"),
+        JumpKind::CloseOne(_) | JumpKind::CloseAll => Some("\u{E711}"),
         _ => None,
     }
 }
@@ -1046,21 +1052,39 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     };
     let dc = canvas.dc;
     let th = crate::theme::current();
+    let ice = rgb(242, 246, 255);
 
-    let font = make_font(9, dpi, 400, "Segoe UI");
-    let font_header = make_font(10, dpi, 600, "Segoe UI Semibold");
+    let font = make_font(9, dpi, 400, "Segoe UI Variable Text");
+    let font_header = make_font(10, dpi, 600, "Segoe UI Variable Display");
+    let font_icon = make_font(10, dpi, 400, "Segoe Fluent Icons");
 
-    canvas.paint_acrylic_panel(hwnd, &client, px(8), 0.80, 0.86);
+    canvas.paint_mica_panel(&client, px(12));
 
-    // Header: app icon and name.
+    // Header: app icon inside a soft glass tile + crisp title + hairline divider.
     let hdr = lay.header;
+    let tile_sz = px(36);
+    let tile_x = px(14);
+    let tile_y = hdr.top + (hdr.bottom - hdr.top - tile_sz) / 2;
+    let tile_r = RECT {
+        left: tile_x,
+        top: tile_y,
+        right: tile_x + tile_sz,
+        bottom: tile_y + tile_sz,
+    };
+    canvas.blend_round_rect(&tile_r, px(9), ice, if th.light { 0.45 } else { 0.08 });
+    canvas.stroke_round_rect_aa(&tile_r, px(9), ice, if th.light { 0.35 } else { 0.16 });
     if let Some(icon) = &st.jump.icon {
-        let size = px(32);
+        let size = px(24);
         let pixels = icon.bitmap(size);
-        canvas.blend_icon(&pixels, size, px(16), hdr.top + (hdr.bottom - hdr.top - size) / 2);
+        canvas.blend_icon(
+            &pixels,
+            size,
+            tile_x + (tile_sz - size) / 2,
+            tile_y + (tile_sz - size) / 2,
+        );
     }
     let mut tr = RECT {
-        left: px(62),
+        left: tile_x + tile_sz + px(12),
         top: hdr.top,
         right: width - px(16),
         bottom: hdr.bottom,
@@ -1073,37 +1097,23 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         th.text,
         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
     );
+    canvas.blend_hline(
+        px(14),
+        width - px(14),
+        hdr.bottom - 1,
+        ice,
+        if th.light { 0.36 } else { 0.12 },
+    );
 
-    // Section headings.
-    for (section, rect) in &lay.headings {
-        let label = match *section {
-            SECTION_RECENT => "Recent",
-            SECTION_WINDOWS => "Windows",
-            _ => "",
-        };
-        if label.is_empty() {
-            continue;
-        }
-        let mut hr = RECT {
-            left: px(16),
-            top: rect.top,
-            right: width - px(16),
-            bottom: rect.bottom,
-        };
-        draw_text_flags(
-            dc,
-            label,
-            &mut hr,
-            font,
-            th.heading,
-            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
-        );
-    }
-
+    // Optical hairline group dividers.
     for d in &lay.dividers {
-        let brush = CreateSolidBrush(th.divider);
-        FillRect(dc, d, brush);
-        DeleteObject(brush as HGDIOBJ);
+        canvas.blend_hline(
+            d.left,
+            d.right,
+            d.top,
+            ice,
+            if th.light { 0.32 } else { 0.10 },
+        );
     }
 
     // Rows.
@@ -1112,34 +1122,77 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             continue;
         };
         let cy = (rr.top + rr.bottom) / 2;
-        if st.jump.hover == i as i32 {
+        let hovered = st.jump.hover == i as i32;
+        let is_close = matches!(row.kind, JumpKind::CloseOne(_) | JumpKind::CloseAll);
+        if hovered {
             let inset = RECT {
                 left: rr.left + px(8),
                 top: rr.top + px(2),
                 right: rr.right - px(8),
                 bottom: rr.bottom - px(2),
             };
-            fill_round_rect(dc, &inset, px(5), th.panel_hover);
+            let hov_fill = if is_close {
+                rgb(232, 72, 85)
+            } else if th.light {
+                rgb(255, 255, 255)
+            } else {
+                ice
+            };
+            let hov_a = if is_close {
+                0.22
+            } else if th.light {
+                0.55
+            } else {
+                0.12
+            };
+            let rim_col = if is_close { rgb(255, 110, 120) } else { ice };
+            canvas.blend_round_rect(&inset, px(7), hov_fill, hov_a);
+            canvas.stroke_round_rect_aa(&inset, px(7), rim_col, if is_close { 0.38 } else { 0.22 });
         }
         if let Some(icon) = &row.icon {
             let size = px(16);
             let pixels = icon.bitmap(size);
-            canvas.blend_icon(&pixels, size, px(16), cy - size / 2);
-        } else if let Some(glyph) = glyph_for(&row.kind) {
-            glyphs::paint(&mut canvas, glyph, px(24), cy, px(16), th.text);
+            canvas.blend_icon(&pixels, size, px(18), cy - size / 2);
+        } else if let Some(g) = fluent_glyph_for(&row.kind, &row.label) {
+            let mut gr = RECT {
+                left: px(14),
+                top: rr.top,
+                right: px(38),
+                bottom: rr.bottom,
+            };
+            let ic_col = if is_close && hovered {
+                rgb(255, 140, 148)
+            } else if hovered {
+                th.text
+            } else {
+                th.heading
+            };
+            draw_text_flags(
+                dc,
+                g,
+                &mut gr,
+                font_icon,
+                ic_col,
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+            );
         }
         let mut lr = RECT {
-            left: px(42),
+            left: px(44),
             top: rr.top,
-            right: rr.right - px(12),
+            right: rr.right - px(14),
             bottom: rr.bottom,
+        };
+        let txt_col = if is_close && hovered && !th.light {
+            rgb(255, 224, 226)
+        } else {
+            th.text
         };
         draw_text_flags(
             dc,
             &row.label,
             &mut lr,
             font,
-            th.text,
+            txt_col,
             DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
         );
     }
@@ -1149,5 +1202,6 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
 
     DeleteObject(font as HGDIOBJ);
     DeleteObject(font_header as HGDIOBJ);
+    DeleteObject(font_icon as HGDIOBJ);
     EndPaint(hwnd, &ps);
 }
