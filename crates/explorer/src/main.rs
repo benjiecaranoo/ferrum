@@ -4544,6 +4544,26 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             0
         }
+        WM_MBUTTONDOWN => {
+            let x = (lparam & 0xFFFF) as i16 as i32;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+            let h = hit_test(rc.right, rc.bottom, x, y);
+            if h >= 0 {
+                let dir_opt = STATE.with(|s| {
+                    let s = s.borrow();
+                    let t = s.tabs.get(s.active_tab)?;
+                    let e = t.filtered.get(h as usize).and_then(|&ei| t.entries.get(ei))?;
+                    if e.is_dir { Some(e.path.clone()) } else { None }
+                });
+                if let Some(dir) = dir_opt {
+                    open_new_tab(Location::Dir(dir));
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                }
+            }
+            0
+        }
         WM_RBUTTONDOWN => {
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;

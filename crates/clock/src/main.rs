@@ -38,6 +38,7 @@ fn wide(s: &str) -> Vec<u16> {
 struct ClockState {
     tab: Tab,
     hover: i32,
+    analog: bool,
     // Timer
     timer_rem_ms: u64,
     timer_running: bool,
@@ -54,6 +55,7 @@ thread_local! {
     static STATE: RefCell<ClockState> = RefCell::new(ClockState {
         tab: Tab::Clock,
         hover: -1,
+        analog: true,
         timer_rem_ms: 5 * 60 * 1000,
         timer_running: false,
         timer_last_tick: 0,
@@ -87,6 +89,10 @@ fn action_btns(w: i32, h: i32, count: usize) -> Vec<RECT> {
 
 fn pt_in(r: &RECT, x: i32, y: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+extern "system" {
+    fn MessageBeep(u_type: u32) -> i32;
 }
 
 unsafe fn round_fill(dc: HDC, r: &RECT, rad: i32, fill: u32) {
@@ -212,8 +218,55 @@ unsafe fn paint(hwnd: HWND) {
                     .unwrap_or("");
                 let t_str = format!("{:02}:{:02}:{:02}", now.wHour, now.wMinute, now.wSecond);
                 let d_str = format!("{}, {} {}, {}", dow, mon, now.wDay, now.wYear);
-                draw_text(mem, &t_str, &RECT { left: body.left, top: body.top + 80, right: body.right, bottom: body.top + 160 }, f_huge, text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-                draw_text(mem, &d_str, &RECT { left: body.left, top: body.top + 164, right: body.right, bottom: body.top + 196 }, f_sub, dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                if s.analog {
+                    let cx = (body.left + body.right) / 2;
+                    let cy = body.top + 108;
+                    let r = 74;
+                    let pen_ring = CreatePen(PS_SOLID, 2, rgb(58, 62, 72));
+                    let br_face = CreateSolidBrush(bg);
+                    let op = SelectObject(mem, pen_ring as HGDIOBJ);
+                    let ob = SelectObject(mem, br_face as HGDIOBJ);
+                    Ellipse(mem, cx - r, cy - r, cx + r, cy + r);
+                    SelectObject(mem, ob);
+                    SelectObject(mem, op);
+                    DeleteObject(br_face as HGDIOBJ);
+                    DeleteObject(pen_ring as HGDIOBJ);
+                    for i in 0..12 {
+                        let ang = (i as f32 * 30.0 - 90.0).to_radians();
+                        let len = if i % 3 == 0 { 10.0 } else { 5.0 };
+                        let p1 = (cx as f32 + (r as f32 - 4.0) * ang.cos()) as i32;
+                        let q1 = (cy as f32 + (r as f32 - 4.0) * ang.sin()) as i32;
+                        let p2 = (cx as f32 + (r as f32 - 4.0 - len) * ang.cos()) as i32;
+                        let q2 = (cy as f32 + (r as f32 - 4.0 - len) * ang.sin()) as i32;
+                        let tpen = CreatePen(PS_SOLID, if i % 3 == 0 { 2 } else { 1 }, dim);
+                        let otp = SelectObject(mem, tpen as HGDIOBJ);
+                        MoveToEx(mem, p1, q1, null_mut());
+                        LineTo(mem, p2, q2);
+                        SelectObject(mem, otp);
+                        DeleteObject(tpen as HGDIOBJ);
+                    }
+                    let sec_f = now.wSecond as f32;
+                    let min_f = now.wMinute as f32 + sec_f / 60.0;
+                    let hr_f = (now.wHour % 12) as f32 + min_f / 60.0;
+                    let draw_hand = |ang_deg: f32, len: f32, width: i32, col: u32| {
+                        let a = (ang_deg - 90.0).to_radians();
+                        let hp = CreatePen(PS_SOLID, width, col);
+                        let oh = SelectObject(mem, hp as HGDIOBJ);
+                        MoveToEx(mem, cx, cy, null_mut());
+                        LineTo(mem, (cx as f32 + len * a.cos()) as i32, (cy as f32 + len * a.sin()) as i32);
+                        SelectObject(mem, oh);
+                        DeleteObject(hp as HGDIOBJ);
+                    };
+                    draw_hand(hr_f * 30.0, 38.0, 4, text);
+                    draw_hand(min_f * 6.0, 54.0, 3, text);
+                    draw_hand(sec_f * 6.0, 60.0, 1, accent);
+                    round_fill(mem, &RECT { left: cx - 4, top: cy - 4, right: cx + 4, bottom: cy + 4 }, 4, accent);
+                    draw_text(mem, &t_str, &RECT { left: body.left, top: cy + r + 14, right: body.right, bottom: cy + r + 48 }, f_semi, text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                    draw_text(mem, &d_str, &RECT { left: body.left, top: cy + r + 46, right: body.right, bottom: cy + r + 72 }, f_ui, dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                } else {
+                    draw_text(mem, &t_str, &RECT { left: body.left, top: body.top + 80, right: body.right, bottom: body.top + 160 }, f_huge, text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                    draw_text(mem, &d_str, &RECT { left: body.left, top: body.top + 164, right: body.right, bottom: body.top + 196 }, f_sub, dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                }
             }
             Tab::Timer => {
                 let disp = fmt_hms(s.timer_rem_ms);
@@ -289,6 +342,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         s.timer_rem_ms = 0;
                         s.timer_running = false;
                         s.timer_done = true;
+                        MessageBeep(0x40);
                     } else {
                         s.timer_rem_ms -= dt;
                     }
@@ -361,6 +415,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             let now = GetTickCount64();
             let tab = STATE.with(|s| s.borrow().tab);
+            if tab == Tab::Clock && y >= 64 {
+                STATE.with(|s| { let mut s = s.borrow_mut(); s.analog = !s.analog; });
+                InvalidateRect(hwnd, null_mut(), FALSE);
+                return 0;
+            }
             if tab == Tab::Timer {
                 for (i, r) in action_btns(rc.right, rc.bottom, 4).iter().enumerate() {
                     if pt_in(r, x, y) {

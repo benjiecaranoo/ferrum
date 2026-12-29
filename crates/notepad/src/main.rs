@@ -54,7 +54,43 @@ const HIT_FIND_CLOSE: i32 = 11;
 const HIT_REPLACE_TOGGLE: i32 = 12;
 const HIT_REPLACE_ONE: i32 = 13;
 const HIT_REPLACE_ALL: i32 = 14;
+const HIT_RECENT: i32 = 15;
 const EM_REPLACESEL: u32 = 0x00C2;
+
+fn recent_file_path() -> Option<PathBuf> {
+    std::env::var("APPDATA")
+        .ok()
+        .map(|d| PathBuf::from(d).join("winrust-taskbar").join("notepad-recent.txt"))
+}
+
+fn load_recent() -> Vec<PathBuf> {
+    let Some(p) = recent_file_path() else { return Vec::new(); };
+    std::fs::read_to_string(p)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(PathBuf::from)
+        .filter(|fp| fp.exists())
+        .take(8)
+        .collect()
+}
+
+fn push_recent(path: &PathBuf) {
+    let Some(store) = recent_file_path() else { return; };
+    if let Some(parent) = store.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut list = load_recent();
+    list.retain(|p| p != path);
+    list.insert(0, path.clone());
+    list.truncate(8);
+    let txt = list
+        .iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let _ = std::fs::write(store, txt);
+}
 
 #[link(name = "uxtheme")]
 extern "system" {
@@ -136,13 +172,14 @@ thread_local! {
     });
 }
 
-fn toolbar_btns(word_wrap: bool, find_open: bool) -> [(RECT, &'static str, &'static str, i32); 9] {
+fn toolbar_btns(word_wrap: bool, find_open: bool) -> [(RECT, &'static str, &'static str, i32); 10] {
     let mut x = 12;
     let t = 6;
     let b = TOOLBAR_H - 6;
     let defs = [
         (68, "\u{E710}", "New", HIT_NEW),
         (74, "\u{E8E5}", "Open", HIT_OPEN),
+        (82, "\u{E81C}", "Recent", HIT_RECENT),
         (72, "\u{E74E}", "Save", HIT_SAVE),
         (86, "\u{E792}", "Save As", HIT_SAVEAS),
         (34, "\u{E71F}", "", HIT_ZOUT),
@@ -151,7 +188,7 @@ fn toolbar_btns(word_wrap: bool, find_open: bool) -> [(RECT, &'static str, &'sta
         (84, "\u{E823}", "Time (F5)", HIT_STAMP),
         (72, "\u{E721}", if find_open { "Find *" } else { "Find" }, HIT_FIND),
     ];
-    let mut out = [(RECT { left: 0, top: 0, right: 0, bottom: 0 }, "", "", 0); 9];
+    let mut out = [(RECT { left: 0, top: 0, right: 0, bottom: 0 }, "", "", 0); 10];
     for (i, (w, g, lbl, id)) in defs.into_iter().enumerate() {
         out[i] = (RECT { left: x, top: t, right: x + w, bottom: b }, g, lbl, id);
         x += w + 6;
@@ -451,6 +488,7 @@ unsafe fn load_file(hwnd: HWND, path: PathBuf) {
         if !edit.is_null() {
             SetWindowTextW(edit, wide(&crlf).as_ptr());
         }
+        push_recent(&path);
         STATE.with(|s| {
             let mut s = s.borrow_mut();
             s.path = Some(path);
@@ -847,6 +885,32 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                     s.status_note = "New document".to_string();
                                 });
                                 update_counts_and_title(hwnd);
+                            }
+                            HIT_RECENT => {
+                                if !confirm_discard(hwnd) {
+                                    return 0;
+                                }
+                                let rec = load_recent();
+                                let menu = CreatePopupMenu();
+                                if !menu.is_null() {
+                                    if rec.is_empty() {
+                                        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, wide("No recent files").as_ptr());
+                                    } else {
+                                        for (i, p) in rec.iter().enumerate() {
+                                            let lbl = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.to_string_lossy().to_string());
+                                            AppendMenuW(menu, MF_STRING, i + 1, wide(&lbl).as_ptr());
+                                        }
+                                    }
+                                    let mut pt = POINT { x: r.left, y: r.bottom + 2 };
+                                    ClientToScreen(hwnd, &mut pt);
+                                    SetForegroundWindow(hwnd);
+                                    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0, hwnd, null_mut()) as usize;
+                                    PostMessageW(hwnd, WM_NULL, 0, 0);
+                                    DestroyMenu(menu);
+                                    if cmd > 0 && cmd <= rec.len() {
+                                        load_file(hwnd, rec[cmd - 1].clone());
+                                    }
+                                }
                             }
                             HIT_OPEN => {
                                 if !confirm_discard(hwnd) {
