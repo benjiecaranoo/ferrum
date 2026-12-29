@@ -3083,7 +3083,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                 let mut fs = load_ferrum_settings();
                                 fs.island = !fs.island;
                                 save_ferrum_settings(&fs);
-                                notify_taskbar();
                                 if fs.island { "Ferrum Triple-Island bar enabled" } else { "Ferrum Triple-Island bar disabled" }
                             }
                             CardAction::ToggleDockMode => {
