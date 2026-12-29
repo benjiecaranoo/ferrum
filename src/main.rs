@@ -19,6 +19,7 @@ mod flyout;
 mod glyphs;
 mod icons;
 mod jump;
+mod menu;
 mod mft;
 mod osd;
 mod preview;

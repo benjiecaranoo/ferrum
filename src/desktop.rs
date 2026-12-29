@@ -908,12 +908,7 @@ unsafe fn show_menu(hwnd: HWND, idx: Option<usize>) {
     AppendMenuW(menu, MF_STRING, CMD_NEXT_BG, wide("Next desktop background").as_ptr());
     AppendMenuW(menu, MF_STRING, CMD_TASKBAR_SETTINGS, wide("Taskbar settings").as_ptr());
 
-    let mut pt = POINT { x: 0, y: 0 };
-    GetCursorPos(&mut pt);
-    SetForegroundWindow(hwnd);
-    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, null_mut()) as usize;
-    PostMessageW(hwnd, WM_NULL, 0, 0);
-    DestroyMenu(menu);
+    let cmd = crate::menu::track_popup_menu(hwnd, menu, false) as usize;
 
     let item_info = item_meta;
     let desktop_dir = || {

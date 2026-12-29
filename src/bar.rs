@@ -703,21 +703,8 @@ pub unsafe fn tick_autohide(st: &mut AppState) {
 
 /// Helper to run a popup menu anchored at the cursor and return the chosen ID.
 unsafe fn track_menu(hwnd: HWND, menu: HMENU) -> i32 {
-    let mut pt: POINT = std::mem::zeroed();
-    GetCursorPos(&mut pt);
     MENU_OPEN.store(true, Ordering::Relaxed);
-    SetForegroundWindow(hwnd);
-    let cmd = TrackPopupMenu(
-        menu,
-        TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_LEFTALIGN | TPM_RIGHTBUTTON,
-        pt.x,
-        pt.y,
-        0,
-        hwnd,
-        null_mut(),
-    );
-    PostMessageW(hwnd, WM_NULL, 0, 0);
-    DestroyMenu(menu);
+    let cmd = crate::menu::track_popup_menu(hwnd, menu, true) as i32;
     MENU_OPEN.store(false, Ordering::Relaxed);
     cmd
 }
