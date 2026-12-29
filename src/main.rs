@@ -1445,6 +1445,33 @@ fn main() {
         let _osd_hwnd = osd::create(hinstance);
         with_state(|st| {
             bar::sync_work_area(st);
+            if let Some(primary) = st.bars.first() {
+                extern "system" {
+                    fn SetTaskmanWindow(hwnd: HWND) -> i32;
+                }
+                let _ = SetTaskmanWindow(primary.hwnd);
+            }
+            #[repr(C)]
+            struct MinimizedMetrics {
+                cb_size: u32,
+                i_width: i32,
+                i_horz_gap: i32,
+                i_vert_gap: i32,
+                i_arrange: i32,
+            }
+            let mut mm = MinimizedMetrics {
+                cb_size: std::mem::size_of::<MinimizedMetrics>() as u32,
+                i_width: 154,
+                i_horz_gap: 0,
+                i_vert_gap: 0,
+                i_arrange: 8, // ARW_HIDE: hide minimized stubs instead of drawing them on desktop
+            };
+            let _ = windows_sys::Win32::UI::WindowsAndMessaging::SystemParametersInfoW(
+                0x002C, // SPI_SETMINIMIZEDMETRICS
+                mm.cb_size,
+                &mut mm as *mut MinimizedMetrics as *mut core::ffi::c_void,
+                windows_sys::Win32::UI::WindowsAndMessaging::SPIF_SENDCHANGE,
+            );
             st.preview.hwnd = preview_hwnd;
             st.flyout.hwnd = flyout_hwnd;
             st.start.hwnd = start_hwnd;
