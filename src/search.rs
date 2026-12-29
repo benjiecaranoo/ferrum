@@ -71,6 +71,50 @@ const SETTINGS: &[(&str, &str, &str)] = &[
     ("sign-in", "Sign-in options", "ms-settings:signinoptions"),
 ];
 
+/// Instant Ferrum suite & system commands searchable right from Win+S.
+const COMMANDS: &[(&str, &str, &str, &str)] = &[
+    ("ferrum files", "Ferrum Files", "Open File Explorer", "__FERRUM_FILES__"),
+    ("file explorer", "Ferrum Files", "Open File Explorer", "__FERRUM_FILES__"),
+    ("ferrum tasks", "Ferrum Tasks", "Open Task Manager", "__FERRUM_TASKS__"),
+    ("task manager", "Ferrum Tasks", "Open Task Manager", "__FERRUM_TASKS__"),
+    ("ferrum cleaner", "Ferrum Cleaner", "Clean temp & cache files", "__FERRUM_CLEANER__"),
+    ("disk cleaner", "Ferrum Cleaner", "Clean temp & cache files", "__FERRUM_CLEANER__"),
+    ("screenshot", "Ferrum Snip", "Capture region (Win+Shift+S)", "__FERRUM_SNIP__"),
+    ("snip", "Ferrum Snip", "Capture region (Win+Shift+S)", "__FERRUM_SNIP__"),
+    ("terminal", "Terminal", "Open Windows Terminal", "wt.exe"),
+    ("powershell", "PowerShell", "Open PowerShell", "powershell.exe"),
+    ("cmd", "Command Prompt", "Open cmd.exe", "cmd.exe"),
+    ("control panel", "Control Panel", "Classic Windows settings", "control.exe"),
+    ("recycle bin", "Recycle Bin", "Open deleted items", "shell:RecycleBinFolder"),
+    ("lock", "Lock PC", "Lock Windows session", "__LOCK__"),
+    ("restart", "Restart PC", "Reboot computer", "__RESTART__"),
+    ("shutdown", "Shut down PC", "Power off computer", "__SHUTDOWN__"),
+];
+
+fn looks_like_url(q: &str) -> Option<String> {
+    let s = q.trim();
+    if s.contains(' ') || s.len() < 4 { return None; }
+    if s.starts_with("http://") || s.starts_with("https://") { return Some(s.to_string()); }
+    for tld in [".com", ".org", ".net", ".io", ".dev", ".app", ".gg", ".ai", ".co"] {
+        if s.ends_with(tld) && !s.starts_with('.') { return Some(format!("https://{}", s)); }
+    }
+    None
+}
+
+fn looks_like_path(q: &str) -> Option<String> {
+    let s = q.trim();
+    if (s.len() >= 3 && s.as_bytes()[1] == b':' && (s.as_bytes()[2] == b'\\' || s.as_bytes()[2] == b'/')) || s.starts_with("\\\\") {
+        if Path::new(s).exists() { return Some(s.to_string()); }
+    }
+    None
+}
+
+fn app_score(key: &str, q: &str) -> u8 {
+    if key.starts_with(q) { 0 }
+    else if key.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(q)) { 1 }
+    else { 2 }
+}
+
 pub enum SearchAction {
     None,
     Launch(String),
@@ -507,6 +551,19 @@ unsafe fn build_rows(st: &mut AppState) -> Vec<Row> {
                 section: 0,
             });
         }
+        for (target, label, sub) in [
+            ("__FERRUM_SNIP__", "Ferrum Snip", "Capture region (Win+Shift+S)"),
+            ("__FERRUM_FILES__", "Ferrum Files", "Open File Explorer"),
+            ("__FERRUM_TASKS__", "Ferrum Tasks", "Open Task Manager"),
+            ("__FERRUM_CLEANER__", "Ferrum Cleaner", "Free up disk space"),
+        ] {
+            rows.push(Row {
+                kind: Kind::Setting(target),
+                label: label.to_string(),
+                sub: sub.to_string(),
+                section: 1,
+            });
+        }
         return rows;
     }
 
@@ -520,14 +577,31 @@ unsafe fn build_rows(st: &mut AppState) -> Vec<Row> {
         });
     }
 
-    // Apps: prefix matches first, then any substring match.
+    // Direct URL or local file path detection.
+    if let Some(url) = looks_like_url(&st.search.query) {
+        rows.push(Row {
+            kind: Kind::File(url.clone()),
+            label: format!("Open {}", url),
+            sub: "URL · Browser".to_string(),
+            section: 0,
+        });
+    } else if let Some(path) = looks_like_path(&st.search.query) {
+        rows.push(Row {
+            kind: Kind::File(path.clone()),
+            label: format!("Open {}", path),
+            sub: "Path".to_string(),
+            section: 0,
+        });
+    }
+
+    // Apps: prefix matches first, then word-start, then substring.
     let mut matches: Vec<(u8, usize)> = st
         .start
         .apps
         .iter()
         .enumerate()
         .filter(|(_, a)| a.key.contains(&q))
-        .map(|(i, a)| (if a.key.starts_with(&q) { 0 } else { 1 }, i))
+        .map(|(i, a)| (app_score(&a.key, &q), i))
         .collect();
     matches.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
     for (_, i) in matches.into_iter().take(5) {
@@ -539,10 +613,29 @@ unsafe fn build_rows(st: &mut AppState) -> Vec<Row> {
         });
     }
 
-    // Settings pages.
+    // Ferrum commands & quick actions.
+    let mut cmd_n = 0usize;
+    for (kw, title, sub, target) in COMMANDS {
+        if !kw.contains(q.as_str()) && !title.to_lowercase().contains(q.as_str()) {
+            continue;
+        }
+        if rows.iter().any(|r| matches!(&r.kind, Kind::Setting(u) if *u == *target)) {
+            continue;
+        }
+        rows.push(Row {
+            kind: Kind::Setting(target),
+            label: title.to_string(),
+            sub: sub.to_string(),
+            section: 1,
+        });
+        cmd_n += 1;
+        if cmd_n >= 3 { break; }
+    }
+
+    // Settings pages (match both keyword and display title).
     let mut settings_n = 0usize;
     for (kw, title, uri) in SETTINGS {
-        if !kw.contains(q.as_str()) {
+        if !kw.contains(q.as_str()) && !title.to_lowercase().contains(q.as_str()) {
             continue;
         }
         if rows
@@ -622,7 +715,46 @@ unsafe fn activate(st: &mut AppState, row: &Row) -> SearchAction {
         Kind::Setting(uri) => {
             let uri = uri.to_string();
             hide(st);
-            SearchAction::Launch(uri)
+            match uri.as_str() {
+                "__FERRUM_SNIP__" => {
+                    let ctrl = FindWindowW(wide("TaskbarRustController").as_ptr(), null_mut());
+                    if !ctrl.is_null() {
+                        PostMessageW(ctrl, crate::winkey::WM_WINKEY_SNIP, 0, 0);
+                    }
+                    SearchAction::None
+                }
+                "__FERRUM_FILES__" => std::env::current_exe()
+                    .ok()
+                    .and_then(|e| e.parent().map(|d| d.join("winrust-explorer.exe")))
+                    .filter(|e| e.exists())
+                    .map(|p| SearchAction::Launch(p.to_string_lossy().to_string()))
+                    .unwrap_or(SearchAction::None),
+                "__FERRUM_TASKS__" => std::env::current_exe()
+                    .ok()
+                    .and_then(|e| e.parent().map(|d| d.join("winrust-taskmgr.exe")))
+                    .filter(|e| e.exists())
+                    .map(|p| SearchAction::Launch(p.to_string_lossy().to_string()))
+                    .unwrap_or(SearchAction::None),
+                "__FERRUM_CLEANER__" => std::env::current_exe()
+                    .ok()
+                    .and_then(|e| e.parent().map(|d| d.join("winrust-cleaner.exe")))
+                    .filter(|e| e.exists())
+                    .map(|p| SearchAction::Launch(p.to_string_lossy().to_string()))
+                    .unwrap_or(SearchAction::None),
+                "__LOCK__" => {
+                    let _ = windows_sys::Win32::System::Shutdown::LockWorkStation();
+                    SearchAction::None
+                }
+                "__RESTART__" => {
+                    let _ = std::process::Command::new("shutdown.exe").args(["/r", "/t", "0"]).spawn();
+                    SearchAction::None
+                }
+                "__SHUTDOWN__" => {
+                    let _ = std::process::Command::new("shutdown.exe").args(["/s", "/t", "0"]).spawn();
+                    SearchAction::None
+                }
+                _ => SearchAction::Launch(uri),
+            }
         }
         Kind::File(path) => {
             let path = path.clone();

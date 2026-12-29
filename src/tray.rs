@@ -630,33 +630,65 @@ pub unsafe fn toggle(bar_index: usize) {
 
 /// Fallback menu shown when clicking `^` while `explorer.exe` is not running
 /// (standalone Ferrum shell mode has no `TopLevelWindowForOverflowXamlIsland`).
+/// Lists active running apps (click to focus) plus quick Ferrum tools.
 unsafe fn show_standalone_tray_menu(x: i32, y: i32) {
-    const CMD_TASKS: usize = 1;
-    const CMD_FILES: usize = 2;
-    const CMD_START_EXPLORER: usize = 3;
+    const CMD_SNIP: usize = 1;
+    const CMD_TASKS: usize = 2;
+    const CMD_FILES: usize = 3;
+    const CMD_CLEANER: usize = 4;
+    const CMD_START_EXPLORER: usize = 5;
+    const CMD_TASK_BASE: usize = 100;
 
     let menu = CreatePopupMenu();
     if menu.is_null() {
         return;
     }
-    AppendMenuW(
-        menu,
-        MF_STRING | MF_GRAYED,
-        0,
-        wide("Tray icons need Explorer (low-RAM mode)").as_ptr(),
-    );
-    AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
-    AppendMenuW(menu, MF_STRING, CMD_TASKS, wide("Open Ferrum Tasks").as_ptr());
-    AppendMenuW(menu, MF_STRING, CMD_FILES, wide("Open Ferrum Files").as_ptr());
+    let (owner, running): (HWND, Vec<(HWND, String)>) = with_state(|st| {
+        let own = st.bars.first().map(|b| b.hwnd).unwrap_or(null_mut());
+        let mut seen = Vec::new();
+        for t in &st.tasks {
+            let lbl = if t.title.trim().is_empty() {
+                std::path::Path::new(&t.path)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "App".to_string())
+            } else {
+                let mut s = t.title.clone();
+                if s.chars().count() > 36 {
+                    s = s.chars().take(35).collect::<String>() + "…";
+                }
+                s
+            };
+            seen.push((t.hwnd, lbl));
+            if seen.len() >= 10 {
+                break;
+            }
+        }
+        (own, seen)
+    });
+
+    if !running.is_empty() {
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, wide("Running windows").as_ptr());
+        for (i, (_, lbl)) in running.iter().enumerate() {
+            AppendMenuW(menu, MF_STRING, CMD_TASK_BASE + i, wide(lbl).as_ptr());
+        }
+        AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+    } else {
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, wide("Background tray (low-RAM mode)").as_ptr());
+        AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+    }
+    AppendMenuW(menu, MF_STRING, CMD_SNIP, wide("Ferrum Snip  (Win+Shift+S)").as_ptr());
+    AppendMenuW(menu, MF_STRING, CMD_FILES, wide("Ferrum Files").as_ptr());
+    AppendMenuW(menu, MF_STRING, CMD_TASKS, wide("Ferrum Tasks").as_ptr());
+    AppendMenuW(menu, MF_STRING, CMD_CLEANER, wide("Ferrum Cleaner").as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
     AppendMenuW(
         menu,
         MF_STRING,
         CMD_START_EXPLORER,
-        wide("Start Windows Explorer (tray icons)").as_ptr(),
+        wide("Start Windows Explorer (native tray)").as_ptr(),
     );
 
-    let owner = with_state(|st| st.bars.first().map(|b| b.hwnd).unwrap_or(null_mut()));
     if !owner.is_null() {
         SetForegroundWindow(owner);
     }
@@ -674,19 +706,35 @@ unsafe fn show_standalone_tray_menu(x: i32, y: i32) {
     }
     DestroyMenu(menu);
 
+    let launch_sibling = |name: &str| {
+        if let Some(p) = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join(name)))
+            .filter(|p| p.exists())
+        {
+            let _ = std::process::Command::new(p).spawn();
+        }
+    };
+
     match cmd {
-        CMD_TASKS => {
-            if let Some(p) = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(|d| d.join("winrust-taskmgr.exe")))
-                .filter(|p| p.exists())
-            {
-                let _ = std::process::Command::new(p).spawn();
+        CMD_SNIP => {
+            let ctrl = FindWindowW(wide("TaskbarRustController").as_ptr(), null_mut());
+            if !ctrl.is_null() {
+                PostMessageW(ctrl, crate::winkey::WM_WINKEY_SNIP, 0, 0);
             }
         }
+        CMD_TASKS => launch_sibling("winrust-taskmgr.exe"),
         CMD_FILES => crate::launch_winrust_explorer(),
+        CMD_CLEANER => launch_sibling("winrust-cleaner.exe"),
         CMD_START_EXPLORER => {
             let _ = std::process::Command::new("explorer.exe").spawn();
+        }
+        idx if idx >= CMD_TASK_BASE && idx < CMD_TASK_BASE + running.len() => {
+            let hwnd = running[idx - CMD_TASK_BASE].0;
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+            SetForegroundWindow(hwnd);
         }
         _ => {}
     }
