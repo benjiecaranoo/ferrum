@@ -35,15 +35,17 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     keybd_event, TrackMouseEvent, KEYEVENTF_KEYUP, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
     VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
 };
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::Shell::{
+    ExtractIconExW, SHChangeNotify, ShellExecuteW, SHCNE_ASSOCCHANGED, SHCNF_IDLIST,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_RELOAD_SETTINGS: u32 = 0x8072;
 const CF_UNICODETEXT: u32 = 13;
 const SIDEBAR_W: i32 = 256;
-const CARD_H: i32 = 62;
-const CARD_GAP: i32 = 8;
+const CARD_H: i32 = 58;
+const CARD_GAP: i32 = 7;
 
 const HIT_NONE: i32 = -1;
 const HIT_SEARCH: i32 = -2;
@@ -1272,6 +1274,38 @@ unsafe fn paint(hwnd: HWND) {
 
         RestoreDC(mem, saved);
 
+        // Visible rounded scrollbar thumb when content exceeds viewport
+        let total_cards = vis.len() as i32;
+        let total_h = total_cards * (CARD_H + CARD_GAP)
+            + if s.page == Page::Personalization && s.search.trim().is_empty() {
+                82
+            } else {
+                0
+            };
+        let view_h = (h - 108).max(100);
+        if total_h > view_h {
+            let track_top = 78;
+            let track_h = (h - 36 - track_top).max(40);
+            let thumb_h = ((view_h as f32 / total_h as f32) * track_h as f32)
+                .round()
+                .max(28.0) as i32;
+            let max_scroll = (total_h - view_h).max(1) as f32;
+            let thumb_y =
+                track_top + ((s.scroll as f32 / max_scroll) * (track_h - thumb_h) as f32).round() as i32;
+            round_fill(
+                mem,
+                &RECT {
+                    left: w - 10,
+                    top: thumb_y,
+                    right: w - 5,
+                    bottom: thumb_y + thumb_h,
+                },
+                3,
+                pal.dim,
+                None,
+            );
+        }
+
         // Status note footer
         if !s.status_note.is_empty() {
             draw_text(
@@ -1461,17 +1495,57 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                             CardAction::ToggleDesktopIcons => {
                                 let next = if desktop_icons_shown() { 1 } else { 0 };
                                 reg_write_dword(HKEY_CURRENT_USER, EXPLORER_ADV_KEY, "HideIcons", next);
+                                // Tell Explorer's SHELLDLL_DefView to toggle icons immediately.
+                                let progman = FindWindowW(wide("Progman").as_ptr(), null_mut());
+                                let mut def_view = FindWindowExW(
+                                    progman,
+                                    null_mut(),
+                                    wide("SHELLDLL_DefView").as_ptr(),
+                                    null_mut(),
+                                );
+                                if def_view.is_null() {
+                                    let mut worker = FindWindowExW(
+                                        null_mut(),
+                                        null_mut(),
+                                        wide("WorkerW").as_ptr(),
+                                        null_mut(),
+                                    );
+                                    while !worker.is_null() {
+                                        let cand = FindWindowExW(
+                                            worker,
+                                            null_mut(),
+                                            wide("SHELLDLL_DefView").as_ptr(),
+                                            null_mut(),
+                                        );
+                                        if !cand.is_null() {
+                                            def_view = cand;
+                                            break;
+                                        }
+                                        worker = FindWindowExW(
+                                            null_mut(),
+                                            worker,
+                                            wide("WorkerW").as_ptr(),
+                                            null_mut(),
+                                        );
+                                    }
+                                }
+                                if !def_view.is_null() {
+                                    PostMessageW(def_view, WM_COMMAND, 0x7402, 0);
+                                }
                                 broadcast_setting_change("ShellState");
+                                SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, null_mut(), null_mut());
                                 if next == 0 { "Desktop icons shown" } else { "Desktop icons hidden" }
                             }
                             CardAction::ToggleShowExt => {
                                 let next = if show_ext_enabled() { 1 } else { 0 };
                                 reg_write_dword(HKEY_CURRENT_USER, EXPLORER_ADV_KEY, "HideFileExt", next);
+                                SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, null_mut(), null_mut());
                                 if next == 0 { "File extensions shown" } else { "File extensions hidden" }
                             }
                             CardAction::ToggleShowHidden => {
                                 let next = if show_hidden_enabled() { 2 } else { 1 };
                                 reg_write_dword(HKEY_CURRENT_USER, EXPLORER_ADV_KEY, "Hidden", next);
+                                SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, null_mut(), null_mut());
                                 if next == 1 { "Hidden files shown" } else { "Hidden files hidden" }
                             }
                             CardAction::ToggleAutostart => {
@@ -1669,6 +1743,15 @@ fn main() {
     unsafe {
         let hinst = GetModuleHandleW(null_mut());
         let cls = wide("WinRustSettings");
+        let mut h_lg: HICON = null_mut();
+        let mut h_sm: HICON = null_mut();
+        let _ = ExtractIconExW(
+            wide("C:\\Windows\\System32\\imageres.dll").as_ptr(),
+            109,
+            &mut h_lg,
+            &mut h_sm,
+            1,
+        );
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             style: CS_HREDRAW | CS_VREDRAW,
@@ -1676,12 +1759,12 @@ fn main() {
             cbClsExtra: 0,
             cbWndExtra: 0,
             hInstance: hinst,
-            hIcon: null_mut(),
+            hIcon: h_lg,
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             hbrBackground: null_mut(),
             lpszMenuName: null_mut(),
             lpszClassName: cls.as_ptr(),
-            hIconSm: null_mut(),
+            hIconSm: h_sm,
         };
         RegisterClassExW(&wc);
         let hwnd = CreateWindowExW(

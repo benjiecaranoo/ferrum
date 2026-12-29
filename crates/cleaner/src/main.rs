@@ -542,14 +542,23 @@ fn main() {
     unsafe {
         let hinst = GetModuleHandleW(null_mut());
         let cls = wide("WinRustCleaner");
+        let mut h_lg: HICON = null_mut();
+        let mut h_sm: HICON = null_mut();
+        let _ = windows_sys::Win32::UI::Shell::ExtractIconExW(
+            wide("C:\\Windows\\System32\\cleanmgr.exe").as_ptr(),
+            0,
+            &mut h_lg,
+            &mut h_sm,
+            1,
+        );
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(wnd_proc),
             cbClsExtra: 0, cbWndExtra: 0, hInstance: hinst,
-            hIcon: null_mut(), hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hIcon: h_lg, hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             hbrBackground: null_mut(), lpszMenuName: null_mut(),
-            lpszClassName: cls.as_ptr(), hIconSm: null_mut(),
+            lpszClassName: cls.as_ptr(), hIconSm: h_sm,
         };
         RegisterClassExW(&wc);
         let hwnd = CreateWindowExW(
