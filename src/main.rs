@@ -362,7 +362,7 @@ unsafe extern "system" fn bar_wnd_proc(
                     .map(|i| {
                         matches!(
                             bar::hit_test(&st.bars[i], pt.x, pt.y),
-                            Hover::InlineTray(_) | Hover::Clock | Hover::Bell
+                            Hover::Entry(_) | Hover::InlineTray(_) | Hover::Clock | Hover::Bell
                         )
                     })
                     .unwrap_or(false)
