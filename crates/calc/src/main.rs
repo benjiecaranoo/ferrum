@@ -48,6 +48,8 @@ struct CalcState {
     op: Option<char>,
     fresh: bool,
     hover: i32,
+    history: Vec<(String, String)>,
+    hist_open: bool,
 }
 
 thread_local! {
@@ -58,8 +60,27 @@ thread_local! {
         op: None,
         fresh: true,
         hover: -1,
+        history: Vec::new(),
+        hist_open: false,
     });
 }
+
+fn hist_btn_rect(w: i32) -> RECT {
+    RECT { left: w - 44, top: 8, right: w - 12, bottom: 36 }
+}
+
+fn hist_clear_rect(w: i32, h: i32) -> RECT {
+    RECT { left: w - 44, top: h - 42, right: w - 12, bottom: h - 12 }
+}
+
+fn hist_row_rect(w: i32, idx: usize) -> RECT {
+    let top = 186 + idx as i32 * 52;
+    RECT { left: 12, top, right: w - 12, bottom: top + 46 }
+}
+
+const HIT_HIST_BTN: i32 = 100;
+const HIT_HIST_CLEAR: i32 = 101;
+const HIT_HIST_ROW_BASE: i32 = 200;
 
 fn fmt_num(v: f64) -> String {
     if !v.is_finite() {
@@ -155,15 +176,23 @@ fn press_key(k: &str) {
             }
             "x²" => {
                 if let Ok(v) = s.display.parse::<f64>() {
-                    s.expr = format!("sqr({})", fmt_num(v));
-                    s.display = fmt_num(v * v);
+                    let expr = format!("sqr({})", fmt_num(v));
+                    let res = fmt_num(v * v);
+                    s.expr = expr.clone();
+                    s.display = res.clone();
+                    s.history.insert(0, (expr, res));
+                    s.history.truncate(20);
                     s.fresh = true;
                 }
             }
             "√x" => {
                 if let Ok(v) = s.display.parse::<f64>() {
-                    s.expr = format!("√({})", fmt_num(v));
-                    s.display = fmt_num(if v < 0.0 { f64::NAN } else { v.sqrt() });
+                    let expr = format!("√({})", fmt_num(v));
+                    let res = fmt_num(if v < 0.0 { f64::NAN } else { v.sqrt() });
+                    s.expr = expr.clone();
+                    s.display = res.clone();
+                    s.history.insert(0, (expr, res));
+                    s.history.truncate(20);
                     s.fresh = true;
                 }
             }
@@ -185,8 +214,12 @@ fn press_key(k: &str) {
                 if let (Some(a), Some(op_c)) = (s.acc, s.op) {
                     let b = s.display.parse::<f64>().unwrap_or(0.0);
                     let res = apply_op(a, b, op_c);
-                    s.expr = format!("{} {} {} =", fmt_num(a), op_sym(op_c), fmt_num(b));
-                    s.display = fmt_num(res);
+                    let expr = format!("{} {} {} =", fmt_num(a), op_sym(op_c), fmt_num(b));
+                    let r_str = fmt_num(res);
+                    s.expr = expr.clone();
+                    s.display = r_str.clone();
+                    s.history.insert(0, (expr, r_str));
+                    s.history.truncate(20);
                     s.acc = None;
                     s.op = None;
                     s.fresh = true;
@@ -278,6 +311,7 @@ unsafe fn paint(hwnd: HWND) {
     let f_expr = make_font(14, 400, "Segoe UI Variable Text");
     let f_num = make_font(18, 600, "Segoe UI Variable Text");
     let f_fn = make_font(15, 400, "Segoe UI Variable Text");
+    let f_ic = make_font(14, 400, "Segoe Fluent Icons");
 
     let br = CreateSolidBrush(bg);
     FillRect(mem, &rc, br);
@@ -285,10 +319,30 @@ unsafe fn paint(hwnd: HWND) {
 
     STATE.with(|s| {
         let s = s.borrow();
+        let hb = hist_btn_rect(w);
+        if s.hist_open || s.hover == HIT_HIST_BTN {
+            round_fill(mem, &hb, 6, if s.hover == HIT_HIST_BTN { hov_bg } else { fn_bg });
+        }
+        draw_text(
+            mem,
+            "\u{E81C}",
+            &hb,
+            f_ic,
+            if s.hist_open { accent } else { text },
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+        );
+        draw_text(
+            mem,
+            "Standard",
+            &RECT { left: 16, top: 8, right: w - 52, bottom: 36 },
+            f_fn,
+            text,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+        );
         draw_text(
             mem,
             &s.expr,
-            &RECT { left: 16, top: 24, right: w - 18, bottom: 52 },
+            &RECT { left: 16, top: 36, right: w - 18, bottom: 60 },
             f_expr,
             dim,
             DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS,
@@ -296,41 +350,97 @@ unsafe fn paint(hwnd: HWND) {
         draw_text(
             mem,
             &s.display,
-            &RECT { left: 16, top: 58, right: w - 18, bottom: 128 },
+            &RECT { left: 16, top: 62, right: w - 18, bottom: 132 },
             f_disp,
             text,
             DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS,
         );
 
-        for (i, &lbl) in KEYS.iter().enumerate() {
-            let r = btn_rect(w, h, i);
-            let is_eq = lbl == "=";
-            let is_num = matches!(lbl, "0"|"1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9"|"."|"±");
-            let hov = s.hover == i as i32;
-            let fill = if is_eq {
-                if hov { accent_hov } else { accent }
-            } else if hov {
-                hov_bg
-            } else if is_num {
-                num_bg
-            } else {
-                fn_bg
-            };
-            let fg = if is_eq { rgb(18, 20, 24) } else { text };
-            round_fill(mem, &r, 7, fill);
+        if s.hist_open {
+            let panel = RECT { left: 0, top: 144, right: w, bottom: h };
+            let pbr = CreateSolidBrush(rgb(29, 31, 37));
+            FillRect(mem, &panel, pbr);
+            DeleteObject(pbr as HGDIOBJ);
             draw_text(
                 mem,
-                lbl,
-                &r,
-                if is_num || is_eq { f_num } else { f_fn },
-                fg,
-                DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+                "History",
+                &RECT { left: 16, top: 152, right: w - 16, bottom: 178 },
+                f_fn,
+                text,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT,
             );
+            if s.history.is_empty() {
+                draw_text(
+                    mem,
+                    "There's no history yet",
+                    &RECT { left: 16, top: 200, right: w - 16, bottom: 236 },
+                    f_expr,
+                    dim,
+                    DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+                );
+            } else {
+                for (i, (expr, res)) in s.history.iter().enumerate() {
+                    let rr = hist_row_rect(w, i);
+                    if rr.bottom > h - 46 {
+                        break;
+                    }
+                    if s.hover == HIT_HIST_ROW_BASE + i as i32 {
+                        round_fill(mem, &rr, 6, hov_bg);
+                    }
+                    draw_text(
+                        mem,
+                        expr,
+                        &RECT { left: rr.left + 8, top: rr.top + 3, right: rr.right - 10, bottom: rr.top + 21 },
+                        f_expr,
+                        dim,
+                        DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS,
+                    );
+                    draw_text(
+                        mem,
+                        res,
+                        &RECT { left: rr.left + 8, top: rr.top + 21, right: rr.right - 10, bottom: rr.bottom - 2 },
+                        f_num,
+                        text,
+                        DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS,
+                    );
+                }
+                let cb = hist_clear_rect(w, h);
+                if s.hover == HIT_HIST_CLEAR {
+                    round_fill(mem, &cb, 6, hov_bg);
+                }
+                draw_text(mem, "\u{E74D}", &cb, f_ic, text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            }
+        } else {
+            for (i, &lbl) in KEYS.iter().enumerate() {
+                let r = btn_rect(w, h, i);
+                let is_eq = lbl == "=";
+                let is_num = matches!(lbl, "0"|"1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9"|"."|"±");
+                let hov = s.hover == i as i32;
+                let fill = if is_eq {
+                    if hov { accent_hov } else { accent }
+                } else if hov {
+                    hov_bg
+                } else if is_num {
+                    num_bg
+                } else {
+                    fn_bg
+                };
+                let fg = if is_eq { rgb(18, 20, 24) } else { text };
+                round_fill(mem, &r, 7, fill);
+                draw_text(
+                    mem,
+                    lbl,
+                    &r,
+                    if is_num || is_eq { f_num } else { f_fn },
+                    fg,
+                    DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+                );
+            }
         }
     });
 
     BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
-    for f in [f_disp, f_expr, f_num, f_fn] {
+    for f in [f_disp, f_expr, f_num, f_fn, f_ic] {
         DeleteObject(f as HGDIOBJ);
     }
     SelectObject(mem, old);
@@ -377,13 +487,29 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
-            let mut h = -1;
-            for i in 0..KEYS.len() {
-                if pt_in(&btn_rect(rc.right, rc.bottom, i), x, y) {
-                    h = i as i32;
-                    break;
+            let h = STATE.with(|s| {
+                let s = s.borrow();
+                if pt_in(&hist_btn_rect(rc.right), x, y) {
+                    return HIT_HIST_BTN;
                 }
-            }
+                if s.hist_open {
+                    if !s.history.is_empty() && pt_in(&hist_clear_rect(rc.right, rc.bottom), x, y) {
+                        return HIT_HIST_CLEAR;
+                    }
+                    for i in 0..s.history.len() {
+                        let rr = hist_row_rect(rc.right, i);
+                        if rr.bottom > rc.bottom - 46 { break; }
+                        if pt_in(&rr, x, y) { return HIT_HIST_ROW_BASE + i as i32; }
+                    }
+                    return -1;
+                }
+                for i in 0..KEYS.len() {
+                    if pt_in(&btn_rect(rc.right, rc.bottom, i), x, y) {
+                        return i as i32;
+                    }
+                }
+                -1
+            });
             let changed = STATE.with(|s| {
                 let mut s = s.borrow_mut();
                 if s.hover != h { s.hover = h; true } else { false }
@@ -408,7 +534,45 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
-            if y >= 24 && y <= 136 {
+            if pt_in(&hist_btn_rect(rc.right), x, y) {
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    s.hist_open = !s.hist_open;
+                    s.hover = -1;
+                });
+                InvalidateRect(hwnd, null_mut(), FALSE);
+                return 0;
+            }
+            let hist_open = STATE.with(|s| s.borrow().hist_open);
+            if hist_open {
+                let handled = STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    if !s.history.is_empty() && pt_in(&hist_clear_rect(rc.right, rc.bottom), x, y) {
+                        s.history.clear();
+                        return true;
+                    }
+                    for i in 0..s.history.len() {
+                        let rr = hist_row_rect(rc.right, i);
+                        if rr.bottom > rc.bottom - 46 { break; }
+                        if pt_in(&rr, x, y) {
+                            let (expr, res) = s.history[i].clone();
+                            s.expr = expr;
+                            s.display = res;
+                            s.acc = None;
+                            s.op = None;
+                            s.fresh = true;
+                            s.hist_open = false;
+                            return true;
+                        }
+                    }
+                    false
+                });
+                if handled {
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                }
+                return 0;
+            }
+            if y >= 38 && y <= 136 {
                 copy_display_to_clipboard();
                 InvalidateRect(hwnd, null_mut(), FALSE);
                 return 0;
