@@ -1588,7 +1588,40 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         // Running indicator: macOS glowing dot in dock mode, Win11 pill otherwise.
         if !entry.tasks.is_empty() {
             let cx = (rect.left + rect.right) / 2;
-            if dock_mode {
+            if island_mode {
+                let dot_y = dock_pill.bottom - px(5);
+                let (dot_w, dot_col) = if entry.focused {
+                    (px(18), th.accent_highlight)
+                } else {
+                    (px(6), th.indicator_dim)
+                };
+                let dot_h = px(3).max(2);
+                if entry.focused {
+                    // Soft ambient glow halo behind the active pill
+                    canvas.blend_round_rect(
+                        &RECT {
+                            left: cx - dot_w / 2 - px(4),
+                            top: dot_y - dot_h / 2 - px(2),
+                            right: cx + dot_w / 2 + px(4),
+                            bottom: dot_y + dot_h / 2 + px(2),
+                        },
+                        dot_h + px(2),
+                        th.accent,
+                        0.28,
+                    );
+                }
+                canvas.blend_round_rect(
+                    &RECT {
+                        left: cx - dot_w / 2,
+                        top: dot_y - dot_h / 2,
+                        right: cx + dot_w / 2,
+                        bottom: dot_y + dot_h / 2,
+                    },
+                    dot_h,
+                    dot_col,
+                    1.0,
+                );
+            } else if dock_mode {
                 let dot_w = if entry.focused { px(6) } else { px(4) };
                 let dot_h = px(4).max(3);
                 let dot_y = dock_pill.bottom - px(5);
