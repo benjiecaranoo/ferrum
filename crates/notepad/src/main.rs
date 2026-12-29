@@ -27,9 +27,13 @@ use windows_sys::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW,
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const TOOLBAR_H: i32 = 42;
+const FIND_BAR_H: i32 = 38;
 const STATUS_H: i32 = 28;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const EN_CHANGE: u32 = 0x0300;
+const EM_GETSEL: u32 = 0x00B0;
+const EM_SETSEL: u32 = 0x00B1;
+const EM_SCROLLCARET: u32 = 0x00B7;
 const EM_SETMARGINS: u32 = 0x00D3;
 const EC_LEFTMARGIN: usize = 1;
 const EC_RIGHTMARGIN: usize = 2;
@@ -43,6 +47,9 @@ const HIT_ZOUT: i32 = 5;
 const HIT_ZIN: i32 = 6;
 const HIT_WRAP: i32 = 7;
 const HIT_STAMP: i32 = 8;
+const HIT_FIND: i32 = 9;
+const HIT_FIND_NEXT: i32 = 10;
+const HIT_FIND_CLOSE: i32 = 11;
 const EM_REPLACESEL: u32 = 0x00C2;
 
 fn rgb(r: u8, g: u8, b: u8) -> u32 {
@@ -55,8 +62,11 @@ fn wide(s: &str) -> Vec<u16> {
 
 struct NoteState {
     edit: HWND,
+    find_edit: HWND,
+    find_open: bool,
     edit_font: HFONT,
     edit_bg_brush: HBRUSH,
+    find_bg_brush: HBRUSH,
     font_px: i32,
     path: Option<PathBuf>,
     dirty: bool,
@@ -71,8 +81,11 @@ struct NoteState {
 thread_local! {
     static STATE: RefCell<NoteState> = RefCell::new(NoteState {
         edit: null_mut(),
+        find_edit: null_mut(),
+        find_open: false,
         edit_font: null_mut(),
         edit_bg_brush: null_mut(),
+        find_bg_brush: null_mut(),
         font_px: 15,
         path: None,
         dirty: false,
@@ -85,7 +98,7 @@ thread_local! {
     });
 }
 
-fn toolbar_btns(word_wrap: bool) -> [(RECT, &'static str, &'static str, i32); 8] {
+fn toolbar_btns(word_wrap: bool, find_open: bool) -> [(RECT, &'static str, &'static str, i32); 9] {
     let mut x = 12;
     let t = 6;
     let b = TOOLBAR_H - 6;
@@ -98,13 +111,114 @@ fn toolbar_btns(word_wrap: bool) -> [(RECT, &'static str, &'static str, i32); 8]
         (34, "\u{E8A3}", "", HIT_ZIN),
         (92, "\u{E8FD}", if word_wrap { "Wrap: On" } else { "Wrap: Off" }, HIT_WRAP),
         (84, "\u{E823}", "Time (F5)", HIT_STAMP),
+        (72, "\u{E721}", if find_open { "Find *" } else { "Find" }, HIT_FIND),
     ];
-    let mut out = [(RECT { left: 0, top: 0, right: 0, bottom: 0 }, "", "", 0); 8];
+    let mut out = [(RECT { left: 0, top: 0, right: 0, bottom: 0 }, "", "", 0); 9];
     for (i, (w, g, lbl, id)) in defs.into_iter().enumerate() {
         out[i] = (RECT { left: x, top: t, right: x + w, bottom: b }, g, lbl, id);
         x += w + 6;
     }
     out
+}
+
+fn find_bar_rects(w: i32) -> (RECT, RECT, RECT) {
+    let top = TOOLBAR_H + 6;
+    let bot = TOOLBAR_H + FIND_BAR_H - 6;
+    let r_close = RECT { left: w - 42, top, right: w - 12, bottom: bot };
+    let r_next = RECT { left: w - 110, top, right: w - 48, bottom: bot };
+    let r_inp = RECT { left: 16, top, right: (w - 120).max(160), bottom: bot };
+    (r_inp, r_next, r_close)
+}
+
+unsafe fn layout_children(hwnd: HWND) {
+    let mut rc: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut rc);
+    let w = rc.right - rc.left;
+    let h = rc.bottom - rc.top;
+    let (edit, find_edit, find_open) = STATE.with(|s| {
+        let s = s.borrow();
+        (s.edit, s.find_edit, s.find_open)
+    });
+    let edit_top = TOOLBAR_H + if find_open { FIND_BAR_H } else { 0 };
+    if !find_edit.is_null() {
+        if find_open {
+            let (r_inp, _, _) = find_bar_rects(w);
+            MoveWindow(find_edit, r_inp.left, r_inp.top, r_inp.right - r_inp.left, r_inp.bottom - r_inp.top, 1);
+            ShowWindow(find_edit, SW_SHOW);
+        } else {
+            ShowWindow(find_edit, SW_HIDE);
+        }
+    }
+    if !edit.is_null() {
+        MoveWindow(edit, 0, edit_top, w, (h - edit_top - STATUS_H).max(1), 1);
+    }
+}
+
+unsafe fn toggle_find(hwnd: HWND, open: bool) {
+    STATE.with(|s| s.borrow_mut().find_open = open);
+    layout_children(hwnd);
+    if open {
+        let fe = STATE.with(|s| s.borrow().find_edit);
+        if !fe.is_null() {
+            windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(fe);
+            SendMessageW(fe, EM_SETSEL, 0, -1);
+        }
+    } else {
+        let ed = STATE.with(|s| s.borrow().edit);
+        if !ed.is_null() {
+            windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(ed);
+        }
+    }
+    InvalidateRect(hwnd, null_mut(), FALSE);
+}
+
+unsafe fn find_next_match(hwnd: HWND) {
+    let (edit, find_edit) = STATE.with(|s| (s.borrow().edit, s.borrow().find_edit));
+    if edit.is_null() || find_edit.is_null() {
+        return;
+    }
+    let query = get_edit_text(find_edit);
+    if query.is_empty() {
+        STATE.with(|s| s.borrow_mut().status_note = "Type text to find".to_string());
+        InvalidateRect(hwnd, null_mut(), FALSE);
+        return;
+    }
+    // Use CRLF text so EM_SETSEL character indices match the Win32 EDIT buffer.
+    let len = GetWindowTextLengthW(edit);
+    if len <= 0 {
+        return;
+    }
+    let mut buf = vec![0u16; len as usize + 1];
+    GetWindowTextW(edit, buf.as_mut_ptr(), buf.len() as i32);
+    let hay = String::from_utf16_lossy(&buf[..len as usize]);
+    let hay_l = hay.to_lowercase();
+    let q_l = query.to_lowercase();
+
+    let mut sel_start: u32 = 0;
+    let mut sel_end: u32 = 0;
+    SendMessageW(edit, EM_GETSEL, &mut sel_start as *mut u32 as WPARAM, &mut sel_end as *mut u32 as LPARAM);
+    let byte_start = hay_l
+        .char_indices()
+        .nth(sel_end as usize)
+        .map(|(b, _)| b)
+        .unwrap_or(0);
+
+    let found = hay_l[byte_start..]
+        .find(&q_l)
+        .map(|off| byte_start + off)
+        .or_else(|| hay_l.find(&q_l));
+
+    if let Some(pos_b) = found {
+        let start_u16 = hay_l[..pos_b].encode_utf16().count();
+        let end_u16 = start_u16 + q_l.encode_utf16().count();
+        SendMessageW(edit, EM_SETSEL, start_u16, end_u16 as LPARAM);
+        SendMessageW(edit, EM_SCROLLCARET, 0, 0);
+        windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(edit);
+        STATE.with(|s| s.borrow_mut().status_note = format!("Found '{}'", query));
+    } else {
+        STATE.with(|s| s.borrow_mut().status_note = format!("Not found: '{}'", query));
+    }
+    InvalidateRect(hwnd, null_mut(), FALSE);
 }
 
 fn pt_in(r: &RECT, x: i32, y: i32) -> bool {
@@ -288,17 +402,22 @@ unsafe fn paint(hwnd: HWND) {
     let br_bar = CreateSolidBrush(bar);
     FillRect(hdc, &RECT { left: 0, top: 0, right: w, bottom: TOOLBAR_H }, br_bar);
     FillRect(hdc, &RECT { left: 0, top: h - STATUS_H, right: w, bottom: h }, br_bar);
+    if STATE.with(|s| s.borrow().find_open) {
+        let fb_br = CreateSolidBrush(rgb(29, 31, 37));
+        FillRect(hdc, &RECT { left: 0, top: TOOLBAR_H, right: w, bottom: TOOLBAR_H + FIND_BAR_H }, fb_br);
+        DeleteObject(fb_br as HGDIOBJ);
+    }
     DeleteObject(br_bar as HGDIOBJ);
 
     STATE.with(|s| {
         let s = s.borrow();
-        for (r, glyph, lbl, id) in toolbar_btns(s.word_wrap) {
+        for (r, glyph, lbl, id) in toolbar_btns(s.word_wrap, s.find_open) {
             if s.hover == id {
                 round_fill(hdc, &r, 6, hov);
-            } else if (id == HIT_SAVE && s.dirty) || (id == HIT_WRAP && s.word_wrap) {
+            } else if (id == HIT_SAVE && s.dirty) || (id == HIT_WRAP && s.word_wrap) || (id == HIT_FIND && s.find_open) {
                 round_fill(hdc, &r, 6, card);
             }
-            let fg = if (id == HIT_SAVE && s.dirty) || (id == HIT_WRAP && s.word_wrap) {
+            let fg = if (id == HIT_SAVE && s.dirty) || (id == HIT_WRAP && s.word_wrap) || (id == HIT_FIND && s.find_open) {
                 accent
             } else {
                 text
@@ -309,6 +428,13 @@ unsafe fn paint(hwnd: HWND) {
                 draw_text(hdc, glyph, &RECT { left: r.left + 8, top: r.top, right: r.left + 24, bottom: r.bottom }, f_ic, fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
                 draw_text(hdc, lbl, &RECT { left: r.left + 25, top: r.top, right: r.right - 6, bottom: r.bottom }, f_ui, fg, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
             }
+        }
+        if s.find_open {
+            let (_, r_next, r_close) = find_bar_rects(w);
+            round_fill(hdc, &r_next, 5, if s.hover == HIT_FIND_NEXT { hov } else { accent });
+            draw_text(hdc, "Next", &r_next, f_ui, rgb(18, 20, 24), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            round_fill(hdc, &r_close, 5, if s.hover == HIT_FIND_CLOSE { hov } else { card });
+            draw_text(hdc, "\u{E711}", &r_close, f_ic, text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
         }
         let fname = s
             .path
@@ -365,12 +491,32 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 null_mut(),
             );
             let bg_br = CreateSolidBrush(rgb(24, 25, 29));
+            let find_br = CreateSolidBrush(rgb(38, 41, 48));
+            let find_edit = CreateWindowExW(
+                0,
+                wide("EDIT").as_ptr(),
+                wide("").as_ptr(),
+                WS_CHILD | ES_AUTOHSCROLL as u32,
+                16,
+                TOOLBAR_H + 6,
+                400,
+                26,
+                hwnd,
+                1002 as HMENU,
+                hinst,
+                null_mut(),
+            );
             STATE.with(|s| {
                 let mut s = s.borrow_mut();
                 s.edit = edit;
+                s.find_edit = find_edit;
                 s.edit_bg_brush = bg_br;
+                s.find_bg_brush = find_br;
             });
             apply_edit_font();
+            let ui_f = make_font(13, 400, "Segoe UI Variable Text");
+            SendMessageW(find_edit, WM_SETFONT, ui_f as WPARAM, 1);
+            SendMessageW(find_edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, (8 << 16) | 8);
             SendMessageW(edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, (16 << 16) | 16);
 
             if let Some(arg) = std::env::args().nth(1) {
@@ -383,24 +529,30 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_SIZE => {
-            let w = (lparam & 0xFFFF) as i32;
-            let h = ((lparam >> 16) & 0xFFFF) as i32;
-            let edit = STATE.with(|s| s.borrow().edit);
-            if !edit.is_null() {
-                MoveWindow(edit, 0, TOOLBAR_H, w, (h - TOOLBAR_H - STATUS_H).max(1), 1);
-            }
+            layout_children(hwnd);
             InvalidateRect(hwnd, null_mut(), FALSE);
             0
         }
         WM_CTLCOLOREDIT => {
             let hdc = wparam as HDC;
+            let ctrl = lparam as HWND;
+            let (is_find, e_br, f_br) = STATE.with(|s| {
+                let s = s.borrow();
+                (ctrl == s.find_edit, s.edit_bg_brush, s.find_bg_brush)
+            });
             SetTextColor(hdc, rgb(238, 240, 245));
-            SetBkColor(hdc, rgb(24, 25, 29));
-            STATE.with(|s| s.borrow().edit_bg_brush as LRESULT)
+            if is_find {
+                SetBkColor(hdc, rgb(38, 41, 48));
+                f_br as LRESULT
+            } else {
+                SetBkColor(hdc, rgb(24, 25, 29));
+                e_br as LRESULT
+            }
         }
         WM_COMMAND => {
+            let id = (wparam & 0xFFFF) as usize;
             let code = ((wparam >> 16) & 0xFFFF) as u32;
-            if code == EN_CHANGE {
+            if id == 1001 && code == EN_CHANGE {
                 STATE.with(|s| {
                     let mut s = s.borrow_mut();
                     s.dirty = true;
@@ -429,13 +581,22 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut h = HIT_NONE;
+            let (wrap, find_open) = STATE.with(|s| (s.borrow().word_wrap, s.borrow().find_open));
             if y < TOOLBAR_H {
-                let wrap = STATE.with(|s| s.borrow().word_wrap);
-                for (r, _, _, id) in toolbar_btns(wrap) {
+                for (r, _, _, id) in toolbar_btns(wrap, find_open) {
                     if pt_in(&r, x, y) {
                         h = id;
                         break;
                     }
+                }
+            } else if find_open && y < TOOLBAR_H + FIND_BAR_H {
+                let mut rc: RECT = std::mem::zeroed();
+                GetClientRect(hwnd, &mut rc);
+                let (_, r_next, r_close) = find_bar_rects(rc.right - rc.left);
+                if pt_in(&r_next, x, y) {
+                    h = HIT_FIND_NEXT;
+                } else if pt_in(&r_close, x, y) {
+                    h = HIT_FIND_CLOSE;
                 }
             }
             let changed = STATE.with(|s| {
@@ -466,8 +627,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             if y < TOOLBAR_H {
-                let wrap = STATE.with(|s| s.borrow().word_wrap);
-                for (r, _, _, id) in toolbar_btns(wrap) {
+                let (wrap, find_open) = STATE.with(|s| (s.borrow().word_wrap, s.borrow().find_open));
+                for (r, _, _, id) in toolbar_btns(wrap, find_open) {
                     if pt_in(&r, x, y) {
                         match id {
                             HIT_NEW => {
@@ -537,6 +698,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                 SendMessageW(new_edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, (16 << 16) | 16);
                                 InvalidateRect(hwnd, null_mut(), FALSE);
                             }
+                            HIT_FIND => {
+                                let open = STATE.with(|s| !s.borrow().find_open);
+                                toggle_find(hwnd, open);
+                            }
                             HIT_STAMP => {
                                 let edit = STATE.with(|s| s.borrow().edit);
                                 let mut st: SYSTEMTIME = std::mem::zeroed();
@@ -553,6 +718,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         }
                         return 0;
                     }
+                }
+            } else if STATE.with(|s| s.borrow().find_open) && y < TOOLBAR_H + FIND_BAR_H {
+                let mut rc: RECT = std::mem::zeroed();
+                GetClientRect(hwnd, &mut rc);
+                let (_, r_next, r_close) = find_bar_rects(rc.right - rc.left);
+                if pt_in(&r_next, x, y) {
+                    find_next_match(hwnd);
+                } else if pt_in(&r_close, x, y) {
+                    toggle_find(hwnd, false);
                 }
             }
             0
@@ -636,7 +810,24 @@ fn main() {
                         continue;
                     }
                     let ctrl = (GetKeyState(0x11) as u16 & 0x8000) != 0;
+                    if vk == 0x1B && STATE.with(|s| s.borrow().find_open) {
+                        toggle_find(hwnd, false);
+                        continue;
+                    }
+                    if vk == 0x72 && STATE.with(|s| s.borrow().find_open) {
+                        // F3: find next
+                        find_next_match(hwnd);
+                        continue;
+                    }
+                    if vk == 0x0D && msg.hwnd == STATE.with(|s| s.borrow().find_edit) {
+                        find_next_match(hwnd);
+                        continue;
+                    }
                     if ctrl {
+                        if vk == b'F' as u16 {
+                            toggle_find(hwnd, true);
+                            continue;
+                        }
                         if vk == b'S' as u16 {
                             save_file(hwnd, false);
                             continue;
