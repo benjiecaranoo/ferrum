@@ -1511,20 +1511,7 @@ unsafe fn app_context_menu(hwnd: HWND, name: &str, path: &str) {
     AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
     AppendMenuW(menu, MF_STRING, 4, wide("Uninstall").as_ptr());
 
-    let mut pt: POINT = std::mem::zeroed();
-    GetCursorPos(&mut pt);
-    SetForegroundWindow(hwnd);
-    let cmd = TrackPopupMenu(
-        menu,
-        TPM_RETURNCMD | TPM_RIGHTBUTTON,
-        pt.x,
-        pt.y,
-        0,
-        hwnd,
-        std::ptr::null(),
-    );
-    PostMessageW(hwnd, WM_NULL, 0, 0);
-    DestroyMenu(menu);
+    let cmd = crate::menu::track_popup_menu(hwnd, menu, false) as i32;
 
     match cmd as usize {
         1 => {
@@ -1580,20 +1567,7 @@ unsafe fn recent_context_menu(hwnd: HWND, path: &str) {
     }
     AppendMenuW(menu, MF_STRING, 1, wide("Open").as_ptr());
     AppendMenuW(menu, MF_STRING, 2, wide("Open file location").as_ptr());
-    let mut pt: POINT = std::mem::zeroed();
-    GetCursorPos(&mut pt);
-    SetForegroundWindow(hwnd);
-    let cmd = TrackPopupMenu(
-        menu,
-        TPM_RETURNCMD | TPM_RIGHTBUTTON,
-        pt.x,
-        pt.y,
-        0,
-        hwnd,
-        std::ptr::null(),
-    );
-    PostMessageW(hwnd, WM_NULL, 0, 0);
-    DestroyMenu(menu);
+    let cmd = crate::menu::track_popup_menu(hwnd, menu, false) as i32;
 
     match cmd as usize {
         1 => {
@@ -1625,20 +1599,7 @@ unsafe fn profile_menu(hwnd: HWND) {
     AppendMenuW(menu, MF_STRING, 3, w_signout.as_ptr());
     AppendMenuW(menu, MF_STRING, 4, w_switch.as_ptr());
 
-    let mut pt: POINT = std::mem::zeroed();
-    GetCursorPos(&mut pt);
-    SetForegroundWindow(hwnd);
-    let cmd = TrackPopupMenu(
-        menu,
-        TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_LEFTALIGN | TPM_RIGHTBUTTON,
-        pt.x,
-        pt.y,
-        0,
-        hwnd,
-        null_mut(),
-    );
-    PostMessageW(hwnd, WM_NULL, 0, 0);
-    DestroyMenu(menu);
+    let cmd = crate::menu::track_popup_menu(hwnd, menu, true) as i32;
 
     match cmd {
         1 => {
@@ -1713,20 +1674,7 @@ unsafe fn power_menu(hwnd: HWND) {
     AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
     AppendMenuW(menu, MF_STRING, 4, wide("Lock").as_ptr());
     AppendMenuW(menu, MF_STRING, 5, wide("Sign out").as_ptr());
-    let mut pt: POINT = std::mem::zeroed();
-    GetCursorPos(&mut pt);
-    SetForegroundWindow(hwnd);
-    let cmd = TrackPopupMenu(
-        menu,
-        TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN,
-        pt.x,
-        pt.y,
-        0,
-        hwnd,
-        std::ptr::null(),
-    );
-    PostMessageW(hwnd, WM_NULL, 0, 0);
-    DestroyMenu(menu);
+    let cmd = crate::menu::track_popup_menu(hwnd, menu, true) as i32;
     if cmd == 0 {
         return;
     }

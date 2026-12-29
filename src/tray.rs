@@ -721,22 +721,8 @@ unsafe fn show_standalone_tray_menu(x: i32, y: i32) {
         wide("Start Windows Explorer (native tray)").as_ptr(),
     );
 
-    if !owner.is_null() {
-        SetForegroundWindow(owner);
-    }
-    let cmd = TrackPopupMenu(
-        menu,
-        TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_CENTERALIGN,
-        x,
-        y - 6,
-        0,
-        owner,
-        null_mut(),
-    ) as usize;
-    if !owner.is_null() {
-        PostMessageW(owner, WM_NULL, 0, 0);
-    }
-    DestroyMenu(menu);
+    let _ = (x, y);
+    let cmd = crate::menu::track_popup_menu(owner, menu, true) as usize;
 
     let launch_sibling = |name: &str| {
         if let Some(p) = std::env::current_exe()

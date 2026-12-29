@@ -509,24 +509,7 @@ pub unsafe fn show_winx_menu(owner: HWND) {
     AppendMenuW(menu, MF_STRING, ID_RESTART, wide("Restart").as_ptr());
     AppendMenuW(menu, MF_STRING, ID_SHUTDOWN, wide("Shut down").as_ptr());
 
-    let mut wa: RECT = std::mem::zeroed();
-    SystemParametersInfoW(
-        SPI_GETWORKAREA,
-        0,
-        &mut wa as *mut RECT as *mut core::ffi::c_void,
-        0,
-    );
-    SetForegroundWindow(owner);
-    let cmd = TrackPopupMenu(
-        menu,
-        TPM_RETURNCMD | TPM_LEFTALIGN | TPM_BOTTOMALIGN,
-        wa.left + 12,
-        wa.bottom - 6,
-        0,
-        owner,
-        null_mut(),
-    ) as usize;
-    DestroyMenu(menu);
+    let cmd = crate::menu::track_popup_menu(owner, menu, true) as usize;
 
     let sh = |verb: &str, exe: &str, args: &str| {
         let wa = if args.is_empty() { None } else { Some(wide(args)) };
