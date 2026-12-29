@@ -191,7 +191,7 @@ unsafe extern "system" fn tip_wnd_proc(
                 let th = crate::theme::current();
                 let bg = if th.light { rgb(249, 249, 249) } else { rgb(44, 44, 44) };
                 canvas.blend_round_rect(&rc, 5, bg, 1.0);
-                canvas.stroke_round_rect_aa(&rc, 5, th.bar_top_border, 0.16);
+                canvas.stroke_round_rect_aa(&rc, 5, rgb(198, 108, 62), 0.38);
                 let text = tip_store().lock().map(|g| g.clone()).unwrap_or_default();
                 let font = CreateFontW(
                     -12,
@@ -1404,25 +1404,27 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         RECT { left: 0, top: 0, right: 0, bottom: 0 }
     };
     if island_mode {
-        // Refined Apple Liquid Glass: airy crystal-clear frosted body with a
-        // cool subtle glass wash, true full-capsule curvature, and a delicate
-        // razor-thin optical rim (no boxy horizontal step lines).
-        let ice = crate::util::rgb(242, 246, 255);
-        let base_rim_a = if th.light { 0.42 } else { 0.22 };
-        let hov_rim_a = if th.light { 0.56 } else { 0.34 };
-        let wash_a = if th.light { 0.18 } else { 0.08 };
+        // Ferrum Forged-Rust Glass: warm brushed-iron sheen + oxidized
+        // copper/rust anti-aliased capsule rim (brightens softly on hover).
+        let rust = crate::util::rgb(198, 108, 62);
+        let rust_hov = crate::util::rgb(228, 134, 78);
+        let sheen = crate::util::rgb(245, 200, 170);
+        let base_rim_a = if th.light { 0.48 } else { 0.38 };
+        let hov_rim_a = if th.light { 0.68 } else { 0.58 };
+        let wash_a = if th.light { 0.08 } else { 0.04 };
         let cur_hov = st.bars[index].hover;
         let left_hov = matches!(cur_hov, Hover::Start | Hover::Search | Hover::TaskView);
         let center_hov = matches!(cur_hov, Hover::Entry(_));
         let right_hov = matches!(cur_hov, Hover::Chevron | Hover::InlineTray(_) | Hover::Quick | Hover::Clock | Hover::Bell);
         for (isl, is_h) in [(&left_island, left_hov), (&dock_pill, center_hov), (&right_island, right_hov)] {
-            canvas.blend_round_rect(isl, px(20), ice, if is_h { wash_a + 0.03 } else { wash_a });
-            canvas.stroke_round_rect_aa(isl, px(20), ice, if is_h { hov_rim_a } else { base_rim_a });
+            canvas.blend_round_rect(isl, px(20), sheen, if is_h { wash_a + 0.03 } else { wash_a });
+            canvas.stroke_round_rect_aa(isl, px(20), if is_h { rust_hov } else { rust }, if is_h { hov_rim_a } else { base_rim_a });
         }
     } else if dock_mode {
-        // macOS Floating Dock glass capsule rim + subtle vertical divider
-        let rim_a = if th.light { 0.22 } else { 0.16 };
-        canvas.stroke_round_rect_aa(&dock_pill, px(16), th.bar_top_border, rim_a);
+        // macOS Floating Dock forged-rust capsule rim + subtle vertical divider
+        let rust = crate::util::rgb(198, 108, 62);
+        let rim_a = if th.light { 0.46 } else { 0.38 };
+        canvas.stroke_round_rect_aa(&dock_pill, px(16), rust, rim_a);
         let div_x = st.bars[index].chevron_rect.left - px(7);
         if div_x > dock_pill.left + px(20) && div_x < dock_pill.right - px(20) {
             canvas.blend_vline(

@@ -437,6 +437,14 @@ pub unsafe fn round_window_smooth(hwnd: HWND, small: bool) {
         &pref as *const u32 as *const _,
         std::mem::size_of::<u32>() as u32,
     );
+    // Ferrum forged-rust hairline border (COLORREF 0x00BBGGRR for rgb(168, 88, 48)).
+    let rust_border: u32 = 0x003058A8;
+    let _ = windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+        hwnd,
+        34, // DWMWA_BORDER_COLOR
+        &rust_border as *const u32 as *const _,
+        std::mem::size_of::<u32>() as u32,
+    );
 }
 
 /// True when an 802.11 adapter is connected, so the tray should show Wi-Fi

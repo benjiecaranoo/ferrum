@@ -427,7 +427,7 @@ unsafe fn create_popup_window(
     x: i32,
     y: i32,
     bottom_align: bool,
-    th: Theme,
+    _th: Theme,
 ) -> Option<PopupLevel> {
     static REGISTERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let hinst = GetModuleHandleW(null_mut());
@@ -491,7 +491,7 @@ unsafe fn create_popup_window(
         &round_pref as *const u32 as *const _,
         std::mem::size_of::<u32>() as u32,
     );
-    let bcol = th.divider;
+    let bcol: u32 = 0x003058A8; // Ferrum forged-rust border rgb(168, 88, 48)
     let _ = DwmSetWindowAttribute(
         hwnd,
         34,

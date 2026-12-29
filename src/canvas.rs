@@ -447,13 +447,14 @@ impl Canvas {
         } else {
             crate::util::fill_panel(self.dc, rect, th.panel_bg);
         }
-        // Refined Apple Liquid Glass surface: subtle cool-ice wash + razor-thin
-        // optical rounded rim matching the Triple-Island taskbar and Mica panels.
-        let ice = rgb(242, 246, 255);
-        let wash_a = if th.light { 0.14 } else { 0.045 };
-        self.blend_round_rect(rect, corner, ice, wash_a);
-        let rim_a = if th.light { 0.36 } else { 0.22 };
-        self.stroke_round_rect_aa(rect, corner, ice, rim_a);
+        // Ferrum forged-rust glass surface: subtle warm-iron sheen + oxidized
+        // copper/rust anti-aliased rim matching the suite aesthetic.
+        let rust = rgb(198, 108, 62);
+        let sheen = rgb(245, 200, 170);
+        let wash_a = if th.light { 0.06 } else { 0.035 };
+        self.blend_round_rect(rect, corner, sheen, wash_a);
+        let rim_a = if th.light { 0.42 } else { 0.36 };
+        self.stroke_round_rect_aa(rect, corner, rust, rim_a);
     }
 
     /// Paint a Windows 11 **Mica** surface: an almost opaque panel with a
@@ -478,13 +479,14 @@ impl Canvas {
                 self.blend_px(x, y, r, g, b, 1.0);
             }
         }
-        // Refined Apple Liquid Glass surface: subtle cool-ice wash + razor-thin
-        // optical rounded rim matching the Triple-Island taskbar.
-        let ice = rgb(242, 246, 255);
-        let wash_a = if th.light { 0.14 } else { 0.045 };
-        self.blend_round_rect(rect, corner, ice, wash_a);
-        let rim_a = if th.light { 0.36 } else { 0.20 };
-        self.stroke_round_rect_aa(rect, corner, ice, rim_a);
+        // Ferrum forged-rust Mica surface: subtle warm-iron sheen + oxidized
+        // copper/rust anti-aliased rim.
+        let rust = rgb(198, 108, 62);
+        let sheen = rgb(245, 200, 170);
+        let wash_a = if th.light { 0.06 } else { 0.035 };
+        self.blend_round_rect(rect, corner, sheen, wash_a);
+        let rim_a = if th.light { 0.42 } else { 0.36 };
+        self.stroke_round_rect_aa(rect, corner, rust, rim_a);
     }
 
     /// Push the canvas onto the screen at the given window position.

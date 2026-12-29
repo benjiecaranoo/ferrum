@@ -1049,15 +1049,16 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     };
     let dc = canvas.dc;
     let th = crate::theme::current();
-    let ice = rgb(242, 246, 255);
+    let rust = rgb(198, 108, 62);
+    let rust_hov = rgb(228, 134, 78);
 
     let font = make_font(9, dpi, 400, "Segoe UI Variable Text");
-    let font_header = make_font(10, dpi, 600, "Segoe UI Variable Display");
-    let font_icon = make_font(10, dpi, 400, "Segoe Fluent Icons");
+    let font_header = make_font(10, dpi, 700, "Segoe UI Variable Display");
+    let font_icon = make_font(11, dpi, 400, "Segoe Fluent Icons");
 
     canvas.paint_mica_panel(&client, px(12));
 
-    // Header: app icon inside a soft glass tile + crisp title + hairline divider.
+    // Header: app icon inside a forged-rust glass badge + crisp title + hairline.
     let hdr = lay.header;
     let tile_sz = px(30);
     let tile_x = px(12);
@@ -1068,8 +1069,8 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         right: tile_x + tile_sz,
         bottom: tile_y + tile_sz,
     };
-    canvas.blend_round_rect(&tile_r, px(8), ice, if th.light { 0.45 } else { 0.08 });
-    canvas.stroke_round_rect_aa(&tile_r, px(8), ice, if th.light { 0.35 } else { 0.16 });
+    canvas.blend_round_rect(&tile_r, px(8), rust, if th.light { 0.14 } else { 0.12 });
+    canvas.stroke_round_rect_aa(&tile_r, px(8), rust, if th.light { 0.48 } else { 0.42 });
     if let Some(icon) = &st.jump.icon {
         let size = px(20);
         let pixels = icon.bitmap(size);
@@ -1095,21 +1096,21 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
     );
     canvas.blend_hline(
-        px(14),
-        width - px(14),
+        px(12),
+        width - px(12),
         hdr.bottom - 1,
-        ice,
-        if th.light { 0.36 } else { 0.12 },
+        rust,
+        if th.light { 0.32 } else { 0.24 },
     );
 
-    // Optical hairline group dividers.
+    // Optical forged-rust hairline group dividers.
     for d in &lay.dividers {
         canvas.blend_hline(
             d.left,
             d.right,
             d.top,
-            ice,
-            if th.light { 0.32 } else { 0.10 },
+            rust,
+            if th.light { 0.28 } else { 0.20 },
         );
     }
 
@@ -1130,21 +1131,19 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             };
             let hov_fill = if is_close {
                 rgb(232, 72, 85)
-            } else if th.light {
-                rgb(255, 255, 255)
             } else {
-                ice
+                rust_hov
             };
             let hov_a = if is_close {
                 0.22
             } else if th.light {
-                0.55
+                0.18
             } else {
-                0.12
+                0.16
             };
-            let rim_col = if is_close { rgb(255, 110, 120) } else { ice };
+            let rim_col = if is_close { rgb(255, 110, 120) } else { rust_hov };
             canvas.blend_round_rect(&inset, px(7), hov_fill, hov_a);
-            canvas.stroke_round_rect_aa(&inset, px(7), rim_col, if is_close { 0.38 } else { 0.22 });
+            canvas.stroke_round_rect_aa(&inset, px(7), rim_col, if is_close { 0.42 } else { 0.36 });
         }
         if let Some(icon) = &row.icon {
             let size = px(16);
