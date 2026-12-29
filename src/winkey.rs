@@ -53,6 +53,10 @@ pub const WM_WINKEY_CLIP: u32 = WM_APP + 0x6F;
 pub const WM_WINKEY_WINX: u32 = WM_APP + 0x73;
 /// Posted when Win+. is pressed: opens Ferrum Emoji Picker.
 pub const WM_WINKEY_EMOJI: u32 = WM_APP + 0x74;
+/// Posted on Win+Ctrl+D / Win+Ctrl+Left / Win+Ctrl+Right for Virtual Desktops.
+pub const WM_WINKEY_VDESK_NEW: u32 = WM_APP + 0x75;
+pub const WM_WINKEY_VDESK_PREV: u32 = WM_APP + 0x76;
+pub const WM_WINKEY_VDESK_NEXT: u32 = WM_APP + 0x77;
 
 /// Virtual-key code of the S key, a Win shortcut we claim.
 const VK_S_CODE: u32 = 0x53;
@@ -124,6 +128,14 @@ fn shift_only_held() -> bool {
             || down(VK_RSHIFT)
             || down(VK_SHIFT);
         shift && !down(VK_CONTROL) && !down(VK_MENU)
+    }
+}
+
+fn ctrl_only_held() -> bool {
+    unsafe {
+        let down = |vk: u16| (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0;
+        let ctrl = down(VK_LCONTROL) || down(VK_RCONTROL) || down(VK_CONTROL);
+        ctrl && !down(VK_SHIFT) && !down(VK_MENU)
     }
 }
 
@@ -316,9 +328,28 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 {
                     return 1;
                 }
-                // Let Shift stay neutral so Win+Shift+S isn't poisoned before S arrives.
-                if vk == VK_LSHIFT as u32 || vk == VK_RSHIFT as u32 || vk == VK_SHIFT as u32 {
+                // Let Shift/Ctrl stay neutral so Win+Shift+S and Win+Ctrl+D/Arrows work cleanly.
+                if vk == VK_LSHIFT as u32
+                    || vk == VK_RSHIFT as u32
+                    || vk == VK_SHIFT as u32
+                    || vk == VK_LCONTROL as u32
+                    || vk == VK_RCONTROL as u32
+                    || vk == VK_CONTROL as u32
+                {
                     return CallNextHookEx(null_mut(), code, wparam, lparam);
+                }
+                if ctrl_only_held() && matches!(vk, VK_D_CODE | VK_LEFT_CODE | VK_RIGHT_CODE) {
+                    COMBO.store(true, Ordering::Relaxed);
+                    let target = TARGET.load(Ordering::Relaxed);
+                    if target != 0 {
+                        let msg = match vk {
+                            VK_D_CODE => WM_WINKEY_VDESK_NEW,
+                            VK_LEFT_CODE => WM_WINKEY_VDESK_PREV,
+                            _ => WM_WINKEY_VDESK_NEXT,
+                        };
+                        PostMessageW(target as HWND, msg, 0, 0);
+                    }
+                    return 1;
                 }
                 if vk == VK_S_CODE && !COMBO.load(Ordering::Relaxed) && shift_only_held() {
                     WIN_SNIP.store(true, Ordering::Relaxed);

@@ -757,6 +757,27 @@ unsafe extern "system" fn controller_wnd_proc(
             clip::toggle_emoji();
             0
         }
+        winkey::WM_WINKEY_VDESK_NEW => {
+            let ran = state::try_with_state(|st| taskview::new_desktop(st));
+            if ran.is_some() {
+                render_bars();
+            }
+            0
+        }
+        winkey::WM_WINKEY_VDESK_PREV => {
+            let ran = state::try_with_state(|st| taskview::step_desktop(st, -1));
+            if ran.is_some() {
+                render_bars();
+            }
+            0
+        }
+        winkey::WM_WINKEY_VDESK_NEXT => {
+            let ran = state::try_with_state(|st| taskview::step_desktop(st, 1));
+            if ran.is_some() {
+                render_bars();
+            }
+            0
+        }
         winkey::WM_WINKEY_WINX => {
             run::show_winx_menu(hwnd);
             0
@@ -1475,5 +1496,6 @@ fn main() {
             DispatchMessageW(&msg);
         }
         winkey::uninstall();
+        taskview::restore_all_desktops();
     }
 }

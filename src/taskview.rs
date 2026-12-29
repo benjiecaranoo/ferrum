@@ -4,6 +4,8 @@
 //! close the window, or drive the grid from the keyboard (arrows/Tab, Enter,
 //! Esc).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::*;
@@ -20,6 +22,163 @@ use crate::util::*;
 /// Height of the title strip under each thumbnail, at 100% DPI.
 const TITLE_H: f64 = 40.0;
 const WM_MOUSELEAVE: u32 = 0x02A3;
+
+struct VDeskState {
+    count: usize,
+    active: usize,
+    hidden: HashMap<usize, Vec<usize>>,
+    hover: i32, // -1 = none, 0..8 = desk, 100 = +New, 200..208 = close desk
+}
+
+thread_local! {
+    static VDESK: RefCell<VDeskState> = RefCell::new(VDeskState {
+        count: 1,
+        active: 0,
+        hidden: HashMap::new(),
+        hover: -1,
+    });
+}
+
+fn desk_strip_rects(w: i32, h: i32, scale: f64, count: usize) -> (Vec<RECT>, RECT) {
+    let px = |v: f64| -> i32 { (v * scale).round() as i32 };
+    let cw = px(136.0);
+    let ch = px(48.0);
+    let gap = px(12.0);
+    let new_w = px(136.0);
+    let total_w = count as i32 * cw + count as i32 * gap + new_w;
+    let start_x = ((w - total_w) / 2).max(px(16.0));
+    let top = h - px(74.0);
+    let mut desks = Vec::with_capacity(count);
+    for i in 0..count {
+        let l = start_x + i as i32 * (cw + gap);
+        desks.push(RECT { left: l, top, right: l + cw, bottom: top + ch });
+    }
+    let nl = start_x + count as i32 * (cw + gap);
+    let new_r = RECT { left: nl, top, right: nl + new_w, bottom: top + ch };
+    (desks, new_r)
+}
+
+fn desk_close_rect(r: &RECT, scale: f64) -> RECT {
+    let s = (20.0 * scale).round() as i32;
+    let p = (6.0 * scale).round() as i32;
+    RECT { left: r.right - p - s, top: r.top + p, right: r.right - p, bottom: r.top + p + s }
+}
+
+pub unsafe fn switch_desktop(st: &mut AppState, target: usize) {
+    let (old, count) = VDESK.with(|v| {
+        let v = v.borrow();
+        (v.active, v.count)
+    });
+    if target >= count || target == old {
+        return;
+    }
+    let cur_hwnds: Vec<usize> = st
+        .tasks
+        .iter()
+        .map(|t| t.hwnd as usize)
+        .filter(|&h| h != 0 && IsWindow(h as HWND) != 0 && IsWindowVisible(h as HWND) != 0)
+        .collect();
+    for &h in &cur_hwnds {
+        ShowWindow(h as HWND, SW_HIDE);
+    }
+    let to_show: Vec<usize> = VDESK.with(|v| {
+        let mut v = v.borrow_mut();
+        v.hidden.insert(old, cur_hwnds);
+        v.active = target;
+        v.hidden.remove(&target).unwrap_or_default()
+    });
+    for h in to_show {
+        if h != 0 && IsWindow(h as HWND) != 0 {
+            ShowWindow(h as HWND, SW_SHOWNA);
+        }
+    }
+    if st.taskview.visible {
+        refresh(st);
+    }
+}
+
+pub unsafe fn new_desktop(st: &mut AppState) {
+    let next_idx = VDESK.with(|v| {
+        let mut v = v.borrow_mut();
+        if v.count >= 8 {
+            return None;
+        }
+        let idx = v.count;
+        v.count += 1;
+        Some(idx)
+    });
+    if let Some(idx) = next_idx {
+        switch_desktop(st, idx);
+    }
+}
+
+pub unsafe fn step_desktop(st: &mut AppState, delta: isize) {
+    let target = VDESK.with(|v| {
+        let v = v.borrow();
+        if v.count <= 1 {
+            return None;
+        }
+        let next = (v.active as isize + delta).clamp(0, v.count as isize - 1) as usize;
+        if next != v.active { Some(next) } else { None }
+    });
+    if let Some(t) = target {
+        switch_desktop(st, t);
+    }
+}
+
+unsafe fn close_desktop(st: &mut AppState, idx: usize) {
+    let can_close = VDESK.with(|v| v.borrow().count > 1 && idx < v.borrow().count);
+    if !can_close {
+        return;
+    }
+    let active = VDESK.with(|v| v.borrow().active);
+    if active == idx {
+        let fallback = if idx > 0 { idx - 1 } else { 1 };
+        switch_desktop(st, fallback);
+    }
+    let rescued: Vec<usize> = VDESK.with(|v| {
+        let mut v = v.borrow_mut();
+        let list = v.hidden.remove(&idx).unwrap_or_default();
+        let mut new_hidden = HashMap::new();
+        for (k, val) in v.hidden.drain() {
+            let nk = if k > idx { k - 1 } else { k };
+            new_hidden.insert(nk, val);
+        }
+        v.hidden = new_hidden;
+        if v.active > idx {
+            v.active -= 1;
+        }
+        v.count -= 1;
+        list
+    });
+    for h in rescued {
+        if h != 0 && IsWindow(h as HWND) != 0 {
+            ShowWindow(h as HWND, SW_SHOWNA);
+        }
+    }
+    if st.taskview.visible {
+        refresh(st);
+    }
+}
+
+/// Restore every window hidden on inactive virtual desktops (called on shutdown).
+pub unsafe fn restore_all_desktops() {
+    let all: Vec<usize> = VDESK.with(|v| {
+        let mut v = v.borrow_mut();
+        let mut out = Vec::new();
+        for (_, list) in v.hidden.drain() {
+            out.extend(list);
+        }
+        v.active = 0;
+        v.count = 1;
+        out
+    });
+    for h in all {
+        if h != 0 && IsWindow(h as HWND) != 0 {
+            ShowWindow(h as HWND, SW_SHOWNA);
+        }
+    }
+}
 
 pub unsafe fn create(hinstance: HINSTANCE) -> HWND {
     let class_name = wide("TaskbarRustTaskView");
@@ -376,7 +535,7 @@ fn build_layout(hwnds: &[HWND], w: i32, h: i32, scale: f64) -> (Vec<TaskViewCard
     // so the grid gets nearly the whole panel.
     let header_h = px(24.0);
     let margin_x = px(56.0);
-    let margin_bottom = px(52.0);
+    let margin_bottom = px(108.0);
     let gap = px(24.0);
     let title = title_h(scale);
     let avail_w = (w - margin_x * 2).max(px(160.0));
@@ -495,6 +654,7 @@ fn on_mouse_move(st: &mut AppState, x: i32, y: i32) {
         return;
     }
     let scale = st.taskview.scale;
+    let (w, h) = (st.taskview.width, st.taskview.height);
     let mut hover = -1;
     let mut close_hover = false;
     for (i, card) in st.taskview.cards.iter().enumerate() {
@@ -504,7 +664,33 @@ fn on_mouse_move(st: &mut AppState, x: i32, y: i32) {
             break;
         }
     }
-    if hover != st.taskview.hover || close_hover != st.taskview.close_hover {
+    let desk_count = VDESK.with(|v| v.borrow().count);
+    let (desks, new_r) = desk_strip_rects(w, h, scale, desk_count);
+    let mut d_hov = -1;
+    if point_in(&new_r, x, y) {
+        d_hov = 100;
+    } else {
+        for (i, dr) in desks.iter().enumerate() {
+            if point_in(dr, x, y) {
+                if desk_count > 1 && point_in(&desk_close_rect(dr, scale), x, y) {
+                    d_hov = 200 + i as i32;
+                } else {
+                    d_hov = i as i32;
+                }
+                break;
+            }
+        }
+    }
+    let desk_changed = VDESK.with(|v| {
+        let mut v = v.borrow_mut();
+        if v.hover != d_hov {
+            v.hover = d_hov;
+            true
+        } else {
+            false
+        }
+    });
+    if hover != st.taskview.hover || close_hover != st.taskview.close_hover || desk_changed {
         st.taskview.hover = hover;
         st.taskview.close_hover = close_hover;
         unsafe {
@@ -518,6 +704,23 @@ fn on_left_down(st: &mut AppState, x: i32, y: i32) {
         return;
     }
     let scale = st.taskview.scale;
+    let (w, h) = (st.taskview.width, st.taskview.height);
+    let desk_count = VDESK.with(|v| v.borrow().count);
+    let (desks, new_r) = desk_strip_rects(w, h, scale, desk_count);
+    if point_in(&new_r, x, y) {
+        unsafe { new_desktop(st); }
+        return;
+    }
+    for (i, dr) in desks.iter().enumerate() {
+        if point_in(dr, x, y) {
+            if desk_count > 1 && point_in(&desk_close_rect(dr, scale), x, y) {
+                unsafe { close_desktop(st, i); }
+            } else {
+                unsafe { switch_desktop(st, i); }
+            }
+            return;
+        }
+    }
     let hit = st
         .taskview
         .cards
@@ -830,6 +1033,38 @@ unsafe fn paint(hwnd: HWND, st: &AppState) {
             DeleteObject(pen as HGDIOBJ);
         }
     }
+
+    // Bottom Virtual Desktops strip (Windows 11 style)
+    let (d_count, d_active, d_hover) = VDESK.with(|v| {
+        let v = v.borrow();
+        (v.count, v.active, v.hover)
+    });
+    let (desks, new_r) = desk_strip_rects(w, h, scale, d_count);
+    for (i, dr) in desks.iter().enumerate() {
+        let is_act = i == d_active;
+        let is_hov = d_hover == i as i32 || d_hover == 200 + i as i32;
+        let fill = if is_act { th.panel_hover } else if is_hov { th.panel_item_hover } else { th.panel_tile };
+        fill_round_rect(dc, dr, px(8.0), fill);
+        if is_act {
+            outline_round_rect(dc, dr, px(8.0), th.accent, px(2.0).max(1));
+        }
+        let mut lbl_r = RECT {
+            left: dr.left + px(10.0),
+            top: dr.top,
+            right: dr.right - if d_count > 1 { px(26.0) } else { px(10.0) },
+            bottom: dr.bottom,
+        };
+        draw_text(dc, &format!("Desktop {}", i + 1), &mut lbl_r, font_item, if is_act { th.text } else { th.text_dim }, false);
+        if d_count > 1 && is_hov {
+            let dcr = desk_close_rect(dr, scale);
+            let mut xr = dcr;
+            draw_text(dc, "×", &mut xr, font_item, th.text_dim, true);
+        }
+    }
+    let new_hov = d_hover == 100;
+    fill_round_rect(dc, &new_r, px(8.0), if new_hov { th.panel_hover } else { th.panel_tile });
+    let mut nr = new_r;
+    draw_text(dc, "+ New desktop", &mut nr, font_item, if new_hov { th.text } else { th.text_dim }, true);
 
     BitBlt(hdc, 0, 0, w, h, dc, 0, 0, SRCCOPY);
 
