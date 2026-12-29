@@ -2565,6 +2565,67 @@ unsafe fn paint(hwnd: HWND) {
 }
 
 unsafe fn open_uri(uri: &str) {
+    let fallback = if uri.starts_with("ms-settings:display") || uri.starts_with("ms-settings:gaming-gamedvr") {
+        Some(("dxdiag.exe", ""))
+    } else if uri.starts_with("ms-settings:powersleep") {
+        Some(("control.exe", "powercfg.cpl"))
+    } else if uri.starts_with("ms-settings:sound") {
+        Some(("control.exe", "mmsys.cpl"))
+    } else if uri.starts_with("ms-settings:network") {
+        Some(("control.exe", "ncpa.cpl"))
+    } else if uri.starts_with("ms-settings:printers") {
+        Some(("control.exe", "printers"))
+    } else if uri.starts_with("ms-settings:dateandtime") {
+        Some(("control.exe", "timedate.cpl"))
+    } else if uri.starts_with("ms-settings:regionlanguage") {
+        Some(("control.exe", "intl.cpl"))
+    } else if uri.starts_with("ms-settings:easeofaccess") {
+        Some(("control.exe", "access.cpl"))
+    } else if uri.starts_with("ms-settings:bluetooth") {
+        Some(("control.exe", "bthprops.cpl"))
+    } else if uri.starts_with("ms-settings:devices") {
+        Some(("control.exe", "main.cpl"))
+    } else if uri.starts_with("ms-settings:autoplay") {
+        Some(("control.exe", "/name Microsoft.AutoPlay"))
+    } else if uri.starts_with("ms-settings:defaultapps") {
+        Some(("control.exe", "/name Microsoft.DefaultPrograms"))
+    } else if uri.starts_with("ms-settings:recovery") {
+        Some(("rstrui.exe", ""))
+    } else if uri.starts_with("ms-settings:about") {
+        Some(("control.exe", "sysdm.cpl"))
+    } else if uri.starts_with("ms-settings:windowsupdate") {
+        Some(("control.exe", "sysdm.cpl"))
+    } else {
+        None
+    };
+
+    // When Ferrum replaces explorer.exe, UWP `ms-settings:` URIs fail with
+    // "File system error (-2147219200)" or "The app didn't start in the required time".
+    // Route straight to classic native Windows tools instead.
+    let explorer_shell_alive = !FindWindowW(wide("Progman").as_ptr(), null_mut()).is_null();
+    if uri.starts_with("ms-settings:") && !explorer_shell_alive {
+        if let Some((cmd, args)) = fallback {
+            let _ = ShellExecuteW(
+                null_mut(),
+                wide("open").as_ptr(),
+                wide(cmd).as_ptr(),
+                wide(args).as_ptr(),
+                null_mut(),
+                SW_SHOWNORMAL,
+            );
+        } else {
+            let _ = ShellExecuteW(
+                null_mut(),
+                wide("open").as_ptr(),
+                wide("control.exe").as_ptr(),
+                null_mut(),
+                null_mut(),
+                SW_SHOWNORMAL,
+            );
+        }
+        return;
+    }
+
     let rc = ShellExecuteW(
         null_mut(),
         wide("open").as_ptr(),
@@ -2574,25 +2635,6 @@ unsafe fn open_uri(uri: &str) {
         SW_SHOWNORMAL,
     ) as isize;
     if rc <= 32 {
-        let fallback = if uri.starts_with("ms-settings:display") {
-            Some(("dxdiag.exe", ""))
-        } else if uri.starts_with("ms-settings:powersleep") {
-            Some(("control.exe", "powercfg.cpl"))
-        } else if uri.starts_with("ms-settings:sound") {
-            Some(("control.exe", "mmsys.cpl"))
-        } else if uri.starts_with("ms-settings:network") {
-            Some(("control.exe", "ncpa.cpl"))
-        } else if uri.starts_with("ms-settings:printers") {
-            Some(("control.exe", "printers"))
-        } else if uri.starts_with("ms-settings:dateandtime") {
-            Some(("control.exe", "timedate.cpl"))
-        } else if uri.starts_with("ms-settings:easeofaccess") {
-            Some(("control.exe", "access.cpl"))
-        } else if uri.starts_with("ms-settings:bluetooth") || uri.starts_with("ms-settings:devices") {
-            Some(("control.exe", "bthprops.cpl"))
-        } else {
-            None
-        };
         if let Some((cmd, args)) = fallback {
             let _ = ShellExecuteW(
                 null_mut(),
