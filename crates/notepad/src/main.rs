@@ -41,6 +41,9 @@ const HIT_SAVE: i32 = 3;
 const HIT_SAVEAS: i32 = 4;
 const HIT_ZOUT: i32 = 5;
 const HIT_ZIN: i32 = 6;
+const HIT_WRAP: i32 = 7;
+const HIT_STAMP: i32 = 8;
+const EM_REPLACESEL: u32 = 0x00C2;
 
 fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
@@ -57,9 +60,11 @@ struct NoteState {
     font_px: i32,
     path: Option<PathBuf>,
     dirty: bool,
+    word_wrap: bool,
     hover: i32,
     status_note: String,
     lines: usize,
+    words: usize,
     chars: usize,
 }
 
@@ -71,14 +76,16 @@ thread_local! {
         font_px: 15,
         path: None,
         dirty: false,
+        word_wrap: true,
         hover: HIT_NONE,
         status_note: String::new(),
         lines: 1,
+        words: 0,
         chars: 0,
     });
 }
 
-fn toolbar_btns() -> [(RECT, &'static str, &'static str, i32); 6] {
+fn toolbar_btns(word_wrap: bool) -> [(RECT, &'static str, &'static str, i32); 8] {
     let mut x = 12;
     let t = 6;
     let b = TOOLBAR_H - 6;
@@ -89,8 +96,10 @@ fn toolbar_btns() -> [(RECT, &'static str, &'static str, i32); 6] {
         (86, "\u{E792}", "Save As", HIT_SAVEAS),
         (34, "\u{E71F}", "", HIT_ZOUT),
         (34, "\u{E8A3}", "", HIT_ZIN),
+        (92, "\u{E8FD}", if word_wrap { "Wrap: On" } else { "Wrap: Off" }, HIT_WRAP),
+        (84, "\u{E823}", "Time (F5)", HIT_STAMP),
     ];
-    let mut out = [(RECT { left: 0, top: 0, right: 0, bottom: 0 }, "", "", 0); 6];
+    let mut out = [(RECT { left: 0, top: 0, right: 0, bottom: 0 }, "", "", 0); 8];
     for (i, (w, g, lbl, id)) in defs.into_iter().enumerate() {
         out[i] = (RECT { left: x, top: t, right: x + w, bottom: b }, g, lbl, id);
         x += w + 6;
@@ -149,10 +158,12 @@ unsafe fn update_counts_and_title(hwnd: HWND) {
     }
     let txt = get_edit_text(edit);
     let chars = txt.chars().count();
+    let words = txt.split_whitespace().count();
     let lines = txt.lines().count().max(1);
     let title = STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.chars = chars;
+        s.words = words;
         s.lines = lines;
         let name = s
             .path
@@ -281,13 +292,17 @@ unsafe fn paint(hwnd: HWND) {
 
     STATE.with(|s| {
         let s = s.borrow();
-        for (r, glyph, lbl, id) in toolbar_btns() {
+        for (r, glyph, lbl, id) in toolbar_btns(s.word_wrap) {
             if s.hover == id {
                 round_fill(hdc, &r, 6, hov);
-            } else if id == HIT_SAVE && s.dirty {
+            } else if (id == HIT_SAVE && s.dirty) || (id == HIT_WRAP && s.word_wrap) {
                 round_fill(hdc, &r, 6, card);
             }
-            let fg = if id == HIT_SAVE && s.dirty { accent } else { text };
+            let fg = if (id == HIT_SAVE && s.dirty) || (id == HIT_WRAP && s.word_wrap) {
+                accent
+            } else {
+                text
+            };
             if lbl.is_empty() {
                 draw_text(hdc, glyph, &r, f_ic, fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
             } else {
@@ -301,8 +316,9 @@ unsafe fn paint(hwnd: HWND) {
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|| "Untitled.txt".to_string());
         let st = format!(
-            "{}   ·   {} lines   ·   {} chars   ·   UTF-8   ·   {}px{}",
+            "{}   ·   {} words   ·   {} lines   ·   {} chars   ·   UTF-8   ·   {}px{}",
             fname,
+            s.words,
             s.lines,
             s.chars,
             s.font_px,
@@ -414,7 +430,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut h = HIT_NONE;
             if y < TOOLBAR_H {
-                for (r, _, _, id) in toolbar_btns() {
+                let wrap = STATE.with(|s| s.borrow().word_wrap);
+                for (r, _, _, id) in toolbar_btns(wrap) {
                     if pt_in(&r, x, y) {
                         h = id;
                         break;
@@ -449,7 +466,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             if y < TOOLBAR_H {
-                for (r, _, _, id) in toolbar_btns() {
+                let wrap = STATE.with(|s| s.borrow().word_wrap);
+                for (r, _, _, id) in toolbar_btns(wrap) {
                     if pt_in(&r, x, y) {
                         match id {
                             HIT_NEW => {
@@ -481,6 +499,55 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                 });
                                 apply_edit_font();
                                 InvalidateRect(hwnd, null_mut(), FALSE);
+                            }
+                            HIT_WRAP => {
+                                let (old_edit, next_wrap, dirty) = STATE.with(|s| {
+                                    let mut s = s.borrow_mut();
+                                    s.word_wrap = !s.word_wrap;
+                                    (s.edit, s.word_wrap, s.dirty)
+                                });
+                                let txt = get_edit_text(old_edit).replace('\n', "\r\n");
+                                let mut rc: RECT = std::mem::zeroed();
+                                GetClientRect(hwnd, &mut rc);
+                                DestroyWindow(old_edit);
+                                let style = WS_CHILD | WS_VISIBLE | WS_VSCROLL
+                                    | ES_MULTILINE as u32 | ES_AUTOVSCROLL as u32 | ES_WANTRETURN as u32
+                                    | if next_wrap { 0 } else { WS_HSCROLL | ES_AUTOHSCROLL as u32 };
+                                let new_edit = CreateWindowExW(
+                                    0,
+                                    wide("EDIT").as_ptr(),
+                                    wide(&txt).as_ptr(),
+                                    style,
+                                    0,
+                                    TOOLBAR_H,
+                                    rc.right - rc.left,
+                                    (rc.bottom - rc.top - TOOLBAR_H - STATUS_H).max(1),
+                                    hwnd,
+                                    1001 as HMENU,
+                                    GetModuleHandleW(null_mut()),
+                                    null_mut(),
+                                );
+                                STATE.with(|s| {
+                                    let mut s = s.borrow_mut();
+                                    s.edit = new_edit;
+                                    s.dirty = dirty;
+                                    s.status_note = if next_wrap { "Word wrap on" } else { "Word wrap off" }.to_string();
+                                });
+                                apply_edit_font();
+                                SendMessageW(new_edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, (16 << 16) | 16);
+                                InvalidateRect(hwnd, null_mut(), FALSE);
+                            }
+                            HIT_STAMP => {
+                                let edit = STATE.with(|s| s.borrow().edit);
+                                let mut st: SYSTEMTIME = std::mem::zeroed();
+                                windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut st);
+                                let stamp = format!(
+                                    "{:02}:{:02} {:04}-{:02}-{:02}",
+                                    st.wHour, st.wMinute, st.wYear, st.wMonth, st.wDay
+                                );
+                                let ws = wide(&stamp);
+                                SendMessageW(edit, EM_REPLACESEL, 1, ws.as_ptr() as LPARAM);
+                                update_counts_and_title(hwnd);
                             }
                             _ => {}
                         }
@@ -553,9 +620,23 @@ fn main() {
             let mut msg: MSG = std::mem::zeroed();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                 if msg.message == WM_KEYDOWN {
+                    let vk = msg.wParam as u16;
+                    if vk == 0x74 {
+                        // F5: insert current time/date stamp
+                        let edit = STATE.with(|s| s.borrow().edit);
+                        let mut st: SYSTEMTIME = std::mem::zeroed();
+                        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut st);
+                        let stamp = format!(
+                            "{:02}:{:02} {:04}-{:02}-{:02}",
+                            st.wHour, st.wMinute, st.wYear, st.wMonth, st.wDay
+                        );
+                        let ws = wide(&stamp);
+                        SendMessageW(edit, EM_REPLACESEL, 1, ws.as_ptr() as LPARAM);
+                        update_counts_and_title(hwnd);
+                        continue;
+                    }
                     let ctrl = (GetKeyState(0x11) as u16 & 0x8000) != 0;
                     if ctrl {
-                        let vk = msg.wParam as u16;
                         if vk == b'S' as u16 {
                             save_file(hwnd, false);
                             continue;

@@ -11,14 +11,19 @@ use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_ESCAPE, VK_RETURN,
+    GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_ESCAPE, VK_RETURN,
 };
 use windows_sys::Win32::UI::Shell::ExtractIconExW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const CF_UNICODETEXT: u32 = 13;
 const KEYS: [&str; 24] = [
     "%", "CE", "C", "⌫",
     "1/x", "x²", "√x", "÷",
@@ -334,6 +339,25 @@ unsafe fn paint(hwnd: HWND) {
     EndPaint(hwnd, &ps);
 }
 
+unsafe fn copy_display_to_clipboard() {
+    let txt = STATE.with(|s| s.borrow().display.clone());
+    let w = wide(&txt);
+    if OpenClipboard(null_mut()) != 0 {
+        EmptyClipboard();
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2);
+        if !hmem.is_null() {
+            let dst = GlobalLock(hmem) as *mut u16;
+            if !dst.is_null() {
+                std::ptr::copy_nonoverlapping(w.as_ptr(), dst, w.len());
+                GlobalUnlock(hmem);
+                SetClipboardData(CF_UNICODETEXT, hmem as _);
+            }
+        }
+        CloseClipboard();
+    }
+    STATE.with(|s| s.borrow_mut().expr = format!("Copied {}", txt));
+}
+
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_CREATE => {
@@ -384,6 +408,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
+            if y >= 24 && y <= 136 {
+                copy_display_to_clipboard();
+                InvalidateRect(hwnd, null_mut(), FALSE);
+                return 0;
+            }
             for (i, &lbl) in KEYS.iter().enumerate() {
                 if pt_in(&btn_rect(rc.right, rc.bottom, i), x, y) {
                     press_key(lbl);
@@ -394,6 +423,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_KEYDOWN => {
+            let ctrl = (GetKeyState(0x11) as u16 & 0x8000) != 0;
+            if ctrl && wparam as u16 == b'C' as u16 {
+                copy_display_to_clipboard();
+                InvalidateRect(hwnd, null_mut(), FALSE);
+                return 0;
+            }
             match wparam as u16 {
                 VK_RETURN => press_key("="),
                 VK_BACK => press_key("⌫"),
