@@ -51,6 +51,8 @@ pub const WM_WINKEY_RUN: u32 = WM_APP + 0x6E;
 pub const WM_WINKEY_CLIP: u32 = WM_APP + 0x6F;
 /// Posted when Win+X is pressed: opens Windows 11 Power User menu.
 pub const WM_WINKEY_WINX: u32 = WM_APP + 0x73;
+/// Posted when Win+. is pressed: opens Ferrum Emoji Picker.
+pub const WM_WINKEY_EMOJI: u32 = WM_APP + 0x74;
 
 /// Virtual-key code of the S key, a Win shortcut we claim.
 const VK_S_CODE: u32 = 0x53;
@@ -72,6 +74,7 @@ const VK_TAB_CODE: u32 = 0x09;
 const VK_R_CODE: u32 = 0x52;
 const VK_V_CODE: u32 = 0x56;
 const VK_X_CODE: u32 = 0x58;
+const VK_PERIOD_CODE: u32 = 0xBE;
 /// Arrow virtual-key codes, claimed for Win+Arrow window tiling.
 const VK_LEFT_CODE: u32 = 0x25;
 const VK_UP_CODE: u32 = 0x26;
@@ -108,6 +111,7 @@ static WIN_TAB: AtomicBool = AtomicBool::new(false);
 static WIN_R: AtomicBool = AtomicBool::new(false);
 static WIN_V: AtomicBool = AtomicBool::new(false);
 static WIN_X: AtomicBool = AtomicBool::new(false);
+static WIN_PERIOD: AtomicBool = AtomicBool::new(false);
 /// Tracked directly in the hook so `Win+Shift+S` works regardless of key order
 /// or `GetAsyncKeyState` timing.
 static SHIFT_HELD: AtomicBool = AtomicBool::new(false);
@@ -180,6 +184,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 WIN_R.store(false, Ordering::Relaxed);
                 WIN_V.store(false, Ordering::Relaxed);
                 WIN_X.store(false, Ordering::Relaxed);
+                WIN_PERIOD.store(false, Ordering::Relaxed);
             }
         } else if is_win && up {
             if WIN_VK.load(Ordering::Relaxed) == vk {
@@ -198,7 +203,15 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 let win_r = WIN_R.swap(false, Ordering::Relaxed);
                 let win_v = WIN_V.swap(false, Ordering::Relaxed);
                 let win_x = WIN_X.swap(false, Ordering::Relaxed);
+                let win_period = WIN_PERIOD.swap(false, Ordering::Relaxed);
                 let target = TARGET.load(Ordering::Relaxed);
+                if win_period {
+                    release_win_masked(vk, kb.scanCode);
+                    if target != 0 {
+                        PostMessageW(target as HWND, WM_WINKEY_EMOJI, 0, 0);
+                    }
+                    return 1;
+                }
                 if win_r {
                     release_win_masked(vk, kb.scanCode);
                     if target != 0 {
@@ -299,6 +312,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                     || (vk == VK_R_CODE && WIN_R.load(Ordering::Relaxed))
                     || (vk == VK_V_CODE && WIN_V.load(Ordering::Relaxed))
                     || (vk == VK_X_CODE && WIN_X.load(Ordering::Relaxed))
+                    || (vk == VK_PERIOD_CODE && WIN_PERIOD.load(Ordering::Relaxed))
                 {
                     return 1;
                 }
@@ -370,6 +384,11 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                     COMBO.store(true, Ordering::Relaxed);
                     return 1;
                 }
+                if vk == VK_PERIOD_CODE && !COMBO.load(Ordering::Relaxed) && !modifier_held() {
+                    WIN_PERIOD.store(true, Ordering::Relaxed);
+                    COMBO.store(true, Ordering::Relaxed);
+                    return 1;
+                }
                 if !modifier_held()
                     && matches!(vk, VK_LEFT_CODE | VK_RIGHT_CODE | VK_UP_CODE | VK_DOWN_CODE)
                 {
@@ -399,7 +418,8 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 || (vk == VK_TAB_CODE && WIN_TAB.load(Ordering::Relaxed))
                 || (vk == VK_R_CODE && WIN_R.load(Ordering::Relaxed))
                 || (vk == VK_V_CODE && WIN_V.load(Ordering::Relaxed))
-                || (vk == VK_X_CODE && WIN_X.load(Ordering::Relaxed)))
+                || (vk == VK_X_CODE && WIN_X.load(Ordering::Relaxed))
+                || (vk == VK_PERIOD_CODE && WIN_PERIOD.load(Ordering::Relaxed)))
                 && WIN_VK.load(Ordering::Relaxed) != 0
             {
                 return 1;

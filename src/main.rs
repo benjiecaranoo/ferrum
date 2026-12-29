@@ -753,6 +753,10 @@ unsafe extern "system" fn controller_wnd_proc(
             clip::toggle();
             0
         }
+        winkey::WM_WINKEY_EMOJI => {
+            clip::toggle_emoji();
+            0
+        }
         winkey::WM_WINKEY_WINX => {
             run::show_winx_menu(hwnd);
             0

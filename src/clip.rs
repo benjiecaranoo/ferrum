@@ -36,23 +36,44 @@ struct ClipEntry {
     pinned: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PanelTab {
+    Clipboard,
+    Emoji,
+}
+
+const EMOJIS: [&str; 64] = [
+    "😀", "😂", "😊", "😍", "😎", "🤔", "😢", "🔥",
+    "👍", "👎", "👏", "🙏", "🙌", "🤝", "✌️", "👌",
+    "❤️", "💙", "💚", "💛", "💜", "🖤", "✨", "⭐",
+    "🎉", "🚀", "💡", "⚡", "🎯", "📌", "🔔", "💬",
+    "✅", "❌", "⚠️", "ℹ️", "🔒", "🔑", "⚙️", "🛠️",
+    "📁", "📄", "📋", "🔍", "💻", "🖥️", "📱", "🌐",
+    "☀️", "🌙", "☁️", "🌧️", "🌈", "🎵", "🎮", "☕",
+    "→", "←", "↑", "↓", "•", "·", "—", "™",
+];
+
 struct ClipState {
     hwnd: HWND,
     prev_fg: HWND,
+    tab: PanelTab,
     entries: Vec<ClipEntry>,
     scroll: i32,
     hover_card: i32,
     hover_clear: bool,
+    hover_tab: Option<PanelTab>,
 }
 
 thread_local! {
     static CLIP: RefCell<ClipState> = RefCell::new(ClipState {
         hwnd: null_mut(),
         prev_fg: null_mut(),
+        tab: PanelTab::Clipboard,
         entries: Vec::new(),
         scroll: 0,
         hover_card: -1,
         hover_clear: false,
+        hover_tab: None,
     });
 }
 
@@ -140,6 +161,23 @@ pub unsafe fn on_clipboard_update() {
             InvalidateRect(hwnd, null_mut(), FALSE);
         }
     }
+}
+
+fn tab_rects() -> (RECT, RECT) {
+    (
+        RECT { left: 12, top: 8, right: 124, bottom: 38 },
+        RECT { left: 130, top: 8, right: 214, bottom: 38 },
+    )
+}
+
+fn emoji_rect(idx: usize) -> RECT {
+    let cols = 8;
+    let cell = 42;
+    let r = (idx / cols) as i32;
+    let c = (idx % cols) as i32;
+    let left = 16 + c * cell;
+    let top = HDR_H + 12 + r * cell;
+    RECT { left, top, right: left + cell - 4, bottom: top + cell - 4 }
 }
 
 fn card_rect(idx: usize, scroll: i32) -> RECT {
@@ -272,13 +310,34 @@ pub unsafe fn hide() {
 }
 
 pub unsafe fn toggle() {
+    toggle_tab(PanelTab::Clipboard);
+}
+
+pub unsafe fn toggle_emoji() {
+    toggle_tab(PanelTab::Emoji);
+}
+
+unsafe fn toggle_tab(tab: PanelTab) {
     if VISIBLE.load(Ordering::SeqCst) {
-        hide();
+        let same = CLIP.with(|c| c.borrow().tab == tab);
+        if same {
+            hide();
+            return;
+        }
+        CLIP.with(|c| {
+            let mut c = c.borrow_mut();
+            c.tab = tab;
+            c.scroll = 0;
+            c.hover_card = -1;
+        });
+        let hwnd = CLIP.with(|c| c.borrow().hwnd);
+        if !hwnd.is_null() {
+            InvalidateRect(hwnd, null_mut(), FALSE);
+        }
         return;
     }
     let prev = GetForegroundWindow();
-    // Seed with current clipboard if empty
-    if CLIP.with(|c| c.borrow().entries.is_empty()) {
+    if tab == PanelTab::Clipboard && CLIP.with(|c| c.borrow().entries.is_empty()) {
         on_clipboard_update();
     }
     let hwnd = ensure_window();
@@ -288,6 +347,7 @@ pub unsafe fn toggle() {
     CLIP.with(|c| {
         let mut c = c.borrow_mut();
         c.prev_fg = prev;
+        c.tab = tab;
         c.scroll = 0;
         c.hover_card = -1;
         c.hover_clear = false;
@@ -342,27 +402,49 @@ unsafe fn paint(hwnd: HWND) {
     let dim = rgb(148, 154, 166);
     let accent = rgb(86, 168, 250);
 
-    let f_hdr = make_font(15, 600, "Segoe UI Variable Display");
+    let f_hdr = make_font(13, 600, "Segoe UI Variable Text");
     let f_ui = make_font(13, 400, "Segoe UI Variable Text");
     let f_sm = make_font(12, 400, "Segoe UI Variable Text");
     let f_ic = make_font(13, 400, "Segoe Fluent Icons");
+    let f_emoji = make_font(20, 400, "Segoe UI Emoji");
 
     round_fill(mem, &RECT { left: 0, top: 0, right: CLIP_W, bottom: CLIP_H }, 10, bg, Some(border));
 
-    // Header
-    draw_text(mem, "\u{E77F}", &RECT { left: 16, top: 10, right: 36, bottom: 36 }, f_ic, accent, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-    draw_text(mem, "Clipboard", &RECT { left: 40, top: 10, right: 200, bottom: 36 }, f_hdr, text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-
     CLIP.with(|c| {
         let c = c.borrow();
-        let clr = clear_btn_rect();
-        round_fill(mem, &clr, 6, if c.hover_clear { card_hov } else { card }, None);
-        draw_text(mem, "Clear all", &clr, f_sm, dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        let (t_clip, t_emoji) = tab_rects();
+        for (r, t, icon, lbl) in [
+            (t_clip, PanelTab::Clipboard, "\u{E77F}", "Clipboard"),
+            (t_emoji, PanelTab::Emoji, "\u{E76E}", "Emoji"),
+        ] {
+            let act = c.tab == t;
+            if act {
+                round_fill(mem, &r, 6, card_hov, None);
+            } else if c.hover_tab == Some(t) {
+                round_fill(mem, &r, 6, card, None);
+            }
+            draw_text(mem, icon, &RECT { left: r.left + 8, top: r.top, right: r.left + 26, bottom: r.bottom }, f_ic, if act { accent } else { dim }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            draw_text(mem, lbl, &RECT { left: r.left + 28, top: r.top, right: r.right - 6, bottom: r.bottom }, f_hdr, if act { text } else { dim }, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        }
+
+        if c.tab == PanelTab::Clipboard {
+            let clr = clear_btn_rect();
+            round_fill(mem, &clr, 6, if c.hover_clear { card_hov } else { card }, None);
+            draw_text(mem, "Clear all", &clr, f_sm, dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        }
 
         let saved = SaveDC(mem);
         IntersectClipRect(mem, 8, HDR_H + 2, CLIP_W - 8, CLIP_H - 10);
 
-        if c.entries.is_empty() {
+        if c.tab == PanelTab::Emoji {
+            for (i, &em) in EMOJIS.iter().enumerate() {
+                let er = emoji_rect(i);
+                if c.hover_card == i as i32 {
+                    round_fill(mem, &er, 6, card_hov, None);
+                }
+                draw_text(mem, em, &er, f_emoji, text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            }
+        } else if c.entries.is_empty() {
             draw_text(
                 mem,
                 "Nothing copied yet.\nCopy any text to see it here.",
@@ -414,7 +496,7 @@ unsafe fn paint(hwnd: HWND) {
     });
 
     BitBlt(hdc, 0, 0, CLIP_W, CLIP_H, mem, 0, 0, SRCCOPY);
-    for f in [f_hdr, f_ui, f_sm, f_ic] {
+    for f in [f_hdr, f_ui, f_sm, f_ic, f_emoji] {
         DeleteObject(f as HGDIOBJ);
     }
     SelectObject(mem, old);
@@ -459,19 +541,37 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let changed = CLIP.with(|c| {
                 let mut c = c.borrow_mut();
-                let hc = pt_in(&clear_btn_rect(), x, y);
+                let (t_clip, t_emoji) = tab_rects();
+                let ht = if pt_in(&t_clip, x, y) {
+                    Some(PanelTab::Clipboard)
+                } else if pt_in(&t_emoji, x, y) {
+                    Some(PanelTab::Emoji)
+                } else {
+                    None
+                };
+                let hc = c.tab == PanelTab::Clipboard && pt_in(&clear_btn_rect(), x, y);
                 let mut hi = -1;
                 if y > HDR_H {
-                    for i in 0..c.entries.len() {
-                        if pt_in(&card_rect(i, c.scroll), x, y) {
-                            hi = i as i32;
-                            break;
+                    if c.tab == PanelTab::Emoji {
+                        for i in 0..EMOJIS.len() {
+                            if pt_in(&emoji_rect(i), x, y) {
+                                hi = i as i32;
+                                break;
+                            }
+                        }
+                    } else {
+                        for i in 0..c.entries.len() {
+                            if pt_in(&card_rect(i, c.scroll), x, y) {
+                                hi = i as i32;
+                                break;
+                            }
                         }
                     }
                 }
-                if c.hover_clear != hc || c.hover_card != hi {
+                if c.hover_clear != hc || c.hover_card != hi || c.hover_tab != ht {
                     c.hover_clear = hc;
                     c.hover_card = hi;
+                    c.hover_tab = ht;
                     true
                 } else {
                     false
@@ -499,6 +599,39 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_LBUTTONDOWN => {
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            let (t_clip, t_emoji) = tab_rects();
+            if pt_in(&t_clip, x, y) {
+                CLIP.with(|c| {
+                    let mut c = c.borrow_mut();
+                    c.tab = PanelTab::Clipboard;
+                    c.scroll = 0;
+                    c.hover_card = -1;
+                });
+                InvalidateRect(hwnd, null_mut(), FALSE);
+                return 0;
+            }
+            if pt_in(&t_emoji, x, y) {
+                CLIP.with(|c| {
+                    let mut c = c.borrow_mut();
+                    c.tab = PanelTab::Emoji;
+                    c.scroll = 0;
+                    c.hover_card = -1;
+                });
+                InvalidateRect(hwnd, null_mut(), FALSE);
+                return 0;
+            }
+            let cur_tab = CLIP.with(|c| c.borrow().tab);
+            if cur_tab == PanelTab::Emoji {
+                if y > HDR_H {
+                    for (i, &em) in EMOJIS.iter().enumerate() {
+                        if pt_in(&emoji_rect(i), x, y) {
+                            paste_entry(em.to_string());
+                            break;
+                        }
+                    }
+                }
+                return 0;
+            }
             if pt_in(&clear_btn_rect(), x, y) {
                 CLIP.with(|c| c.borrow_mut().entries.retain(|e| e.pinned));
                 InvalidateRect(hwnd, null_mut(), FALSE);

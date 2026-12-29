@@ -290,6 +290,8 @@ const CMD_SELECT_ALL: usize = 16;
 const CMD_UNDO: usize = 17;
 const CMD_TOGGLE_HIDDEN: usize = 18;
 const CMD_TOGGLE_VIEW: usize = 19;
+const CMD_ZIP: usize = 20;
+const CMD_UNZIP: usize = 21;
 const CMD_SORT_NAME: usize = 20;
 const CMD_SORT_DATE: usize = 21;
 const CMD_SORT_TYPE: usize = 22;
@@ -3500,6 +3502,18 @@ unsafe fn show_context_menu(hwnd: HWND) {
             AppendMenuW(menu, MF_STRING, CMD_COPY_PATH, wide("Copy as path").as_ptr());
             AppendMenuW(menu, MF_STRING, CMD_RENAME, wide("Rename  (F2)").as_ptr());
         }
+        AppendMenuW(menu, MF_STRING, CMD_ZIP, wide("Compress to ZIP").as_ptr());
+        if let Some(ref entry) = single {
+            let is_zip = entry
+                .path
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.eq_ignore_ascii_case("zip"))
+                .unwrap_or(false);
+            if is_zip {
+                AppendMenuW(menu, MF_STRING, CMD_UNZIP, wide("Extract All…").as_ptr());
+            }
+        }
         AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
         AppendMenuW(menu, MF_STRING, CMD_DELETE, wide(&format!("Move to Recycle Bin{}  (Del)", suffix)).as_ptr());
         AppendMenuW(menu, MF_STRING, CMD_PERM_DELETE, wide(&format!("Delete permanently{}  (Shift+Del)", suffix)).as_ptr());
@@ -3595,6 +3609,66 @@ unsafe fn show_context_menu(hwnd: HWND) {
             }
         }
         CMD_RENAME => cmd_action(hwnd, HIT_CMD_RENAME),
+        CMD_ZIP => {
+            if let Some(first) = sel_entries.first() {
+                if let Some(parent) = first.path.parent() {
+                    let stem = first
+                        .path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "Archive".to_string());
+                    let zip_name = format!("{}.zip", stem);
+                    let mut args = format!("-a -cf \"{}\"", zip_name);
+                    for e in &sel_entries {
+                        if let Some(n) = e.path.file_name() {
+                            args.push_str(&format!(" \"{}\"", n.to_string_lossy()));
+                        }
+                    }
+                    let _ = ShellExecuteW(
+                        null_mut(),
+                        wide("open").as_ptr(),
+                        wide("tar.exe").as_ptr(),
+                        wide(&args).as_ptr(),
+                        wide(&parent.to_string_lossy()).as_ptr(),
+                        SW_HIDE,
+                    );
+                    STATE.with(|s| {
+                        s.borrow_mut().status_note = format!("Compressing to {}", zip_name);
+                    });
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                }
+            }
+        }
+        CMD_UNZIP => {
+            if let Some(e) = single {
+                if let Some(parent) = e.path.parent() {
+                    let stem = e
+                        .path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "Extracted".to_string());
+                    let dest = parent.join(&stem);
+                    let _ = std::fs::create_dir_all(&dest);
+                    let args = format!(
+                        "-xf \"{}\" -C \"{}\"",
+                        e.path.to_string_lossy(),
+                        dest.to_string_lossy()
+                    );
+                    let _ = ShellExecuteW(
+                        null_mut(),
+                        wide("open").as_ptr(),
+                        wide("tar.exe").as_ptr(),
+                        wide(&args).as_ptr(),
+                        wide(&parent.to_string_lossy()).as_ptr(),
+                        SW_HIDE,
+                    );
+                    STATE.with(|s| {
+                        s.borrow_mut().status_note = format!("Extracting to {}\\", stem);
+                    });
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                }
+            }
+        }
         CMD_DELETE => cmd_action(hwnd, HIT_CMD_DELETE),
         CMD_PERM_DELETE => {
             let paths: Vec<PathBuf> = sel_entries.into_iter().map(|e| e.path).collect();

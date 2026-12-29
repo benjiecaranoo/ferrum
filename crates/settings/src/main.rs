@@ -482,6 +482,55 @@ unsafe fn current_wallpaper_name() -> String {
     }
 }
 
+unsafe fn current_refresh_hz() -> u32 {
+    let mut dm: DEVMODEW = std::mem::zeroed();
+    dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+    if EnumDisplaySettingsW(null_mut(), ENUM_CURRENT_SETTINGS, &mut dm) != 0 {
+        dm.dmDisplayFrequency
+    } else {
+        60
+    }
+}
+
+unsafe fn cycle_refresh_rate() -> String {
+    let mut cur: DEVMODEW = std::mem::zeroed();
+    cur.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+    if EnumDisplaySettingsW(null_mut(), ENUM_CURRENT_SETTINGS, &mut cur) == 0 {
+        return "Unable to query display modes".to_string();
+    }
+    let mut freqs: Vec<u32> = Vec::new();
+    let mut i = 0u32;
+    loop {
+        let mut dm: DEVMODEW = std::mem::zeroed();
+        dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+        if EnumDisplaySettingsW(null_mut(), i, &mut dm) == 0 {
+            break;
+        }
+        i += 1;
+        if dm.dmPelsWidth == cur.dmPelsWidth
+            && dm.dmPelsHeight == cur.dmPelsHeight
+            && dm.dmBitsPerPel == cur.dmBitsPerPel
+            && !freqs.contains(&dm.dmDisplayFrequency)
+        {
+            freqs.push(dm.dmDisplayFrequency);
+        }
+    }
+    freqs.sort();
+    if freqs.len() <= 1 {
+        return format!("Display supports {} Hz only", cur.dmDisplayFrequency);
+    }
+    let pos = freqs.iter().position(|&f| f == cur.dmDisplayFrequency).unwrap_or(0);
+    let next_hz = freqs[(pos + 1) % freqs.len()];
+    cur.dmDisplayFrequency = next_hz;
+    cur.dmFields = DM_DISPLAYFREQUENCY;
+    let rc = ChangeDisplaySettingsW(&cur, CDS_UPDATEREGISTRY);
+    if rc == DISP_CHANGE_SUCCESSFUL {
+        format!("Refresh rate set to {} Hz", next_hz)
+    } else {
+        format!("Could not switch to {} Hz (code {})", next_hz, rc)
+    }
+}
+
 unsafe fn power_status_label() -> String {
     let mut sps: SYSTEM_POWER_STATUS = std::mem::zeroed();
     if GetSystemPowerStatus(&mut sps) != 0 {
@@ -662,6 +711,7 @@ enum CardAction {
     CycleWallpaper,
     CyclePowerPlan,
     CycleScreenTimeout,
+    CycleRefreshRate,
     MuteVolume,
     VolumeDown,
     VolumeUp,
@@ -901,7 +951,8 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
             SettingCard { glyph: "\u{E74F}", title: "Toggle system mute".to_string(), subtitle: "Presses system volume mute key immediately".to_string(), toggle: None, action: CardAction::MuteVolume },
             SettingCard { glyph: "\u{E992}", title: "Volume down".to_string(), subtitle: "Step system output volume lower".to_string(), toggle: None, action: CardAction::VolumeDown },
             SettingCard { glyph: "\u{E767}", title: "Volume up".to_string(), subtitle: "Step system output volume higher".to_string(), toggle: None, action: CardAction::VolumeUp },
-            SettingCard { glyph: "\u{E7F4}", title: "Display".to_string(), subtitle: format!("Resolution: {} × {} px  ·  Open display settings", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)), toggle: None, action: CardAction::OpenUri("ms-settings:display") },
+            SettingCard { glyph: "\u{E7F4}", title: "Display".to_string(), subtitle: format!("Resolution: {} × {} px  ·  {} Hz  ·  Open display settings", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), current_refresh_hz()), toggle: None, action: CardAction::OpenUri("ms-settings:display") },
+            SettingCard { glyph: "\u{E72C}", title: format!("Refresh rate  ({} Hz)", current_refresh_hz()), subtitle: "Click to cycle supported monitor refresh rates immediately".to_string(), toggle: None, action: CardAction::CycleRefreshRate },
             SettingCard { glyph: "\u{E945}", title: "Power & battery".to_string(), subtitle: power_status_label(), toggle: None, action: CardAction::OpenUri("ms-settings:powersleep") },
             SettingCard { glyph: "\u{EC4A}", title: "Power mode (Balanced / High perf)".to_string(), subtitle: "Switch active Windows power plan immediately via powercfg".to_string(), toggle: None, action: CardAction::CyclePowerPlan },
             SettingCard { glyph: "\u{E706}", title: "Screen timeout (10m / 30m / Never)".to_string(), subtitle: "Cycle AC display sleep timeout immediately".to_string(), toggle: None, action: CardAction::CycleScreenTimeout },
@@ -930,6 +981,8 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
             SettingCard { glyph: "\u{EA99}", title: "Ferrum Disk Cleaner".to_string(), subtitle: "Launch temp file & Recycle Bin cleaner".to_string(), toggle: None, action: CardAction::LaunchTool("winrust-cleaner.exe") },
             SettingCard { glyph: "\u{EB9F}", title: "Ferrum Photos".to_string(), subtitle: "Fast native image viewer with zoom, pan & rotate".to_string(), toggle: None, action: CardAction::LaunchTool("winrust-viewer.exe") },
             SettingCard { glyph: "\u{E70F}", title: "Ferrum Notepad".to_string(), subtitle: "Fast dark Fluent text & code editor".to_string(), toggle: None, action: CardAction::LaunchTool("winrust-notepad.exe") },
+            SettingCard { glyph: "\u{E8EF}", title: "Ferrum Calculator".to_string(), subtitle: "Flat dark Fluent standard & scientific calculator".to_string(), toggle: None, action: CardAction::LaunchTool("winrust-calc.exe") },
+            SettingCard { glyph: "\u{E823}", title: "Ferrum Clock".to_string(), subtitle: "Live clock, countdown timer & lap stopwatch".to_string(), toggle: None, action: CardAction::LaunchTool("winrust-clock.exe") },
         ],
         Page::Network => vec![
             SettingCard { glyph: "\u{E774}", title: "Manual proxy server".to_string(), subtitle: "Toggle system WinINET proxy on or off immediately".to_string(), toggle: Some(proxy), action: CardAction::ToggleProxy },
@@ -2163,6 +2216,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                     SW_HIDE,
                                 );
                                 lbl
+                            }
+                            CardAction::CycleRefreshRate => {
+                                let msg = cycle_refresh_rate();
+                                STATE.with(|s| s.borrow_mut().status_note = msg);
+                                ""
                             }
                             CardAction::LockPc => {
                                 ShellExecuteW(
