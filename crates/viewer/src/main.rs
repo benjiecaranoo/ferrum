@@ -60,6 +60,8 @@ const HIT_ZOUT: i32 = 4;
 const HIT_ZIN: i32 = 5;
 const HIT_FIT: i32 = 6;
 const HIT_ROT: i32 = 7;
+const HIT_WALLPAPER: i32 = 8;
+const HIT_DELETE: i32 = 9;
 
 fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
@@ -123,7 +125,7 @@ thread_local! {
     });
 }
 
-fn toolbar_btns() -> [(RECT, &'static str, &'static str, i32); 7] {
+fn toolbar_btns() -> [(RECT, &'static str, &'static str, i32); 9] {
     let mut x = 14;
     let t = 7;
     let b = TOOLBAR_H - 7;
@@ -135,8 +137,10 @@ fn toolbar_btns() -> [(RECT, &'static str, &'static str, i32); 7] {
         (36, "\u{E8A3}", "", HIT_ZIN),
         (60, "\u{E9A6}", "Fit", HIT_FIT),
         (82, "\u{E7AD}", "Rotate", HIT_ROT),
+        (114, "\u{EB9F}", "Wallpaper", HIT_WALLPAPER),
+        (36, "\u{E74D}", "", HIT_DELETE),
     ];
-    let mut out = [(RECT { left: 0, top: 0, right: 0, bottom: 0 }, "", "", 0); 7];
+    let mut out = [(RECT { left: 0, top: 0, right: 0, bottom: 0 }, "", "", 0); 9];
     for (i, (w, g, lbl, id)) in defs.into_iter().enumerate() {
         out[i] = (RECT { left: x, top: t, right: x + w, bottom: b }, g, lbl, id);
         x += w + 6;
@@ -530,6 +534,61 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                     }
                                 });
                                 InvalidateRect(hwnd, null_mut(), FALSE);
+                            }
+                            HIT_WALLPAPER => {
+                                let cur = STATE.with(|s| {
+                                    let s = s.borrow();
+                                    s.siblings.get(s.cur_idx).cloned()
+                                });
+                                if let Some(p) = cur {
+                                    let wp = wide(&p.to_string_lossy());
+                                    SystemParametersInfoW(
+                                        SPI_SETDESKWALLPAPER,
+                                        0,
+                                        wp.as_ptr() as *mut _,
+                                        SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+                                    );
+                                }
+                            }
+                            HIT_DELETE => {
+                                let cur = STATE.with(|s| {
+                                    let s = s.borrow();
+                                    (s.siblings.get(s.cur_idx).cloned(), s.cur_idx, s.siblings.len())
+                                });
+                                if let (Some(p), idx, total) = cur {
+                                    let mut from = wide(&p.to_string_lossy());
+                                    from.push(0);
+                                    let mut op: windows_sys::Win32::UI::Shell::SHFILEOPSTRUCTW = std::mem::zeroed();
+                                    op.hwnd = hwnd;
+                                    op.wFunc = windows_sys::Win32::UI::Shell::FO_DELETE;
+                                    op.pFrom = from.as_ptr();
+                                    op.fFlags = (windows_sys::Win32::UI::Shell::FOF_ALLOWUNDO | windows_sys::Win32::UI::Shell::FOF_NOCONFIRMATION | windows_sys::Win32::UI::Shell::FOF_SILENT) as u16;
+                                    if windows_sys::Win32::UI::Shell::SHFileOperationW(&mut op) == 0 && op.fAnyOperationsAborted == 0 {
+                                        let next_path = STATE.with(|s| {
+                                            let mut s = s.borrow_mut();
+                                            if !s.image.is_null() {
+                                                GdipDisposeImage(s.image);
+                                                s.image = null_mut();
+                                            }
+                                            if idx < s.siblings.len() {
+                                                s.siblings.remove(idx);
+                                            }
+                                            if total <= 1 || s.siblings.is_empty() {
+                                                s.cur_idx = 0;
+                                                None
+                                            } else {
+                                                let ni = idx.min(s.siblings.len() - 1);
+                                                s.cur_idx = ni;
+                                                Some(s.siblings[ni].clone())
+                                            }
+                                        });
+                                        if let Some(np) = next_path {
+                                            load_image(hwnd, np, false);
+                                        } else {
+                                            InvalidateRect(hwnd, null_mut(), FALSE);
+                                        }
+                                    }
+                                }
                             }
                             _ => {}
                         }
