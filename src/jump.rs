@@ -31,7 +31,7 @@ use crate::util::*;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_JUMP_DISMISS: u32 = WM_APP + 0x51;
 
-const PANEL_WIDTH: i32 = 360;
+const PANEL_WIDTH: i32 = 276;
 const MAX_RECENT: usize = 6;
 const MAX_WINDOWS: usize = 5;
 
@@ -219,10 +219,10 @@ fn scale_of(st: &AppState) -> f64 {
 
 fn compute_layout(width: i32, scale: f64, rows: &[JumpRow]) -> Layout {
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
-    let pad = px(8);
-    let header_h = px(56);
-    let row_h = px(36);
-    let divider_h = px(9);
+    let pad = px(6);
+    let header_h = px(48);
+    let row_h = px(32);
+    let divider_h = px(7);
 
     let mut y = pad;
     let header = RECT {
@@ -1062,8 +1062,8 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
 
     // Header: app icon inside a soft glass tile + crisp title + hairline divider.
     let hdr = lay.header;
-    let tile_sz = px(36);
-    let tile_x = px(14);
+    let tile_sz = px(30);
+    let tile_x = px(12);
     let tile_y = hdr.top + (hdr.bottom - hdr.top - tile_sz) / 2;
     let tile_r = RECT {
         left: tile_x,
@@ -1071,10 +1071,10 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         right: tile_x + tile_sz,
         bottom: tile_y + tile_sz,
     };
-    canvas.blend_round_rect(&tile_r, px(9), ice, if th.light { 0.45 } else { 0.08 });
-    canvas.stroke_round_rect_aa(&tile_r, px(9), ice, if th.light { 0.35 } else { 0.16 });
+    canvas.blend_round_rect(&tile_r, px(8), ice, if th.light { 0.45 } else { 0.08 });
+    canvas.stroke_round_rect_aa(&tile_r, px(8), ice, if th.light { 0.35 } else { 0.16 });
     if let Some(icon) = &st.jump.icon {
-        let size = px(24);
+        let size = px(20);
         let pixels = icon.bitmap(size);
         canvas.blend_icon(
             &pixels,
