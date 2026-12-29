@@ -50,6 +50,7 @@ struct MenuSession {
     done: bool,
     theme: Theme,
     down_seen: bool,
+    fg_at_open: HWND,
 }
 
 thread_local! {
@@ -524,11 +525,15 @@ unsafe fn open_submenu_for(level_idx: usize, row_idx: usize) {
         Some((lv.hwnd, children, x, y, lv.rect.left, s.theme))
     });
     close_from_level(level_idx + 1);
-    if let Some((parent, children, mut x, y, parent_left, th)) = info {
-        let (cw, _) = measure_menu(&children);
+    if let Some((parent, children, mut x, mut y, parent_left, th)) = info {
+        let (cw, ch) = measure_menu(&children);
         let scr_w = GetSystemMetrics(SM_CXSCREEN);
+        let scr_h = GetSystemMetrics(SM_CYSCREEN);
         if x + cw > scr_w - 6 {
             x = (parent_left - cw + 2).max(6);
+        }
+        if y + ch > scr_h - 6 {
+            y = (scr_h - ch - 6).max(6);
         }
         if let Some(sub) = create_popup_window(parent, children, x, y, false, th) {
             SESSION.with(|st| {
@@ -669,7 +674,7 @@ pub unsafe fn track_popup_menu(hwnd: HWND, hmenu: HMENU, bottom_align: bool) -> 
         return 0;
     };
     let root_hwnd = root.hwnd;
-    SetForegroundWindow(root_hwnd);
+    let fg_at_open = GetForegroundWindow();
     SESSION.with(|st| {
         *st.borrow_mut() = Some(MenuSession {
             levels: vec![root],
@@ -677,6 +682,7 @@ pub unsafe fn track_popup_menu(hwnd: HWND, hmenu: HMENU, bottom_align: bool) -> 
             done: false,
             theme: th,
             down_seen: false,
+            fg_at_open,
         });
     });
 
@@ -824,7 +830,7 @@ pub unsafe fn track_popup_menu(hwnd: HWND, hmenu: HMENU, bottom_align: bool) -> 
                     });
                     SESSION.with(|st| {
                         if let Some(ref mut s) = *st.borrow_mut() {
-                            if !fg.is_null() && !still_ours && s.down_seen {
+                            if !fg.is_null() && fg != s.fg_at_open && !still_ours && s.down_seen {
                                 s.done = true;
                             } else {
                                 s.down_seen = true;
