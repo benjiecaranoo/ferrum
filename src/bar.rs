@@ -742,7 +742,7 @@ pub unsafe fn show_start_menu(bar_index: usize) -> bool {
             true
         }
         WX_SETTINGS => {
-            open_uri("ms-settings:");
+            open_settings(None);
             true
         }
         WX_EXPLORER => {
@@ -807,11 +807,11 @@ pub unsafe fn show_clock_menu(bar_index: usize) -> bool {
     AppendMenuW(menu, MF_STRING, CLK_NOTIF_SETTINGS as usize, w2.as_ptr());
     match track_menu(hwnd, menu) as u32 {
         CLK_DATE_SETTINGS => {
-            open_uri("ms-settings:dateandtime");
+            open_settings(Some("time"));
             true
         }
         CLK_NOTIF_SETTINGS => {
-            open_uri("ms-settings:notifications");
+            open_settings(Some("system"));
             true
         }
         _ => false,
@@ -851,15 +851,15 @@ pub unsafe fn show_quick_menu(bar_index: usize) -> bool {
     AppendMenuW(menu, mute_flags, QK_TOGGLE_MUTE as usize, w4.as_ptr());
     match track_menu(hwnd, menu) as u32 {
         QK_NET_SETTINGS => {
-            open_uri("ms-settings:network");
+            open_settings(Some("network"));
             true
         }
         QK_SOUND_SETTINGS => {
-            open_uri("ms-settings:sound");
+            open_settings(Some("system"));
             true
         }
         QK_VOL_MIXER => {
-            open_uri("ms-settings:apps-volume");
+            open_settings(Some("system"));
             true
         }
         QK_TOGGLE_MUTE => {
@@ -1083,7 +1083,7 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
             true
         }
         MENU_TASKBAR_SETTINGS => {
-            open_uri("ms-settings:taskbar");
+            open_settings(Some("ferrum"));
             true
         }
         MENU_REPLACE => {

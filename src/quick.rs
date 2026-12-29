@@ -293,20 +293,7 @@ unsafe extern "system" fn wnd_proc(
             match action {
                 Some(QuickAction::Settings) => {
                     try_with_state(|st| hide(st));
-                    let path = std::env::var("LOCALAPPDATA")
-                        .map(|p| {
-                            std::path::PathBuf::from(p)
-                                .join("Programs")
-                                .join("winrust-taskbar")
-                                .join("winrust-settings.exe")
-                        })
-                        .ok()
-                        .filter(|p| p.exists());
-                    if let Some(p) = path {
-                        open_uri(&p.to_string_lossy());
-                    } else {
-                        open_uri("ms-settings:");
-                    }
+                    open_settings(None);
                 }
                 Some(QuickAction::OpenUri(uri)) => {
                     try_with_state(|st| hide(st));

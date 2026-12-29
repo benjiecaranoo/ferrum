@@ -41,6 +41,8 @@ pub const WM_WINKEY_SNAP_LEFT: u32 = WM_APP + 0x68;
 pub const WM_WINKEY_SNAP_RIGHT: u32 = WM_APP + 0x69;
 pub const WM_WINKEY_SNAP_UP: u32 = WM_APP + 0x6A;
 pub const WM_WINKEY_SNAP_DOWN: u32 = WM_APP + 0x6B;
+/// Posted when Win+I is pressed: opens Ferrum Settings.
+pub const WM_WINKEY_SETTINGS: u32 = WM_APP + 0x6C;
 
 /// Virtual-key code of the S key, a Win shortcut we claim.
 const VK_S_CODE: u32 = 0x53;
@@ -54,6 +56,8 @@ const VK_A_CODE: u32 = 0x41;
 const VK_N_CODE: u32 = 0x4E;
 /// Virtual-key code of the Z key, claimed for Snap Layouts.
 const VK_Z_CODE: u32 = 0x5A;
+/// Virtual-key code of the I key, claimed for Ferrum Settings.
+const VK_I_CODE: u32 = 0x49;
 /// Arrow virtual-key codes, claimed for Win+Arrow window tiling.
 const VK_LEFT_CODE: u32 = 0x25;
 const VK_UP_CODE: u32 = 0x26;
@@ -83,6 +87,8 @@ static WIN_A: AtomicBool = AtomicBool::new(false);
 static WIN_N: AtomicBool = AtomicBool::new(false);
 /// Set while a plain Win+Z gesture is in progress.
 static WIN_Z: AtomicBool = AtomicBool::new(false);
+/// Set while a plain Win+I gesture is in progress.
+static WIN_I: AtomicBool = AtomicBool::new(false);
 /// Tracked directly in the hook so `Win+Shift+S` works regardless of key order
 /// or `GetAsyncKeyState` timing.
 static SHIFT_HELD: AtomicBool = AtomicBool::new(false);
@@ -150,6 +156,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 WIN_A.store(false, Ordering::Relaxed);
                 WIN_N.store(false, Ordering::Relaxed);
                 WIN_Z.store(false, Ordering::Relaxed);
+                WIN_I.store(false, Ordering::Relaxed);
             }
         } else if is_win && up {
             if WIN_VK.load(Ordering::Relaxed) == vk {
@@ -163,7 +170,15 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 let win_a = WIN_A.swap(false, Ordering::Relaxed);
                 let win_n = WIN_N.swap(false, Ordering::Relaxed);
                 let win_z = WIN_Z.swap(false, Ordering::Relaxed);
+                let win_i = WIN_I.swap(false, Ordering::Relaxed);
                 let target = TARGET.load(Ordering::Relaxed);
+                if win_i {
+                    release_win_masked(vk, kb.scanCode);
+                    if target != 0 {
+                        PostMessageW(target as HWND, WM_WINKEY_SETTINGS, 0, 0);
+                    }
+                    return 1;
+                }
                 if win_z {
                     release_win_masked(vk, kb.scanCode);
                     if target != 0 {
@@ -224,6 +239,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                     || (vk == VK_A_CODE && WIN_A.load(Ordering::Relaxed))
                     || (vk == VK_N_CODE && WIN_N.load(Ordering::Relaxed))
                     || (vk == VK_Z_CODE && WIN_Z.load(Ordering::Relaxed))
+                    || (vk == VK_I_CODE && WIN_I.load(Ordering::Relaxed))
                 {
                     return 1;
                 }
@@ -270,6 +286,11 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                     COMBO.store(true, Ordering::Relaxed);
                     return 1;
                 }
+                if vk == VK_I_CODE && !COMBO.load(Ordering::Relaxed) && !modifier_held() {
+                    WIN_I.store(true, Ordering::Relaxed);
+                    COMBO.store(true, Ordering::Relaxed);
+                    return 1;
+                }
                 if !modifier_held()
                     && matches!(vk, VK_LEFT_CODE | VK_RIGHT_CODE | VK_UP_CODE | VK_DOWN_CODE)
                 {
@@ -294,7 +315,8 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 || (vk == VK_D_CODE && WIN_D.load(Ordering::Relaxed))
                 || (vk == VK_A_CODE && WIN_A.load(Ordering::Relaxed))
                 || (vk == VK_N_CODE && WIN_N.load(Ordering::Relaxed))
-                || (vk == VK_Z_CODE && WIN_Z.load(Ordering::Relaxed)))
+                || (vk == VK_Z_CODE && WIN_Z.load(Ordering::Relaxed))
+                || (vk == VK_I_CODE && WIN_I.load(Ordering::Relaxed)))
                 && WIN_VK.load(Ordering::Relaxed) != 0
             {
                 return 1;

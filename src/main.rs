@@ -728,6 +728,10 @@ unsafe extern "system" fn controller_wnd_proc(
             snip::start();
             0
         }
+        winkey::WM_WINKEY_SETTINGS => {
+            util::open_settings(None);
+            0
+        }
         winkey::WM_WINKEY_SNAP => {
             snap::toggle();
             0

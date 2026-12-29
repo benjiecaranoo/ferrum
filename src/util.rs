@@ -258,6 +258,34 @@ pub unsafe fn open_uri(uri: &str) {
     );
 }
 
+/// Launch Ferrum Settings (`winrust-settings.exe`) optionally deep-linked to a
+/// page (`"system"`, `"personalization"`, `"ferrum"`, `"network"`, `"apps"`,
+/// `"time"`, `"security"`, `"about"`), falling back to `ms-settings:`.
+pub unsafe fn open_settings(page: Option<&str>) {
+    let exe = std::env::var("LOCALAPPDATA")
+        .map(|p| {
+            std::path::PathBuf::from(p)
+                .join("Programs")
+                .join("winrust-taskbar")
+                .join("winrust-settings.exe")
+        })
+        .ok()
+        .filter(|p| p.exists());
+    if let Some(path) = exe {
+        let params = page.map(wide);
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            wide("open").as_ptr(),
+            wide(&path.to_string_lossy()).as_ptr(),
+            params.as_ref().map(|v| v.as_ptr()).unwrap_or(std::ptr::null()),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        );
+    } else {
+        open_uri("ms-settings:");
+    }
+}
+
 pub unsafe fn press_keys(keys: &[u16]) {
     for &k in keys {
         keybd_event(k as u8, 0, 0, 0);
