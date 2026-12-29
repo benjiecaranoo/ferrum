@@ -1209,11 +1209,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     let search_mode = st.search_mode;
     let show_taskview = st.show_taskview;
     let show_widgets = st.show_widgets;
-    // Automatically expand from Floating Dock into a flush full-width Windows 11
-    // taskbar whenever the foreground window is maximized (zero gap under maximized apps).
-    let fg_win = GetForegroundWindow();
-    let fg_maximized = !fg_win.is_null() && IsZoomed(fg_win) != 0;
-    let dock_mode = st.dock_mode && !fg_maximized;
+    let dock_mode = st.dock_mode;
     let dock_pill = layout(
         &mut st.bars[index],
         width,
