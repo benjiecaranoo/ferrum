@@ -1844,22 +1844,54 @@ pub unsafe fn activate_entry(st: &mut AppState, bar_index: usize, slot: usize) -
     if entry.tasks.len() == 1 {
         let hwnd = st.tasks[entry.tasks[0]].hwnd;
         let is_min = IsIconic(hwnd) != 0;
-        let is_fg = GetForegroundWindow() == hwnd || entry.focused;
+        let fg = GetForegroundWindow();
+        let is_fg = fg == hwnd || entry.focused;
         if is_min {
-            PostMessageW(hwnd, WM_SYSCOMMAND, SC_RESTORE as usize, 0);
             ShowWindowAsync(hwnd, SW_RESTORE);
+            let cur_tid = windows_sys::Win32::System::Threading::GetCurrentThreadId();
+            let fg_tid = if !fg.is_null() {
+                GetWindowThreadProcessId(fg, null_mut())
+            } else {
+                0
+            };
+            let target_tid = GetWindowThreadProcessId(hwnd, null_mut());
+            if fg_tid != 0 && fg_tid != cur_tid {
+                windows_sys::Win32::System::Threading::AttachThreadInput(cur_tid, fg_tid, 1);
+            }
+            if target_tid != 0 && target_tid != cur_tid && target_tid != fg_tid {
+                windows_sys::Win32::System::Threading::AttachThreadInput(cur_tid, target_tid, 1);
+            }
+            let _ = BringWindowToTop(hwnd);
             let _ = SetForegroundWindow(hwnd);
+            if fg_tid != 0 && fg_tid != cur_tid {
+                windows_sys::Win32::System::Threading::AttachThreadInput(cur_tid, fg_tid, 0);
+            }
+            if target_tid != 0 && target_tid != cur_tid && target_tid != fg_tid {
+                windows_sys::Win32::System::Threading::AttachThreadInput(cur_tid, target_tid, 0);
+            }
             if let Some(e) = st.bars[bar_index].entries.get_mut(slot) {
                 e.focused = true;
             }
         } else if is_fg {
-            PostMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE as usize, 0);
             ShowWindowAsync(hwnd, SW_MINIMIZE);
             if let Some(e) = st.bars[bar_index].entries.get_mut(slot) {
                 e.focused = false;
             }
         } else {
+            let cur_tid = windows_sys::Win32::System::Threading::GetCurrentThreadId();
+            let fg_tid = if !fg.is_null() {
+                GetWindowThreadProcessId(fg, null_mut())
+            } else {
+                0
+            };
+            if fg_tid != 0 && fg_tid != cur_tid {
+                windows_sys::Win32::System::Threading::AttachThreadInput(cur_tid, fg_tid, 1);
+            }
+            let _ = BringWindowToTop(hwnd);
             let _ = SetForegroundWindow(hwnd);
+            if fg_tid != 0 && fg_tid != cur_tid {
+                windows_sys::Win32::System::Threading::AttachThreadInput(cur_tid, fg_tid, 0);
+            }
             if let Some(e) = st.bars[bar_index].entries.get_mut(slot) {
                 e.focused = true;
             }
