@@ -566,17 +566,33 @@ pub fn dismiss(st: &mut AppState) {
 /// directly above our taskbar's chevron so every icon, tooltip, left-click,
 /// right-click, double-click, and native context menu works identically to
 /// default Windows 11.
+static OV_TOGGLE_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static OV_LAST_SHOW_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub unsafe fn toggle(bar_index: usize) {
+    if OV_TOGGLE_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     let existing = overflow_window();
     let was_visible = !existing.is_null() && IsWindowVisible(existing) != 0;
     if !existing.is_null() {
         restore_overflow_window(existing);
     }
+    let now = windows_sys::Win32::System::SystemInformation::GetTickCount64();
+    let last_show = OV_LAST_SHOW_MS.load(std::sync::atomic::Ordering::Relaxed);
     if was_visible {
         ShowWindow(existing, SW_HIDE);
         with_state(|st| {
             st.tray.visible = false;
         });
+        OV_LAST_SHOW_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+        OV_TOGGLE_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+        return;
+    }
+    // Debounce rapid clicks so Windows auto-hiding the overflow window on
+    // taskbar focus loss doesn't immediately re-open it.
+    if last_show != 0 && now.saturating_sub(last_show) < 400 {
+        OV_TOGGLE_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
         return;
     }
 
@@ -594,6 +610,7 @@ pub unsafe fn toggle(bar_index: usize) {
     });
 
     let Some(uia) = uia_new() else {
+        OV_TOGGLE_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
         return;
     };
     let btn = find_shell_chevron(uia);
@@ -608,6 +625,11 @@ pub unsafe fn toggle(bar_index: usize) {
     release(uia);
     if !ok {
         show_standalone_tray_menu(chevron_cx, anchor_top);
+        OV_LAST_SHOW_MS.store(
+            windows_sys::Win32::System::SystemInformation::GetTickCount64(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        OV_TOGGLE_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
         return;
     }
 
@@ -620,6 +642,7 @@ pub unsafe fn toggle(bar_index: usize) {
         Sleep(15);
     }
     if ov.is_null() {
+        OV_TOGGLE_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
         return;
     }
 
@@ -649,6 +672,11 @@ pub unsafe fn toggle(bar_index: usize) {
         );
     }
     SetForegroundWindow(ov);
+    OV_LAST_SHOW_MS.store(
+        windows_sys::Win32::System::SystemInformation::GetTickCount64(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    OV_TOGGLE_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Fallback menu shown when clicking `^` while `explorer.exe` is not running
@@ -1412,6 +1440,7 @@ static OV_ACTIVE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 
 unsafe fn restore_overflow_window(ov: HWND) {
     if ov.is_null() {
+        OV_TOGGLE_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
         return;
     }
     let orig = OV_ORIG_EX.swap(0, std::sync::atomic::Ordering::Relaxed);
@@ -2046,6 +2075,7 @@ pub unsafe fn refresh_inline() -> bool {
 /// the same tooltip (or the same slot when the tooltip has changed).
 pub unsafe fn invoke_inline(name: &str, index: usize) {
     let Some(uia) = uia_new() else {
+        OV_TOGGLE_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
         return;
     };
     let elems: Vec<(String, ComObj)> = inline_elements(uia)
