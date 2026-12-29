@@ -701,40 +701,356 @@ unsafe fn apply_refresh_rate(hz: u32) -> String {
     }
 }
 
+const DD_ROW_H: i32 = 34;
+const DD_PAD: i32 = 6;
+const DD_MAX_H: i32 = 340;
+
+struct DropdownState {
+    items: Vec<(String, bool)>,
+    hover: i32,
+    scroll: i32,
+    result: Option<usize>,
+    done: bool,
+    pal: Palette,
+}
+
+thread_local! {
+    static DD_STATE: RefCell<Option<DropdownState>> = RefCell::new(None);
+}
+
+unsafe fn dd_paint(hwnd: HWND) {
+    let mut ps: PAINTSTRUCT = std::mem::zeroed();
+    let hdc = BeginPaint(hwnd, &mut ps);
+    if hdc.is_null() {
+        return;
+    }
+    let mut rc: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut rc);
+    let w = rc.right - rc.left;
+    let h = rc.bottom - rc.top;
+    if w <= 0 || h <= 0 {
+        EndPaint(hwnd, &ps);
+        return;
+    }
+    let mem = CreateCompatibleDC(hdc);
+    let bmp = CreateCompatibleBitmap(hdc, w, h);
+    let old_bmp = SelectObject(mem, bmp as HGDIOBJ);
+    let f_ui = make_font(13, 400, "Segoe UI Variable Text");
+    let f_semi = make_font(13, 600, "Segoe UI Variable Text");
+    let f_ic = make_font(12, 400, "Segoe Fluent Icons");
+
+    DD_STATE.with(|st| {
+        if let Some(ref d) = *st.borrow() {
+            let pal = d.pal;
+            let bg_br = CreateSolidBrush(pal.card);
+            FillRect(mem, &rc, bg_br);
+            DeleteObject(bg_br as HGDIOBJ);
+
+            for (i, (label, active)) in d.items.iter().enumerate() {
+                let top = DD_PAD + i as i32 * DD_ROW_H - d.scroll;
+                let row = RECT {
+                    left: DD_PAD,
+                    top,
+                    right: w - DD_PAD,
+                    bottom: top + DD_ROW_H - 2,
+                };
+                if row.bottom < 0 || row.top > h {
+                    continue;
+                }
+                let is_hov = d.hover == i as i32;
+                if *active || is_hov {
+                    round_fill(mem, &row, 6, pal.card_hov, None);
+                }
+                if *active {
+                    round_fill(
+                        mem,
+                        &RECT {
+                            left: row.left + 2,
+                            top: row.top + 8,
+                            right: row.left + 5,
+                            bottom: row.bottom - 8,
+                        },
+                        2,
+                        pal.accent,
+                        None,
+                    );
+                }
+                draw_text(
+                    mem,
+                    label,
+                    &RECT {
+                        left: row.left + 14,
+                        top: row.top,
+                        right: row.right - 28,
+                        bottom: row.bottom,
+                    },
+                    if *active { f_semi } else { f_ui },
+                    if *active || is_hov { pal.text } else { pal.dim },
+                    DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+                );
+                if *active {
+                    draw_text(
+                        mem,
+                        "\u{E73E}",
+                        &RECT {
+                            left: row.right - 26,
+                            top: row.top,
+                            right: row.right - 6,
+                            bottom: row.bottom,
+                        },
+                        f_ic,
+                        pal.accent,
+                        DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+                    );
+                }
+            }
+        }
+    });
+
+    DeleteObject(f_ui as HGDIOBJ);
+    DeleteObject(f_semi as HGDIOBJ);
+    DeleteObject(f_ic as HGDIOBJ);
+    BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, old_bmp);
+    DeleteObject(bmp as HGDIOBJ);
+    DeleteDC(mem);
+    EndPaint(hwnd, &ps);
+}
+
+unsafe extern "system" fn dd_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            dd_paint(hwnd);
+            0
+        }
+        WM_MOUSEMOVE => {
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            let changed = DD_STATE.with(|st| {
+                if let Some(ref mut d) = *st.borrow_mut() {
+                    let idx = (y - DD_PAD + d.scroll) / DD_ROW_H;
+                    let nh = if idx >= 0 && (idx as usize) < d.items.len() {
+                        idx
+                    } else {
+                        -1
+                    };
+                    if nh != d.hover {
+                        d.hover = nh;
+                        return true;
+                    }
+                }
+                false
+            });
+            if changed {
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            }
+            0
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam >> 16) & 0xFFFF) as i16 as i32;
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+            let view_h = rc.bottom - rc.top;
+            DD_STATE.with(|st| {
+                if let Some(ref mut d) = *st.borrow_mut() {
+                    let total_h = d.items.len() as i32 * DD_ROW_H + DD_PAD * 2;
+                    let max_sc = (total_h - view_h).max(0);
+                    d.scroll = (d.scroll - (delta / 120) * DD_ROW_H).clamp(0, max_sc);
+                }
+            });
+            InvalidateRect(hwnd, null_mut(), FALSE);
+            0
+        }
+        WM_LBUTTONDOWN => {
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            DD_STATE.with(|st| {
+                if let Some(ref mut d) = *st.borrow_mut() {
+                    let idx = (y - DD_PAD + d.scroll) / DD_ROW_H;
+                    if idx >= 0 && (idx as usize) < d.items.len() {
+                        d.result = Some(idx as usize);
+                    }
+                    d.done = true;
+                }
+            });
+            0
+        }
+        WM_KEYDOWN => {
+            let vk = wparam as u16;
+            if vk == VK_ESCAPE {
+                DD_STATE.with(|st| {
+                    if let Some(ref mut d) = *st.borrow_mut() {
+                        d.done = true;
+                    }
+                });
+            } else if vk == 0x0D {
+                // VK_RETURN
+                DD_STATE.with(|st| {
+                    if let Some(ref mut d) = *st.borrow_mut() {
+                        if d.hover >= 0 && (d.hover as usize) < d.items.len() {
+                            d.result = Some(d.hover as usize);
+                        }
+                        d.done = true;
+                    }
+                });
+            } else if vk == 0x26 || vk == 0x28 {
+                // VK_UP / VK_DOWN
+                let mut rc: RECT = std::mem::zeroed();
+                GetClientRect(hwnd, &mut rc);
+                let view_h = rc.bottom - rc.top;
+                DD_STATE.with(|st| {
+                    if let Some(ref mut d) = *st.borrow_mut() {
+                        let n = d.items.len() as i32;
+                        if n > 0 {
+                            let cur = if d.hover < 0 { 0 } else { d.hover };
+                            let next = if vk == 0x28 { (cur + 1).min(n - 1) } else { (cur - 1).max(0) };
+                            d.hover = next;
+                            let top = DD_PAD + next * DD_ROW_H;
+                            if top - d.scroll < DD_PAD {
+                                d.scroll = (top - DD_PAD).max(0);
+                            } else if top + DD_ROW_H - d.scroll > view_h - DD_PAD {
+                                d.scroll = top + DD_ROW_H + DD_PAD - view_h;
+                            }
+                        }
+                    }
+                });
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            }
+            0
+        }
+        WM_ACTIVATE => {
+            if (wparam & 0xFFFF) == 0 {
+                DD_STATE.with(|st| {
+                    if let Some(ref mut d) = *st.borrow_mut() {
+                        d.done = true;
+                    }
+                });
+            }
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
 unsafe fn show_dropdown(hwnd: HWND, anchor_client: RECT, items: &[(String, bool)]) -> Option<usize> {
     if items.is_empty() {
         return None;
     }
-    let menu = CreatePopupMenu();
-    if menu.is_null() {
-        return None;
+    let pal = STATE.with(|s| s.borrow().pal);
+    let active_idx = items.iter().position(|(_, a)| *a).map(|i| i as i32).unwrap_or(0);
+    DD_STATE.with(|st| {
+        *st.borrow_mut() = Some(DropdownState {
+            items: items.to_vec(),
+            hover: active_idx,
+            scroll: 0,
+            result: None,
+            done: false,
+            pal,
+        });
+    });
+
+    static REGISTERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let hinst = GetModuleHandleW(null_mut());
+    let cls = wide("FerrumSettingsDropdown");
+    if !REGISTERED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW | CS_DROPSHADOW,
+            lpfnWndProc: Some(dd_wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinst,
+            hIcon: null_mut(),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hbrBackground: null_mut(),
+            lpszMenuName: null_mut(),
+            lpszClassName: cls.as_ptr(),
+            hIconSm: null_mut(),
+        };
+        RegisterClassExW(&wc);
     }
-    for (i, (label, checked)) in items.iter().enumerate() {
-        let flags = MF_STRING | if *checked { MF_CHECKED } else { 0 };
-        AppendMenuW(menu, flags, i + 1, wide(label).as_ptr());
-    }
+
+    let max_chars = items.iter().map(|(l, _)| l.len()).max().unwrap_or(10) as i32;
+    let w = (max_chars * 8 + 72).clamp(220, 340);
+    let full_h = items.len() as i32 * DD_ROW_H + DD_PAD * 2;
+    let h = full_h.min(DD_MAX_H);
+
     let mut pt = POINT {
-        x: anchor_client.right - 14,
-        y: anchor_client.bottom - 2,
+        x: anchor_client.right - 12,
+        y: anchor_client.bottom + 2,
     };
     ClientToScreen(hwnd, &mut pt);
-    SetForegroundWindow(hwnd);
-    let cmd = TrackPopupMenu(
-        menu,
-        TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_TOPALIGN,
-        pt.x,
-        pt.y,
-        0,
+    let scr_h = GetSystemMetrics(SM_CYSCREEN);
+    let scr_w = GetSystemMetrics(SM_CXSCREEN);
+    let px = (pt.x - w).clamp(8, (scr_w - w - 8).max(8));
+    let py = if pt.y + h > scr_h - 48 {
+        let mut top_pt = POINT {
+            x: anchor_client.right - 12,
+            y: anchor_client.top - 2,
+        };
+        ClientToScreen(hwnd, &mut top_pt);
+        (top_pt.y - h).max(8)
+    } else {
+        pt.y
+    };
+
+    let dd = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+        cls.as_ptr(),
+        wide("").as_ptr(),
+        WS_POPUP | WS_VISIBLE,
+        px,
+        py,
+        w,
+        h,
         hwnd,
         null_mut(),
-    ) as usize;
-    PostMessageW(hwnd, WM_NULL, 0, 0);
-    DestroyMenu(menu);
-    if cmd > 0 && cmd <= items.len() {
-        Some(cmd - 1)
-    } else {
-        None
+        hinst,
+        null_mut(),
+    );
+    if dd.is_null() {
+        return None;
     }
+
+    // DWM rounded corners + subtle border color (Windows 11 native!)
+    let round_pref: u32 = 2; // DWMWCP_ROUND
+    let _ = DwmSetWindowAttribute(
+        dd,
+        33, // DWMWA_WINDOW_CORNER_PREFERENCE
+        &round_pref as *const u32 as *const _,
+        std::mem::size_of::<u32>() as u32,
+    );
+    let border_col = pal.border;
+    let _ = DwmSetWindowAttribute(
+        dd,
+        34, // DWMWA_BORDER_COLOR
+        &border_col as *const u32 as *const _,
+        std::mem::size_of::<u32>() as u32,
+    );
+
+    SetForegroundWindow(dd);
+    windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(dd);
+
+    let mut msg: MSG = std::mem::zeroed();
+    loop {
+        let done = DD_STATE.with(|st| st.borrow().as_ref().map(|d| d.done).unwrap_or(true));
+        if done {
+            break;
+        }
+        if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
+            break;
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    DestroyWindow(dd);
+    SetForegroundWindow(hwnd);
+    DD_STATE.with(|st| st.borrow_mut().take().and_then(|d| d.result))
 }
 
 unsafe fn power_status_label() -> String {
