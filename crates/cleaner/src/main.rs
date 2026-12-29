@@ -337,12 +337,16 @@ fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
     HIT_NONE
 }
 
-unsafe fn round_rect_fill(dc: HDC, r: &RECT, _rad: i32, fill: u32, border: Option<u32>) {
+unsafe fn round_rect_fill(dc: HDC, r: &RECT, rad: i32, fill: u32, border: Option<u32>) {
     let br = CreateSolidBrush(fill);
     let pen = match border { Some(bc) => CreatePen(PS_SOLID, 1, bc), None => GetStockObject(NULL_PEN) as HPEN };
     let ob = SelectObject(dc, br as HGDIOBJ);
     let op = SelectObject(dc, pen as HGDIOBJ);
-    Rectangle(dc, r.left, r.top, r.right, r.bottom);
+    if rad > 0 {
+        RoundRect(dc, r.left, r.top, r.right, r.bottom, rad * 2, rad * 2);
+    } else {
+        Rectangle(dc, r.left, r.top, r.right, r.bottom);
+    }
     SelectObject(dc, op);
     SelectObject(dc, ob);
     DeleteObject(br as HGDIOBJ);

@@ -863,7 +863,7 @@ fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
     HIT_NONE
 }
 
-unsafe fn round_rect_fill(dc: HDC, r: &RECT, _rad: i32, fill: u32, border: Option<u32>) {
+unsafe fn round_rect_fill(dc: HDC, r: &RECT, rad: i32, fill: u32, border: Option<u32>) {
     let br = CreateSolidBrush(fill);
     let pen = match border {
         Some(bc) => CreatePen(PS_SOLID, 1, bc),
@@ -871,7 +871,11 @@ unsafe fn round_rect_fill(dc: HDC, r: &RECT, _rad: i32, fill: u32, border: Optio
     };
     let ob = SelectObject(dc, br as HGDIOBJ);
     let op = SelectObject(dc, pen as HGDIOBJ);
-    Rectangle(dc, r.left, r.top, r.right, r.bottom);
+    if rad > 0 {
+        RoundRect(dc, r.left, r.top, r.right, r.bottom, rad * 2, rad * 2);
+    } else {
+        Rectangle(dc, r.left, r.top, r.right, r.bottom);
+    }
     SelectObject(dc, op);
     SelectObject(dc, ob);
     DeleteObject(br as HGDIOBJ);
@@ -1171,12 +1175,12 @@ unsafe fn paint(hwnd: HWND) {
                     }
                     let bar_w = (68.0 * (p.ram_mb / max_ram).clamp(0.0, 1.0) as f32).round() as i32;
                     if bar_w > 2 {
-                        round_rect_fill(mem, &RECT { left: col_thr - 6 - bar_w, top: bot - 3, right: col_thr - 6, bottom: bot - 1 }, 1, pal.accent, None);
+                        round_rect_fill(mem, &RECT { left: col_thr - 6 - bar_w, top: bot - 2, right: col_thr - 6, bottom: bot }, 1, pal.accent, None);
                     }
                     draw_text(mem, &p.name, &RECT { left: 28, top, right: col_pid - 6, bottom: bot }, if is_sel { f_semi } else { f_body }, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
                     draw_text(mem, &format!("{}", p.pid), &RECT { left: col_pid, top, right: col_cpu - 6, bottom: bot }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
                     draw_text(mem, &format!("{:.1}%", p.cpu_pct), &RECT { left: col_cpu, top, right: col_ram - 6, bottom: bot }, f_mono, if p.cpu_pct >= 5.0 { pal.accent } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-                    draw_text(mem, &format!("{:.1} MB", p.ram_mb), &RECT { left: col_ram, top, right: col_thr - 6, bottom: bot }, f_mono, pal.text, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                    draw_text(mem, &format!("{:.1} MB", p.ram_mb), &RECT { left: col_ram, top: top - 1, right: col_thr - 6, bottom: bot - 3 }, f_mono, pal.text, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
                     draw_text(mem, &format!("{}", p.threads), &RECT { left: col_thr, top, right: w - 24, bottom: bot }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
                 }
 
