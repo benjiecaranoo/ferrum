@@ -7,6 +7,9 @@
 //! Startup apps manager, Always-on-top pin, sortable columns, right-click menu,
 //! search filter, and End task.
 
+#[path = "../../explorer/src/menu.rs"]
+mod menu;
+
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -1365,10 +1368,7 @@ unsafe fn show_process_menu(hwnd: HWND, pid: u32, name: String) {
 
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
-    SetForegroundWindow(hwnd);
-    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, null_mut()) as usize;
-    PostMessageW(hwnd, WM_NULL, 0, 0);
-    DestroyMenu(menu);
+    let cmd = menu::track_popup_menu(hwnd, menu, pt.x, pt.y);
 
     match cmd {
         CMD_END => end_pid(hwnd, pid),

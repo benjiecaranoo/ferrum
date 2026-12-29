@@ -109,6 +109,9 @@ fn glyph_for(label: &str) -> &'static str {
     else if l.starts_with("name") || l.starts_with("date") || l.starts_with("type") || l.starts_with("size") || l.starts_with("asc") || l.starts_with("desc") { "\u{E8CB}" }
     else if l.starts_with("select all") { "\u{E8B3}" }
     else if l.starts_with("pin") { "\u{E718}" }
+    else if l.starts_with("end task") { "\u{E711}" }
+    else if l.starts_with("restart") { "\u{E72C}" }
+    else if l.starts_with("search") { "\u{E721}" }
     else { "" }
 }
 

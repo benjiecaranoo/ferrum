@@ -196,15 +196,21 @@ fn candidate_dirs() -> Vec<(&'static str, &'static str, PathBuf)> {
         let brave = l.join("BraveSoftware\\Brave-Browser\\User Data\\Default\\Cache");
         if brave.exists() { out.push(("Brave Cache", "Brave Browser web cache", brave)); }
         out.push(("Shader Cache", "DirectX D3DSCache shaders", l.join("D3DSCache")));
+        let chrome_cc = l.join("Google\\Chrome\\User Data\\Default\\Code Cache");
+        if chrome_cc.exists() { out.push(("Chrome Code Cache", "Compiled JS/Wasm cache", chrome_cc)); }
         out.push(("Crash Dumps", "Local application crash dumps", l.join("CrashDumps")));
     }
     if let Ok(appdata) = std::env::var("APPDATA") {
         let a = PathBuf::from(appdata);
         let vscode = a.join("Code\\Cache");
         if vscode.exists() { out.push(("VS Code Cache", "Visual Studio Code cache", vscode)); }
+        let discord = a.join("discord\\Cache\\Cache_Data");
+        if discord.exists() { out.push(("Discord Cache", "Discord media & web cache", discord)); }
         let npm = a.join("npm-cache");
         if npm.exists() { out.push(("npm Cache", "Node.js npm package cache", npm)); }
     }
+    let wer = PathBuf::from("C:\\ProgramData\\Microsoft\\Windows\\WER\\ReportArchive");
+    if wer.exists() { out.push(("Error Reports", "Windows WER crash archives", wer)); }
     out.push(("Windows Update Cache", "Downloaded update packages", PathBuf::from("C:\\Windows\\SoftwareDistribution\\Download")));
     out
 }
