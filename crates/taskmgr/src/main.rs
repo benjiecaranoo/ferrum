@@ -1110,13 +1110,9 @@ unsafe fn paint(hwnd: HWND) {
                     draw_area_graph(mem, &sp_r, &d.cpu_hist, 100.0, pal.accent, fill, None, 2);
                 }
                 1 => {
-                    draw_text(mem, &format!("MEM · {}", d.procs.len()), &RECT { left: c.left + 10, top: c.top + 7, right: c.right - 10, bottom: c.top + 23 }, f_title, pal.dim, DT_SINGLELINE | DT_LEFT);
-                    draw_text(mem, &format!("{}%", d.ram_pct), &RECT { left: c.left + 10, top: c.top + 24, right: c.left + 64, bottom: c.bottom - 18 }, f_big, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-                    draw_text(mem, &format!("{:.1}/{:.0}G", d.ram_used_gb, d.ram_total_gb), &RECT { left: c.left + 58, top: c.top + 24, right: c.right - 10, bottom: c.bottom - 18 }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-                    let rtrack = RECT { left: c.left + 10, top: c.bottom - 14, right: c.right - 10, bottom: c.bottom - 8 };
-                    round_rect_fill(mem, &rtrack, 3, pal.bar_bg, None);
-                    let fw = ((rtrack.right - rtrack.left) as f32 * (d.ram_pct as f32 / 100.0)).round() as i32;
-                    if fw > 0 { round_rect_fill(mem, &RECT { right: (rtrack.left + fw).min(rtrack.right), ..rtrack }, 3, pal.accent, None); }
+                    draw_text(mem, &format!("MEM  {:.1}/{:.0}G", d.ram_used_gb, d.ram_total_gb), &RECT { left: c.left + 10, top: c.top + 7, right: c.right - 6, bottom: c.top + 23 }, f_title, pal.dim, DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS);
+                    draw_text(mem, &format!("{}%", d.ram_pct), &RECT { left: c.left + 10, top: c.top + 26, right: c.left + 68, bottom: c.bottom - 10 }, f_big, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                    draw_area_graph(mem, &sp_r, &d.mem_hist, 100.0, pal.accent, fill, None, 2);
                 }
                 2 => {
                     draw_text(mem, &format!("DISK  R{:.1} W{:.1}", d.disk_read_mbs, d.disk_write_mbs), &RECT { left: c.left + 10, top: c.top + 7, right: c.right - 6, bottom: c.top + 23 }, f_title, pal.dim, DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS);

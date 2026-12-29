@@ -447,10 +447,13 @@ impl Canvas {
         } else {
             crate::util::fill_panel(self.dc, rect, th.panel_bg);
         }
-        // The rim follows the panel's corner radius, so it does not run square
-        // into the clipped corners the way a hard rectangle would.
-        let rim_a = if th.light { 0.14 } else { 0.16 };
-        self.stroke_round_rect_aa(rect, corner, th.bar_top_border, rim_a);
+        // Refined Apple Liquid Glass surface: subtle cool-ice wash + razor-thin
+        // optical rounded rim matching the Triple-Island taskbar and Mica panels.
+        let ice = rgb(242, 246, 255);
+        let wash_a = if th.light { 0.14 } else { 0.045 };
+        self.blend_round_rect(rect, corner, ice, wash_a);
+        let rim_a = if th.light { 0.36 } else { 0.22 };
+        self.stroke_round_rect_aa(rect, corner, ice, rim_a);
     }
 
     /// Paint a Windows 11 **Mica** surface: an almost opaque panel with a
