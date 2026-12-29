@@ -387,7 +387,8 @@ pub fn layout(
     search_mode: u8,
     show_taskview: bool,
     show_widgets: bool,
-) {
+    dock_mode: bool,
+) -> RECT {
     let scale = bar.scale;
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
     let empty = RECT {
@@ -397,10 +398,83 @@ pub fn layout(
         bottom: 0,
     };
 
+    let clock_w = px(CLOCK_WIDTH);
+    let quick_w = if crate::quick::has_battery() {
+        px(QUICK_SETTINGS + 24)
+    } else {
+        px(QUICK_SETTINGS)
+    };
+    let inline_w = px(INLINE_ICON);
+    let chev_w = px(CHEVRON);
+    let search_w = match search_mode {
+        0 => px(SEARCH_BUTTON),
+        2 => 0,
+        _ => px(SEARCH_BOX_WIDTH),
+    };
+    let tv_w = if show_taskview { px(TASK_VIEW) } else { 0 };
+    let group_width = px(START_BUTTON)
+        + search_w
+        + tv_w
+        + bar.entries.len() as i32 * px(ENTRY_WIDTH);
+
+    if dock_mode {
+        // macOS Floating Dock capsule: pack [Start | Search | Apps] + [1px divider] + [Tray | Quick | Clock]
+        // snugly into a centered floating rounded glass pill.
+        let pad_x = px(12);
+        let sep_gap = px(14);
+        let tray_w = chev_w + inline_n as i32 * inline_w + quick_w + clock_w;
+        let dock_w = (pad_x * 2 + group_width + sep_gap + tray_w).min(width - px(16));
+        let dock_left = ((width - dock_w) / 2).max(px(8));
+        let dock_pill = RECT {
+            left: dock_left,
+            top: px(1),
+            right: dock_left + dock_w,
+            bottom: height - px(3),
+        };
+        bar.desktop_rect = empty;
+        bar.bell_rect = empty;
+        bar.widgets_rect = empty;
+
+        let mut x = dock_pill.left + pad_x;
+        bar.start_rect = RECT { left: x, top: 0, right: x + px(START_BUTTON), bottom: height };
+        x += px(START_BUTTON);
+
+        if search_w > 0 {
+            bar.search_rect = RECT { left: x, top: 0, right: x + search_w, bottom: height };
+            x += search_w;
+        } else {
+            bar.search_rect = empty;
+        }
+        if tv_w > 0 {
+            bar.taskview_rect = RECT { left: x, top: 0, right: x + tv_w, bottom: height };
+            x += tv_w;
+        } else {
+            bar.taskview_rect = empty;
+        }
+        bar.entry_rects.clear();
+        for _ in &bar.entries {
+            bar.entry_rects.push(RECT { left: x, top: 0, right: x + px(ENTRY_WIDTH), bottom: height });
+            x += px(ENTRY_WIDTH);
+        }
+
+        // Right half of the dock capsule: [Chevron][Inline...][Quick Settings][Clock]
+        x += sep_gap;
+        bar.chevron_rect = RECT { left: x, top: 0, right: x + chev_w, bottom: height };
+        x += chev_w;
+        bar.inline_rects.clear();
+        for _ in 0..inline_n {
+            bar.inline_rects.push(RECT { left: x, top: 0, right: x + inline_w, bottom: height });
+            x += inline_w;
+        }
+        bar.quick_rect = RECT { left: x, top: 0, right: x + quick_w, bottom: height };
+        x += quick_w;
+        bar.clock_rect = RECT { left: x, top: 0, right: (x + clock_w).min(dock_pill.right - px(6)), bottom: height };
+
+        return dock_pill;
+    }
+
     // System tray, laid out from the right edge inwards the way Windows 11
     // does: [show desktop][clock + date][network + volume][hidden icons].
-    // Windows 11 24H2 dropped the standalone notification bell, so the clock
-    // sits directly against the show-desktop sliver.
     let desktop = px(SHOW_DESKTOP);
     bar.desktop_rect = RECT {
         left: width - desktop,
@@ -408,23 +482,12 @@ pub fn layout(
         right: width,
         bottom: height,
     };
-
-    // The bell was removed in Windows 11 24H2; keep the slot empty so the
-    // hover hit-test never lands on it.
     bar.bell_rect = empty;
-
-    let clock_w = px(CLOCK_WIDTH);
     bar.clock_rect = RECT {
         left: bar.desktop_rect.left - clock_w,
         top: 0,
         right: bar.desktop_rect.left,
         bottom: height,
-    };
-
-    let quick_w = if crate::quick::has_battery() {
-        px(QUICK_SETTINGS + 24)
-    } else {
-        px(QUICK_SETTINGS)
     };
     bar.quick_rect = RECT {
         left: bar.clock_rect.left - quick_w,
@@ -432,11 +495,6 @@ pub fn layout(
         right: bar.clock_rect.left,
         bottom: height,
     };
-
-    // Promoted inline tray icons sit between the hidden-icons chevron and the
-    // quick settings group, in the same order the shell uses.
-    let inline_w = px(INLINE_ICON);
-    let chev_w = px(CHEVRON);
     let chevron_left = bar.quick_rect.left - inline_n as i32 * inline_w - chev_w;
     bar.chevron_rect = RECT {
         left: chevron_left,
@@ -454,16 +512,6 @@ pub fn layout(
             bottom: height,
         });
     }
-
-    let search_w = match search_mode {
-        0 => px(SEARCH_BUTTON),
-        2 => 0,
-        _ => px(SEARCH_BOX_WIDTH),
-    };
-    let tv_w = if show_taskview { px(TASK_VIEW) } else { 0 };
-
-    // The Widgets (weather) button lives at the far-left edge of the taskbar
-    // in Windows 11 24H2, outside the aligned app cluster.
     if show_widgets {
         let wg_w = px(WIDGET_BUTTON);
         bar.widgets_rect = RECT {
@@ -477,10 +525,6 @@ pub fn layout(
     }
 
     // Main app group: [Start][Search?][Task View?][Apps...]
-    let group_width = px(START_BUTTON)
-        + search_w
-        + tv_w
-        + bar.entries.len() as i32 * px(ENTRY_WIDTH);
     let group_left = match align {
         // Left
         0 => {
@@ -539,6 +583,7 @@ pub fn layout(
         });
         x += px(ENTRY_WIDTH);
     }
+    RECT { left: 0, top: 0, right: width, bottom: height }
 }
 
 /// Which interactive element sits under the cursor.
@@ -1129,7 +1174,8 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     let search_mode = st.search_mode;
     let show_taskview = st.show_taskview;
     let show_widgets = st.show_widgets;
-    layout(
+    let dock_mode = st.dock_mode;
+    let dock_pill = layout(
         &mut st.bars[index],
         width,
         height,
@@ -1138,6 +1184,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         search_mode,
         show_taskview,
         show_widgets,
+        dock_mode,
     );
     let scale = st.bars[index].scale;
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
@@ -1189,9 +1236,25 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         wide("Segoe UI Variable Text").as_ptr(),
     );
 
-    // Signature Windows 11 1 px translucent hairline border along the top edge.
-    let top_border_alpha = if th.light { 0.08 } else { 0.07 };
-    canvas.blend_hline(0, width, 0, th.bar_top_border, top_border_alpha);
+    if dock_mode {
+        // macOS Floating Dock glass capsule rim + subtle vertical divider
+        let rim_a = if th.light { 0.22 } else { 0.16 };
+        canvas.stroke_round_rect_aa(&dock_pill, px(16), th.bar_top_border, rim_a);
+        let div_x = st.bars[index].chevron_rect.left - px(7);
+        if div_x > dock_pill.left + px(20) && div_x < dock_pill.right - px(20) {
+            canvas.blend_vline(
+                div_x,
+                dock_pill.top + px(10),
+                dock_pill.bottom - px(10),
+                th.bar_top_border,
+                if th.light { 0.18 } else { 0.14 },
+            );
+        }
+    } else {
+        // Signature Windows 11 1 px translucent hairline border along the top edge.
+        let top_border_alpha = if th.light { 0.08 } else { 0.07 };
+        canvas.blend_hline(0, width, 0, th.bar_top_border, top_border_alpha);
+    }
 
     let bar = &st.bars[index];
     let entries = bar.entries.len();
@@ -1303,21 +1366,31 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         // behind the icon — no outline, no accent wash. The accent shows up
         // only in the running pill underneath.
         if entry.focused {
-            let focus_a = if th.light { 0.085 } else { 0.125 };
-            let r = RECT {
-                left: rect.left + px(1),
-                top: px(2),
-                right: rect.right - px(1),
-                bottom: height - px(2),
+            let focus_a = if th.light { 0.085 } else { 0.11 };
+            let r = if dock_mode {
+                RECT {
+                    left: rect.left + px(2),
+                    top: dock_pill.top + px(3),
+                    right: rect.right - px(2),
+                    bottom: dock_pill.bottom - px(3),
+                }
+            } else {
+                RECT {
+                    left: rect.left + px(1),
+                    top: px(3),
+                    right: rect.right - px(1),
+                    bottom: height - px(3),
+                }
             };
-            canvas.blend_round_rect(&r, px(7), th.bar_hover, focus_a);
+            canvas.blend_round_rect(&r, px(8), th.bar_hover, focus_a);
         }
 
         paint_tile(&mut canvas, &rect, box_h, lift);
 
         let s = if pressed { px(22) } else { px(24) };
         let ix = (rect.left + rect.right) / 2 - s / 2;
-        let iy = height / 2 - s / 2;
+        let lift_y = if dock_mode { (alpha * px(3) as f32).round() as i32 } else { 0 };
+        let iy = height / 2 - s / 2 - lift_y - if dock_mode { px(2) } else { 0 };
         let is_store = entry
             .pin
             .and_then(|pi| st.pins.get(pi))
@@ -1372,16 +1445,33 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             );
         }
 
-        // Running indicator: anti-aliased wide accent pill for the focused app,
-        // short neutral pill for background apps.
+        // Running indicator: macOS glowing dot in dock mode, Win11 pill otherwise.
         if !entry.tasks.is_empty() {
             let cx = (rect.left + rect.right) / 2;
-            let (w, color) = if entry.focused {
-                (px(16), th.accent_highlight)
+            if dock_mode {
+                let dot_w = if entry.focused { px(6) } else { px(4) };
+                let dot_h = px(4).max(3);
+                let dot_y = dock_pill.bottom - px(5);
+                let dot_col = if entry.focused { th.accent_highlight } else { th.indicator_dim };
+                canvas.blend_round_rect(
+                    &RECT {
+                        left: cx - dot_w / 2,
+                        top: dot_y - dot_h / 2,
+                        right: cx + dot_w / 2,
+                        bottom: dot_y + dot_h / 2,
+                    },
+                    dot_h,
+                    dot_col,
+                    1.0,
+                );
             } else {
-                (px(6), th.indicator_dim)
-            };
-            paint_pill(&mut canvas, cx, w, color);
+                let (w, color) = if entry.focused {
+                    (px(16), th.accent_highlight)
+                } else {
+                    (px(6), th.indicator_dim)
+                };
+                paint_pill(&mut canvas, cx, w, color);
+            }
         }
     }
 
@@ -1659,7 +1749,11 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
 
     DeleteObject(font as HGDIOBJ);
 
-    canvas.apply_shape(0, 255);
+    if dock_mode {
+        canvas.apply_pill_mask(&dock_pill, px(16), 255);
+    } else {
+        canvas.apply_shape(0, 255);
+    }
     canvas.present(hwnd, window_rect.left, window_rect.top, 255);
 }
 
