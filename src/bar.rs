@@ -46,6 +46,7 @@ const MENU_TASKMGR: u32 = 11;
 const MENU_TASKBAR_SETTINGS: u32 = 12;
 const MENU_DOCK_MODE: u32 = 14;
 const MENU_ISLAND_MODE: u32 = 15;
+const MENU_CLASSIC_MODE: u32 = 16;
 
 // Start button (Win+X) Power User menu IDs.
 const WX_TERMINAL: u32 = 101;
@@ -1096,13 +1097,36 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
     );
 
     let island_mode = crate::state::try_with_state(|st| st.island_mode).unwrap_or(false);
-    let island_label = wide("Ferrum Triple-Island");
-    let island_flags = MF_STRING | if island_mode { MF_CHECKED } else { 0 };
-    AppendMenuW(menu, island_flags, MENU_ISLAND_MODE as usize, island_label.as_ptr());
-
-    let dock_label = wide("macOS Floating Dock");
-    let dock_flags = MF_STRING | if dock_mode && !island_mode { MF_CHECKED } else { 0 };
-    AppendMenuW(menu, dock_flags, MENU_DOCK_MODE as usize, dock_label.as_ptr());
+    let theme_menu = CreatePopupMenu();
+    if !theme_menu.is_null() {
+        let classic_flags = MF_STRING | if !island_mode && !dock_mode { MF_CHECKED } else { 0 };
+        AppendMenuW(
+            theme_menu,
+            classic_flags,
+            MENU_CLASSIC_MODE as usize,
+            wide("Classic Windows 11").as_ptr(),
+        );
+        let dock_flags = MF_STRING | if dock_mode && !island_mode { MF_CHECKED } else { 0 };
+        AppendMenuW(
+            theme_menu,
+            dock_flags,
+            MENU_DOCK_MODE as usize,
+            wide("macOS Floating Dock").as_ptr(),
+        );
+        let island_flags = MF_STRING | if island_mode { MF_CHECKED } else { 0 };
+        AppendMenuW(
+            theme_menu,
+            island_flags,
+            MENU_ISLAND_MODE as usize,
+            wide("Ferrum Triple-Island").as_ptr(),
+        );
+        AppendMenuW(
+            menu,
+            MF_POPUP,
+            theme_menu as usize,
+            wide("Taskbar theme").as_ptr(),
+        );
+    }
 
     AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
     let tm_label = wide("Task Manager");
@@ -1136,9 +1160,18 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
 
     let cmd = track_menu(hwnd, menu) as u32;
     match cmd {
+        MENU_CLASSIC_MODE => {
+            crate::state::with_state(|st| {
+                st.island_mode = false;
+                st.dock_mode = false;
+                st.save_settings();
+            });
+            true
+        }
         MENU_ISLAND_MODE => {
             crate::state::with_state(|st| {
-                st.island_mode = !st.island_mode;
+                st.island_mode = true;
+                st.dock_mode = false;
                 st.save_settings();
             });
             true
@@ -1146,7 +1179,7 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
         MENU_DOCK_MODE => {
             crate::state::with_state(|st| {
                 st.island_mode = false;
-                st.dock_mode = !st.dock_mode;
+                st.dock_mode = true;
                 st.save_settings();
             });
             true
