@@ -260,6 +260,8 @@ const HIT_CMD_SORT: i32 = -26;
 const HIT_CMD_VIEW: i32 = -27;
 const HIT_CMD_HIDDEN: i32 = -28;
 const HIT_CMD_PREVIEW: i32 = -29;
+const HIT_CMD_TERM: i32 = -30;
+const HIT_CMD_COPYPATH: i32 = -31;
 
 const HIT_COL_BASE: i32 = -40; // -40..-43
 const HIT_TAB_BASE: i32 = -100; // -100 - idx
@@ -1503,7 +1505,7 @@ fn cmd_rects(w: i32, view: ViewMode, show_hidden: bool) -> Vec<(RECT, String, i3
     } else {
         "Preview"
     };
-    let items: [(i32, &str, i32); 10] = [
+    let items: [(i32, &str, i32); 12] = [
         (82, "+ New ▾", HIT_CMD_NEW),
         (56, "Cut", HIT_CMD_CUT),
         (60, "Copy", HIT_CMD_COPY),
@@ -1514,6 +1516,8 @@ fn cmd_rects(w: i32, view: ViewMode, show_hidden: bool) -> Vec<(RECT, String, i3
         (68, view_lbl, HIT_CMD_VIEW),
         (88, hid_lbl, HIT_CMD_HIDDEN),
         (90, prev_lbl, HIT_CMD_PREVIEW),
+        (74, "Terminal", HIT_CMD_TERM),
+        (80, "Copy path", HIT_CMD_COPYPATH),
     ];
     let mut out = Vec::with_capacity(items.len());
     for (cw, lbl, id) in items {
@@ -3470,14 +3474,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
                         .map(|p| p.to_path_buf())
                         .unwrap_or_else(|| PathBuf::from("C:\\"))
                 };
-                let _ = ShellExecuteW(
-                    null_mut(),
-                    wide("open").as_ptr(),
-                    wide("cmd.exe").as_ptr(),
-                    null_mut(),
-                    wide(&dir.to_string_lossy()).as_ptr(),
-                    SW_SHOWNORMAL,
-                );
+                open_terminal_in(&dir);
             }
         }
         CMD_COPY_ITEM => cmd_action(hwnd, HIT_CMD_COPY),
@@ -3715,9 +3712,74 @@ unsafe fn cmd_action(hwnd: HWND, id: i32) {
                 };
             });
         }
+        HIT_CMD_TERM => {
+            let dir = STATE.with(|s| {
+                let s = s.borrow();
+                if let Some(e) = single_selected_entry(&s) {
+                    if e.is_dir {
+                        return e.path;
+                    }
+                    if let Some(p) = e.path.parent() {
+                        return p.to_path_buf();
+                    }
+                }
+                match s.tabs.get(s.active_tab).map(|t| &t.loc) {
+                    Some(Location::Dir(p)) => p.clone(),
+                    _ => PathBuf::from(std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\".to_string())),
+                }
+            });
+            open_terminal_in(&dir);
+            STATE.with(|s| {
+                s.borrow_mut().status_note = "Opened Terminal".to_string();
+            });
+        }
+        HIT_CMD_COPYPATH => {
+            let path = STATE.with(|s| {
+                let s = s.borrow();
+                if let Some(e) = single_selected_entry(&s) {
+                    return Some(e.path.to_string_lossy().to_string());
+                }
+                match s.tabs.get(s.active_tab).map(|t| &t.loc) {
+                    Some(Location::Dir(p)) => Some(p.to_string_lossy().to_string()),
+                    _ => None,
+                }
+            });
+            if let Some(p) = path {
+                copy_text_to_clipboard(&p);
+                STATE.with(|s| s.borrow_mut().status_note = format!("Copied: {}", p));
+            }
+        }
         _ => {}
     }
     InvalidateRect(hwnd, null_mut(), FALSE);
+}
+
+unsafe fn open_terminal_in(dir: &Path) {
+    let wt_path = std::env::var("LOCALAPPDATA")
+        .map(|l| PathBuf::from(l).join("Microsoft").join("WindowsApps").join("wt.exe"))
+        .ok()
+        .filter(|p| p.exists());
+    let dir_s = dir.to_string_lossy();
+    if let Some(wt) = wt_path {
+        let args = format!("-d \"{}\"", dir_s);
+        let _ = ShellExecuteW(
+            null_mut(),
+            wide("open").as_ptr(),
+            wide(&wt.to_string_lossy()).as_ptr(),
+            wide(&args).as_ptr(),
+            wide(&dir_s).as_ptr(),
+            SW_SHOWNORMAL,
+        );
+    } else {
+        let _ = ShellExecuteW(
+            null_mut(),
+            wide("open").as_ptr(),
+            wide("powershell.exe").as_ptr(),
+            null_mut(),
+            wide(&dir_s).as_ptr(),
+            SW_SHOWNORMAL,
+        );
+    }
 }
 
 unsafe fn ensure_visible(hwnd: HWND, fidx: i32) {
@@ -4028,9 +4090,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
                 c if c <= HIT_SIDE_BASE && c > HIT_SIDE_BASE - 64 => {
                     let idx = (HIT_SIDE_BASE - c) as usize;
-                    if let Some(loc) = STATE.with(|s| {
-                        s.borrow().sidebar.get(idx).map(|(_, l)| l.clone())
+                    if let Some((label, loc)) = STATE.with(|s| {
+                        s.borrow().sidebar.get(idx).cloned()
                     }) {
+                        if label == "Gallery" {
+                            STATE.with(|s| s.borrow_mut().view = ViewMode::Icons);
+                            PREVIEW_OPEN.store(true, Ordering::Relaxed);
+                        }
                         navigate_active(loc, true);
                     }
                 }
@@ -4438,6 +4504,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             if ctrl && shift && vk == b'N' as u16 {
                 create_new_folder(hwnd);
+                return 0;
+            }
+            if ctrl && shift && vk == b'C' as u16 {
+                cmd_action(hwnd, HIT_CMD_COPYPATH);
+                return 0;
+            }
+            if ctrl && shift && vk == b'T' as u16 {
+                cmd_action(hwnd, HIT_CMD_TERM);
                 return 0;
             }
             if ctrl && vk == b'A' as u16 {
