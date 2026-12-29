@@ -2,10 +2,15 @@
 #![allow(non_snake_case)]
 
 //! winrust-settings: Windows 11 style native Win32 Settings app ("Ferrum Settings").
-//! Features live dark/light theme toggle, accent color swatches, Explorer hidden
-//! files & file extensions toggles, Ferrum autostart toggle, real-time system
-//! info (CPU, RAM, PC name, Storage), live search filter, and quick links to
-//! Ferrum tools & Windows `ms-settings:` deep pages.
+//! Real working OS & Ferrum Suite controls:
+//! - Live Dark/Light theme, Transparency effects, Accent color swatches
+//! - Live Ferrum Taskbar controls (autohide, alignment, widgets, task view, autostart)
+//!   synced immediately to the running `winrust-taskbar.exe` via `settings.txt` + IPC
+//! - Real Explorer toggles (file extensions, hidden files, desktop icons)
+//! - Real Notifications (ToastEnabled), Volume Mute, Manual Proxy, 24h clock,
+//!   Clock seconds, Clipboard history, Advertising ID toggles
+//! - Live device info (PC name, CPU, RAM, OS build, Storage) with one-click Copy
+//! - Live search filter & smooth vertical scrolling
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -15,7 +20,9 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_SZ,
@@ -24,25 +31,33 @@ use windows_sys::Win32::System::SystemInformation::{
     GetLocalTime, GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
+    keybd_event, TrackMouseEvent, KEYEVENTF_KEYUP, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
+    VK_VOLUME_MUTE,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_RELOAD_SETTINGS: u32 = 0x8072;
+const CF_UNICODETEXT: u32 = 13;
 const SIDEBAR_W: i32 = 256;
 const CARD_H: i32 = 62;
 const CARD_GAP: i32 = 8;
 
 const HIT_NONE: i32 = -1;
 const HIT_SEARCH: i32 = -2;
-const HIT_SIDE_BASE: i32 = -100; // -100 - idx
-const HIT_CARD_BASE: i32 = -200; // -200 - idx
-const HIT_SWATCH_BASE: i32 = -300; // -300 - idx
+const HIT_SIDE_BASE: i32 = -100;
+const HIT_CARD_BASE: i32 = -200;
+const HIT_SWATCH_BASE: i32 = -300;
 
 const PERSONALIZE_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 const DWM_KEY: &str = "Software\\Microsoft\\Windows\\DWM";
 const EXPLORER_ADV_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced";
+const NOTIF_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications";
+const PROXY_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
+const INTL_KEY: &str = "Control Panel\\International";
+const CLIP_KEY: &str = "Software\\Microsoft\\Clipboard";
+const ADV_ID_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_NAME: &str = "winrust-taskbar";
 
@@ -147,8 +162,24 @@ unsafe fn reg_read_string(root: HKEY, sub: &str, name: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&buf[..len]).trim().to_string())
 }
 
-unsafe fn broadcast_theme_change() {
-    let param = wide("ImmersiveColorSet");
+unsafe fn reg_write_string(root: HKEY, sub: &str, name: &str, val: &str) {
+    let mut hk = null_mut();
+    if RegCreateKeyW(root, wide(sub).as_ptr(), &mut hk) == 0 {
+        let w = wide(val);
+        let _ = RegSetValueExW(
+            hk,
+            wide(name).as_ptr(),
+            0,
+            REG_SZ,
+            w.as_ptr() as *const u8,
+            (w.len() * 2) as u32,
+        );
+        RegCloseKey(hk);
+    }
+}
+
+unsafe fn broadcast_setting_change(section: &str) {
+    let param = wide(section);
     let mut _res: usize = 0;
     SendMessageTimeoutW(
         HWND_BROADCAST,
@@ -161,10 +192,182 @@ unsafe fn broadcast_theme_change() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// Live Ferrum Taskbar settings (`%APPDATA%\winrust-taskbar\settings.txt`)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct FerrumSettings {
+    dnd: bool,
+    autohide: bool,
+    align: String, // "center" | "left" | "right"
+    search: String, // "icon" | "box" | "hide"
+    taskview: bool,
+    widgets: bool,
+}
+
+fn ferrum_settings_path() -> PathBuf {
+    let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
+    PathBuf::from(base).join("winrust-taskbar").join("settings.txt")
+}
+
+fn load_ferrum_settings() -> FerrumSettings {
+    let mut s = FerrumSettings {
+        dnd: false,
+        autohide: false,
+        align: "center".to_string(),
+        search: "icon".to_string(),
+        taskview: true,
+        widgets: true,
+    };
+    if let Ok(text) = std::fs::read_to_string(ferrum_settings_path()) {
+        for line in text.lines() {
+            let line = line.trim();
+            if let Some(v) = line.strip_prefix("dnd=") {
+                s.dnd = v.trim() == "1";
+            } else if let Some(v) = line.strip_prefix("autohide=") {
+                s.autohide = v.trim() == "1";
+            } else if let Some(v) = line.strip_prefix("align=") {
+                s.align = v.trim().to_ascii_lowercase();
+            } else if let Some(v) = line.strip_prefix("search=") {
+                s.search = v.trim().to_ascii_lowercase();
+            } else if let Some(v) = line.strip_prefix("taskview=") {
+                s.taskview = v.trim() != "0";
+            } else if let Some(v) = line.strip_prefix("widgets=") {
+                s.widgets = v.trim() != "0";
+            }
+        }
+    }
+    s
+}
+
+unsafe fn save_ferrum_settings(s: &FerrumSettings) {
+    let path = ferrum_settings_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let body = format!(
+        "dnd={}\nautohide={}\nalign={}\nsearch={}\ntaskview={}\nwidgets={}\n",
+        if s.dnd { 1 } else { 0 },
+        if s.autohide { 1 } else { 0 },
+        s.align,
+        s.search,
+        if s.taskview { 1 } else { 0 },
+        if s.widgets { 1 } else { 0 },
+    );
+    let _ = std::fs::write(&path, body);
+    // Notify the running taskbar to reload immediately.
+    let mut ctrl = FindWindowW(wide("TaskbarRustController").as_ptr(), wide("Controller").as_ptr());
+    if ctrl.is_null() {
+        ctrl = FindWindowExW(
+            (-3isize) as HWND,
+            null_mut(),
+            wide("TaskbarRustController").as_ptr(),
+            wide("Controller").as_ptr(),
+        );
+    }
+    if !ctrl.is_null() {
+        PostMessageW(ctrl, WM_RELOAD_SETTINGS, 0, 0);
+    }
+}
+
 unsafe fn is_dark_theme() -> bool {
     reg_read_dword(HKEY_CURRENT_USER, PERSONALIZE_KEY, "AppsUseLightTheme")
         .map(|v| v == 0)
         .unwrap_or(true)
+}
+
+unsafe fn transparency_enabled() -> bool {
+    reg_read_dword(HKEY_CURRENT_USER, PERSONALIZE_KEY, "EnableTransparency")
+        .map(|v| v != 0)
+        .unwrap_or(true)
+}
+
+unsafe fn notifications_enabled() -> bool {
+    reg_read_dword(HKEY_CURRENT_USER, NOTIF_KEY, "ToastEnabled")
+        .map(|v| v != 0)
+        .unwrap_or(true)
+}
+
+unsafe fn desktop_icons_shown() -> bool {
+    reg_read_dword(HKEY_CURRENT_USER, EXPLORER_ADV_KEY, "HideIcons")
+        .map(|v| v == 0)
+        .unwrap_or(true)
+}
+
+unsafe fn proxy_enabled() -> bool {
+    reg_read_dword(HKEY_CURRENT_USER, PROXY_KEY, "ProxyEnable")
+        .map(|v| v != 0)
+        .unwrap_or(false)
+}
+
+unsafe fn clock_24h_enabled() -> bool {
+    reg_read_string(HKEY_CURRENT_USER, INTL_KEY, "sShortTime")
+        .map(|s| s.contains("HH"))
+        .unwrap_or(false)
+}
+
+unsafe fn clock_seconds_enabled() -> bool {
+    reg_read_dword(HKEY_CURRENT_USER, EXPLORER_ADV_KEY, "ShowSecondsInSystemClock")
+        .map(|v| v != 0)
+        .unwrap_or(false)
+}
+
+unsafe fn clipboard_history_enabled() -> bool {
+    reg_read_dword(HKEY_CURRENT_USER, CLIP_KEY, "EnableClipboardHistory")
+        .map(|v| v != 0)
+        .unwrap_or(false)
+}
+
+unsafe fn advertising_id_enabled() -> bool {
+    reg_read_dword(HKEY_CURRENT_USER, ADV_ID_KEY, "Enabled")
+        .map(|v| v != 0)
+        .unwrap_or(false)
+}
+
+unsafe fn show_ext_enabled() -> bool {
+    reg_read_dword(HKEY_CURRENT_USER, EXPLORER_ADV_KEY, "HideFileExt")
+        .map(|v| v == 0)
+        .unwrap_or(false)
+}
+
+unsafe fn show_hidden_enabled() -> bool {
+    reg_read_dword(HKEY_CURRENT_USER, EXPLORER_ADV_KEY, "Hidden")
+        .map(|v| v == 1)
+        .unwrap_or(false)
+}
+
+unsafe fn autostart_enabled() -> bool {
+    reg_read_string(HKEY_CURRENT_USER, RUN_KEY, RUN_NAME).is_some()
+}
+
+unsafe fn set_autostart(on: bool) {
+    let mut hk = null_mut();
+    if RegCreateKeyW(HKEY_CURRENT_USER, wide(RUN_KEY).as_ptr(), &mut hk) != 0 {
+        return;
+    }
+    if on {
+        let exe = std::env::var("LOCALAPPDATA")
+            .map(|p| {
+                PathBuf::from(p)
+                    .join("Programs")
+                    .join("winrust-taskbar")
+                    .join("winrust-taskbar.exe")
+            })
+            .unwrap_or_else(|_| PathBuf::from("winrust-taskbar.exe"));
+        let val = wide(&format!("\"{}\"", exe.to_string_lossy()));
+        let _ = RegSetValueExW(
+            hk,
+            wide(RUN_NAME).as_ptr(),
+            0,
+            REG_SZ,
+            val.as_ptr() as *const u8,
+            (val.len() * 2) as u32,
+        );
+    } else {
+        let _ = RegDeleteValueW(hk, wide(RUN_NAME).as_ptr());
+    }
+    RegCloseKey(hk);
 }
 
 unsafe fn system_accent_color() -> u32 {
@@ -207,6 +410,24 @@ fn palette_for(dark: bool, accent: u32) -> Palette {
     }
 }
 
+unsafe fn copy_text_to_clipboard(text: &str) {
+    let w = wide(text);
+    if OpenClipboard(null_mut()) == 0 {
+        return;
+    }
+    EmptyClipboard();
+    let hmem = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2);
+    if !hmem.is_null() {
+        let dst = GlobalLock(hmem) as *mut u16;
+        if !dst.is_null() {
+            std::ptr::copy_nonoverlapping(w.as_ptr(), dst, w.len());
+            GlobalUnlock(hmem);
+            SetClipboardData(CF_UNICODETEXT, hmem as _);
+        }
+    }
+    CloseClipboard();
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     System,
@@ -220,26 +441,39 @@ enum Page {
 }
 
 const PAGES: [(Page, &str, &str); 8] = [
-    (Page::System, "System", "Display, sound, power, storage"),
-    (Page::Personalization, "Personalization", "Theme, accent color, taskbar"),
-    (Page::Ferrum, "Ferrum Suite", "Startup, tools, defaults"),
-    (Page::Network, "Network & internet", "Wi-Fi, Ethernet, VPN, proxy"),
-    (Page::Apps, "Apps", "Installed apps, defaults, startup"),
-    (Page::Time, "Time & language", "Date, time zone, region"),
-    (Page::Security, "Privacy & security", "Windows Update, Defender"),
-    (Page::About, "About", "Device specifications & versions"),
+    (Page::System, "System", "Sound, notifications, power, storage"),
+    (Page::Personalization, "Personalization", "Theme, transparency, accent"),
+    (Page::Ferrum, "Ferrum Suite", "Taskbar, Explorer, autostart, tools"),
+    (Page::Network, "Network & internet", "Proxy, Wi-Fi, Ethernet, VPN"),
+    (Page::Apps, "Apps", "Startup apps, installed, defaults"),
+    (Page::Time, "Time & language", "24h clock, seconds, region"),
+    (Page::Security, "Privacy & security", "Clipboard, ads, update, Defender"),
+    (Page::About, "About", "Specs & one-click copy"),
 ];
 
 #[derive(Clone)]
 enum CardAction {
     ToggleDark,
+    ToggleTransparency,
+    ToggleNotifications,
+    ToggleDesktopIcons,
     ToggleShowExt,
     ToggleShowHidden,
     ToggleAutostart,
+    ToggleTaskbarAutohide,
+    ToggleTaskbarAlignLeft,
+    ToggleTaskbarWidgets,
+    ToggleTaskbarTaskView,
+    ToggleProxy,
+    ToggleClock24h,
+    ToggleClockSeconds,
+    ToggleClipboardHistory,
+    ToggleAdvertisingId,
+    MuteVolume,
+    CopySpecs,
     OpenUri(&'static str),
     LaunchTool(&'static str),
     GoPage(Page),
-    None,
 }
 
 #[derive(Clone)]
@@ -277,17 +511,30 @@ unsafe fn gather_sys_info() -> SysInfo {
         "ProductName",
     )
     .unwrap_or_else(|| "Windows 11".to_string());
-    let build = reg_read_string(
+    let disp = reg_read_string(
         HKEY_LOCAL_MACHINE,
         "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
         "DisplayVersion",
     )
     .unwrap_or_default();
-    let os_name = if build.is_empty() {
-        prod
-    } else {
-        format!("{} ({})", prod, build)
-    };
+    let bld = reg_read_string(
+        HKEY_LOCAL_MACHINE,
+        "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
+        "CurrentBuild",
+    )
+    .unwrap_or_default();
+    let os_name = format!(
+        "{}{}{}",
+        prod,
+        if disp.is_empty() { "" } else { " " },
+        if disp.is_empty() {
+            bld.clone()
+        } else if bld.is_empty() {
+            disp
+        } else {
+            format!("{} (Build {})", disp, bld)
+        }
+    );
 
     let mut ms: MEMORYSTATUSEX = std::mem::zeroed();
     ms.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
@@ -326,79 +573,43 @@ unsafe fn gather_sys_info() -> SysInfo {
     }
 }
 
-unsafe fn autostart_enabled() -> bool {
-    reg_read_string(HKEY_CURRENT_USER, RUN_KEY, RUN_NAME).is_some()
-}
-
-unsafe fn set_autostart(on: bool) {
-    let mut hk = null_mut();
-    if RegCreateKeyW(HKEY_CURRENT_USER, wide(RUN_KEY).as_ptr(), &mut hk) != 0 {
-        return;
-    }
-    if on {
-        let exe = std::env::var("LOCALAPPDATA")
-            .map(|p| {
-                PathBuf::from(p)
-                    .join("Programs")
-                    .join("winrust-taskbar")
-                    .join("winrust-taskbar.exe")
-            })
-            .unwrap_or_else(|_| PathBuf::from("winrust-taskbar.exe"));
-        let val = wide(&format!("\"{}\"", exe.to_string_lossy()));
-        let _ = RegSetValueExW(
-            hk,
-            wide(RUN_NAME).as_ptr(),
-            0,
-            REG_SZ,
-            val.as_ptr() as *const u8,
-            (val.len() * 2) as u32,
-        );
-    } else {
-        let _ = RegDeleteValueW(hk, wide(RUN_NAME).as_ptr());
-    }
-    RegCloseKey(hk);
-}
-
-unsafe fn show_ext_enabled() -> bool {
-    reg_read_dword(HKEY_CURRENT_USER, EXPLORER_ADV_KEY, "HideFileExt")
-        .map(|v| v == 0)
-        .unwrap_or(false)
-}
-
-unsafe fn show_hidden_enabled() -> bool {
-    reg_read_dword(HKEY_CURRENT_USER, EXPLORER_ADV_KEY, "Hidden")
-        .map(|v| v == 1)
-        .unwrap_or(false)
-}
-
 unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
     let dark = is_dark_theme();
+    let transp = transparency_enabled();
+    let notif = notifications_enabled();
+    let desk_ic = desktop_icons_shown();
     let show_ext = show_ext_enabled();
     let show_hid = show_hidden_enabled();
     let autostart = autostart_enabled();
+    let proxy = proxy_enabled();
+    let c24 = clock_24h_enabled();
+    let csec = clock_seconds_enabled();
+    let clip_h = clipboard_history_enabled();
+    let adv_id = advertising_id_enabled();
+    let fs = load_ferrum_settings();
 
     match page {
         Page::System => vec![
+            SettingCard {
+                glyph: "🔔",
+                title: "Notifications".to_string(),
+                subtitle: "Allow app toast notifications across Windows".to_string(),
+                toggle: Some(notif),
+                action: CardAction::ToggleNotifications,
+            },
+            SettingCard {
+                glyph: "🔇",
+                title: "Toggle system mute".to_string(),
+                subtitle: "Presses system volume mute key immediately".to_string(),
+                toggle: None,
+                action: CardAction::MuteVolume,
+            },
             SettingCard {
                 glyph: "🖥",
                 title: "Display".to_string(),
                 subtitle: "Monitors, brightness, scaling, night light".to_string(),
                 toggle: None,
                 action: CardAction::OpenUri("ms-settings:display"),
-            },
-            SettingCard {
-                glyph: "🔊",
-                title: "Sound".to_string(),
-                subtitle: "Output & input devices, volume levels".to_string(),
-                toggle: None,
-                action: CardAction::OpenUri("ms-settings:sound"),
-            },
-            SettingCard {
-                glyph: "🔔",
-                title: "Notifications".to_string(),
-                subtitle: "Alerts from apps and Do not disturb".to_string(),
-                toggle: None,
-                action: CardAction::OpenUri("ms-settings:notifications"),
             },
             SettingCard {
                 glyph: "⚡",
@@ -411,7 +622,7 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
                 glyph: "💾",
                 title: "Storage".to_string(),
                 subtitle: format!(
-                    "{:.1} GB free of {:.1} GB on Local Disk (C:)",
+                    "{:.1} GB free of {:.1} GB on C:  ·  Open Disk Cleaner",
                     info.disk_free_gb, info.disk_total_gb
                 ),
                 toggle: None,
@@ -434,25 +645,25 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
                 action: CardAction::ToggleDark,
             },
             SettingCard {
-                glyph: "🖼",
-                title: "Background".to_string(),
-                subtitle: "Desktop wallpaper and fit options".to_string(),
-                toggle: None,
-                action: CardAction::OpenUri("ms-settings:personalization-background"),
+                glyph: "✨",
+                title: "Transparency effects".to_string(),
+                subtitle: "Enable Acrylic & Mica translucency across Windows".to_string(),
+                toggle: Some(transp),
+                action: CardAction::ToggleTransparency,
             },
             SettingCard {
-                glyph: "🎨",
-                title: "Windows Colors".to_string(),
-                subtitle: "Open full Windows color & transparency settings".to_string(),
-                toggle: None,
-                action: CardAction::OpenUri("ms-settings:colors"),
+                glyph: "🗂",
+                title: "Show desktop icons".to_string(),
+                subtitle: "Toggle visibility of desktop icons".to_string(),
+                toggle: Some(desk_ic),
+                action: CardAction::ToggleDesktopIcons,
             },
             SettingCard {
                 glyph: "▬",
                 title: "Taskbar".to_string(),
-                subtitle: "Alignment, auto-hide, corner icons, system tray".to_string(),
+                subtitle: "Open Ferrum Taskbar alignment, auto-hide & button toggles".to_string(),
                 toggle: None,
-                action: CardAction::OpenUri("ms-settings:taskbar"),
+                action: CardAction::GoPage(Page::Ferrum),
             },
         ],
         Page::Ferrum => vec![
@@ -462,6 +673,34 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
                 subtitle: "Automatically launch Ferrum Taskbar on login".to_string(),
                 toggle: Some(autostart),
                 action: CardAction::ToggleAutostart,
+            },
+            SettingCard {
+                glyph: "⇳",
+                title: "Taskbar auto-hide".to_string(),
+                subtitle: "Slide Ferrum Taskbar off-screen until pointer approaches".to_string(),
+                toggle: Some(fs.autohide),
+                action: CardAction::ToggleTaskbarAutohide,
+            },
+            SettingCard {
+                glyph: "⇤",
+                title: "Left-aligned taskbar".to_string(),
+                subtitle: "Align Start & icons to the left (Off = Centered)".to_string(),
+                toggle: Some(fs.align == "left"),
+                action: CardAction::ToggleTaskbarAlignLeft,
+            },
+            SettingCard {
+                glyph: "📰",
+                title: "Show Widgets button".to_string(),
+                subtitle: "Display the Widgets button on Ferrum Taskbar".to_string(),
+                toggle: Some(fs.widgets),
+                action: CardAction::ToggleTaskbarWidgets,
+            },
+            SettingCard {
+                glyph: "🪟",
+                title: "Show Task View button".to_string(),
+                subtitle: "Display the Task View button on Ferrum Taskbar".to_string(),
+                toggle: Some(fs.taskview),
+                action: CardAction::ToggleTaskbarTaskView,
             },
             SettingCard {
                 glyph: "📄",
@@ -480,26 +719,33 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
             SettingCard {
                 glyph: "📁",
                 title: "Ferrum Files".to_string(),
-                subtitle: "Native Rust File Explorer with drag & drop and thumbnails".to_string(),
+                subtitle: "Launch File Explorer with drag & drop and thumbnails".to_string(),
                 toggle: None,
                 action: CardAction::LaunchTool("winrust-explorer.exe"),
             },
             SettingCard {
                 glyph: "📊",
                 title: "Ferrum Task Manager".to_string(),
-                subtitle: "Live CPU, RAM, GPU, network, and startup apps".to_string(),
+                subtitle: "Launch live CPU, RAM, GPU, network & startup monitor".to_string(),
                 toggle: None,
                 action: CardAction::LaunchTool("winrust-taskmgr.exe"),
             },
             SettingCard {
                 glyph: "🧹",
                 title: "Ferrum Disk Cleaner".to_string(),
-                subtitle: "Reclaim temp files and empty the Recycle Bin".to_string(),
+                subtitle: "Launch temp file & Recycle Bin cleaner".to_string(),
                 toggle: None,
                 action: CardAction::LaunchTool("winrust-cleaner.exe"),
             },
         ],
         Page::Network => vec![
+            SettingCard {
+                glyph: "🌐",
+                title: "Manual proxy server".to_string(),
+                subtitle: "Toggle system WinINET proxy on or off immediately".to_string(),
+                toggle: Some(proxy),
+                action: CardAction::ToggleProxy,
+            },
             SettingCard {
                 glyph: "📶",
                 title: "Wi-Fi".to_string(),
@@ -521,15 +767,15 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
                 toggle: None,
                 action: CardAction::OpenUri("ms-settings:network-vpn"),
             },
-            SettingCard {
-                glyph: "🌐",
-                title: "Proxy".to_string(),
-                subtitle: "Configure manual or automatic proxy servers".to_string(),
-                toggle: None,
-                action: CardAction::OpenUri("ms-settings:network-proxy"),
-            },
         ],
         Page::Apps => vec![
+            SettingCard {
+                glyph: "🚀",
+                title: "Startup apps".to_string(),
+                subtitle: "Manage startup programs in Ferrum Task Manager".to_string(),
+                toggle: None,
+                action: CardAction::LaunchTool("winrust-taskmgr.exe"),
+            },
             SettingCard {
                 glyph: "📦",
                 title: "Installed apps".to_string(),
@@ -544,28 +790,28 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
                 toggle: None,
                 action: CardAction::OpenUri("ms-settings:defaultapps"),
             },
-            SettingCard {
-                glyph: "🚀",
-                title: "Startup apps".to_string(),
-                subtitle: "Manage startup programs in Ferrum Task Manager".to_string(),
-                toggle: None,
-                action: CardAction::LaunchTool("winrust-taskmgr.exe"),
-            },
         ],
         Page::Time => {
             let mut now: SYSTEMTIME = std::mem::zeroed();
             GetLocalTime(&mut now);
             let date_str = format!(
-                "{:04}-{:02}-{:02}  {:02}:{:02}",
-                now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute
+                "{:04}-{:02}-{:02}  {:02}:{:02}:{:02}",
+                now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond
             );
             vec![
                 SettingCard {
                     glyph: "🕒",
-                    title: "Date & time".to_string(),
-                    subtitle: format!("Current local time: {}", date_str),
-                    toggle: None,
-                    action: CardAction::OpenUri("ms-settings:dateandtime"),
+                    title: "24-hour clock format".to_string(),
+                    subtitle: format!("Local time: {}  (Off = 12-hour AM/PM)", date_str),
+                    toggle: Some(c24),
+                    action: CardAction::ToggleClock24h,
+                },
+                SettingCard {
+                    glyph: "⏱",
+                    title: "Show seconds in taskbar clock".to_string(),
+                    subtitle: "Display seconds in Windows system tray clock".to_string(),
+                    toggle: Some(csec),
+                    action: CardAction::ToggleClockSeconds,
                 },
                 SettingCard {
                     glyph: "🌍",
@@ -577,6 +823,20 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
             ]
         }
         Page::Security => vec![
+            SettingCard {
+                glyph: "📋",
+                title: "Clipboard history".to_string(),
+                subtitle: "Save multiple items in clipboard (Win + V)".to_string(),
+                toggle: Some(clip_h),
+                action: CardAction::ToggleClipboardHistory,
+            },
+            SettingCard {
+                glyph: "🚫",
+                title: "Personalized advertising ID".to_string(),
+                subtitle: "Let apps use your advertising ID for targeted ads".to_string(),
+                toggle: Some(adv_id),
+                action: CardAction::ToggleAdvertisingId,
+            },
             SettingCard {
                 glyph: "🔄",
                 title: "Windows Update".to_string(),
@@ -592,13 +852,6 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
                 action: CardAction::OpenUri("windowsdefender:"),
             },
             SettingCard {
-                glyph: "🛡",
-                title: "Privacy & permissions".to_string(),
-                subtitle: "Camera, microphone, location, background apps".to_string(),
-                toggle: None,
-                action: CardAction::OpenUri("ms-settings:privacy"),
-            },
-            SettingCard {
                 glyph: "🧰",
                 title: "Recovery".to_string(),
                 subtitle: "Reset, advanced startup, go back".to_string(),
@@ -610,16 +863,16 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
             SettingCard {
                 glyph: "💻",
                 title: "Device name".to_string(),
-                subtitle: info.pc_name.clone(),
+                subtitle: format!("{}  ·  Click to copy all specs", info.pc_name),
                 toggle: None,
-                action: CardAction::None,
+                action: CardAction::CopySpecs,
             },
             SettingCard {
                 glyph: "⚙",
                 title: "Processor".to_string(),
                 subtitle: info.cpu.clone(),
                 toggle: None,
-                action: CardAction::None,
+                action: CardAction::CopySpecs,
             },
             SettingCard {
                 glyph: "🧠",
@@ -629,7 +882,7 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
                     info.ram_total_gb, info.ram_avail_gb
                 ),
                 toggle: None,
-                action: CardAction::None,
+                action: CardAction::CopySpecs,
             },
             SettingCard {
                 glyph: "🪟",
@@ -641,10 +894,10 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
             SettingCard {
                 glyph: "🦀",
                 title: "Ferrum Shell Suite".to_string(),
-                subtitle: "Native Win32 Rust shell · Taskbar, Explorer, Taskmgr, Cleaner, Settings"
+                subtitle: "Native Win32 Rust · Taskbar, Explorer, Taskmgr, Cleaner, Settings"
                     .to_string(),
                 toggle: None,
-                action: CardAction::None,
+                action: CardAction::CopySpecs,
             },
         ],
     }
@@ -656,6 +909,7 @@ struct AppState {
     info: SysInfo,
     cards: Vec<SettingCard>,
     hover: i32,
+    scroll: i32,
     search: String,
     search_focus: bool,
     status_note: String,
@@ -677,6 +931,7 @@ thread_local! {
         },
         cards: Vec::new(),
         hover: HIT_NONE,
+        scroll: 0,
         search: String::new(),
         search_focus: false,
         status_note: String::new(),
@@ -734,8 +989,8 @@ fn swatch_rect(idx: usize) -> RECT {
     }
 }
 
-fn card_rect(w: i32, idx: usize) -> RECT {
-    let top = 78 + idx as i32 * (CARD_H + CARD_GAP);
+fn card_rect(w: i32, idx: usize, scroll: i32) -> RECT {
+    let top = 78 + idx as i32 * (CARD_H + CARD_GAP) - scroll;
     RECT {
         left: SIDEBAR_W + 28,
         top,
@@ -774,12 +1029,15 @@ fn hit_test(w: i32, x: i32, y: i32) -> i32 {
         }
         return HIT_NONE;
     }
-    let (page, vis_count, search_empty) = STATE.with(|s| {
+    if y < 74 {
+        return HIT_NONE;
+    }
+    let (page, vis_count, search_empty, scroll) = STATE.with(|s| {
         let s = s.borrow();
-        (s.page, visible_cards(&s).len(), s.search.trim().is_empty())
+        (s.page, visible_cards(&s).len(), s.search.trim().is_empty(), s.scroll)
     });
     for i in 0..vis_count {
-        if pt_in(&card_rect(w, i), x, y) {
+        if pt_in(&card_rect(w, i, scroll), x, y) {
             return HIT_CARD_BASE - i as i32;
         }
     }
@@ -1056,12 +1314,15 @@ unsafe fn paint(hwnd: HWND) {
             DT_SINGLELINE | DT_VCENTER | DT_LEFT,
         );
 
-        // Setting cards
+        // Clipped scrollable cards area
+        let saved = SaveDC(mem);
+        IntersectClipRect(mem, SIDEBAR_W, 72, w, h - 30);
+
         let vis = visible_cards(&s);
         for (vi, (_, card)) in vis.iter().enumerate() {
-            let cr = card_rect(w, vi);
-            if cr.bottom > h - 32 {
-                break;
+            let cr = card_rect(w, vi, s.scroll);
+            if cr.bottom < 72 || cr.top > h - 30 {
+                continue;
             }
             let hov = s.hover == HIT_CARD_BASE - vi as i32;
             round_fill(
@@ -1113,7 +1374,7 @@ unsafe fn paint(hwnd: HWND) {
             );
             if let Some(on) = card.toggle {
                 draw_toggle(mem, cr.right - 18, (cr.top + cr.bottom) / 2, on, pal);
-            } else if !matches!(card.action, CardAction::None) {
+            } else {
                 draw_text(
                     mem,
                     "›",
@@ -1164,6 +1425,8 @@ unsafe fn paint(hwnd: HWND) {
                 );
             }
         }
+
+        RestoreDC(mem, saved);
 
         // Status note footer
         if !s.status_note.is_empty() {
@@ -1247,6 +1510,23 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             paint(hwnd);
             0
         }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16 as i32;
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+            let h = rc.bottom - rc.top;
+            STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                let count = visible_cards(&s).len() as i32;
+                let total_h = count * (CARD_H + CARD_GAP);
+                let view_h = (h - 110).max(100);
+                let max_scroll = (total_h - view_h).max(0);
+                let step = if delta > 0 { -44 } else { 44 };
+                s.scroll = (s.scroll + step).clamp(0, max_scroll);
+            });
+            InvalidateRect(hwnd, null_mut(), FALSE);
+            0
+        }
         WM_MOUSEMOVE => {
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
@@ -1293,6 +1573,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         STATE.with(|s| {
                             let mut s = s.borrow_mut();
                             s.page = p;
+                            s.scroll = 0;
                             s.search.clear();
                             s.status_note.clear();
                         });
@@ -1303,7 +1584,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     if let Some(&(name, r, g, b)) = ACCENT_SWATCHES.get(idx) {
                         let abgr = (r as u32) | ((g as u32) << 8) | ((b as u32) << 16) | 0xFF00_0000;
                         reg_write_dword(HKEY_CURRENT_USER, DWM_KEY, "AccentColor", abgr);
-                        broadcast_theme_change();
+                        broadcast_setting_change("ImmersiveColorSet");
                         STATE.with(|s| s.borrow_mut().status_note = format!("Accent set to {}", name));
                         refresh_state(hwnd);
                     }
@@ -1314,65 +1595,133 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         visible_cards(&s).get(vi).map(|(_, c)| c.action.clone())
                     });
                     if let Some(act) = action {
-                        match act {
+                        let note = match act {
                             CardAction::ToggleDark => {
                                 let next = if is_dark_theme() { 1 } else { 0 };
                                 reg_write_dword(HKEY_CURRENT_USER, PERSONALIZE_KEY, "AppsUseLightTheme", next);
                                 reg_write_dword(HKEY_CURRENT_USER, PERSONALIZE_KEY, "SystemUsesLightTheme", next);
-                                broadcast_theme_change();
-                                STATE.with(|s| {
-                                    s.borrow_mut().status_note = if next == 0 {
-                                        "Dark mode enabled".into()
-                                    } else {
-                                        "Light mode enabled".into()
-                                    };
-                                });
-                                refresh_state(hwnd);
+                                broadcast_setting_change("ImmersiveColorSet");
+                                if next == 0 { "Dark mode enabled" } else { "Light mode enabled" }
+                            }
+                            CardAction::ToggleTransparency => {
+                                let next = if transparency_enabled() { 0 } else { 1 };
+                                reg_write_dword(HKEY_CURRENT_USER, PERSONALIZE_KEY, "EnableTransparency", next);
+                                broadcast_setting_change("ImmersiveColorSet");
+                                if next == 1 { "Transparency effects enabled" } else { "Transparency effects disabled" }
+                            }
+                            CardAction::ToggleNotifications => {
+                                let next = if notifications_enabled() { 0 } else { 1 };
+                                reg_write_dword(HKEY_CURRENT_USER, NOTIF_KEY, "ToastEnabled", next);
+                                if next == 1 { "Notifications enabled" } else { "Notifications muted" }
+                            }
+                            CardAction::ToggleDesktopIcons => {
+                                let next = if desktop_icons_shown() { 1 } else { 0 };
+                                reg_write_dword(HKEY_CURRENT_USER, EXPLORER_ADV_KEY, "HideIcons", next);
+                                broadcast_setting_change("ShellState");
+                                if next == 0 { "Desktop icons shown" } else { "Desktop icons hidden" }
                             }
                             CardAction::ToggleShowExt => {
                                 let next = if show_ext_enabled() { 1 } else { 0 };
                                 reg_write_dword(HKEY_CURRENT_USER, EXPLORER_ADV_KEY, "HideFileExt", next);
-                                STATE.with(|s| {
-                                    s.borrow_mut().status_note = if next == 0 {
-                                        "File extensions shown".into()
-                                    } else {
-                                        "File extensions hidden".into()
-                                    };
-                                });
-                                refresh_state(hwnd);
+                                if next == 0 { "File extensions shown" } else { "File extensions hidden" }
                             }
                             CardAction::ToggleShowHidden => {
                                 let next = if show_hidden_enabled() { 2 } else { 1 };
                                 reg_write_dword(HKEY_CURRENT_USER, EXPLORER_ADV_KEY, "Hidden", next);
-                                STATE.with(|s| {
-                                    s.borrow_mut().status_note = if next == 1 {
-                                        "Hidden files shown".into()
-                                    } else {
-                                        "Hidden files hidden".into()
-                                    };
-                                });
-                                refresh_state(hwnd);
+                                if next == 1 { "Hidden files shown" } else { "Hidden files hidden" }
                             }
                             CardAction::ToggleAutostart => {
                                 let next = !autostart_enabled();
                                 set_autostart(next);
-                                STATE.with(|s| {
-                                    s.borrow_mut().status_note = if next {
-                                        "Ferrum autostart enabled".into()
-                                    } else {
-                                        "Ferrum autostart disabled".into()
-                                    };
+                                if next { "Ferrum autostart enabled" } else { "Ferrum autostart disabled" }
+                            }
+                            CardAction::ToggleTaskbarAutohide => {
+                                let mut fs = load_ferrum_settings();
+                                fs.autohide = !fs.autohide;
+                                save_ferrum_settings(&fs);
+                                if fs.autohide { "Taskbar auto-hide on" } else { "Taskbar auto-hide off" }
+                            }
+                            CardAction::ToggleTaskbarAlignLeft => {
+                                let mut fs = load_ferrum_settings();
+                                fs.align = if fs.align == "left" { "center".into() } else { "left".into() };
+                                save_ferrum_settings(&fs);
+                                if fs.align == "left" { "Taskbar aligned left" } else { "Taskbar centered" }
+                            }
+                            CardAction::ToggleTaskbarWidgets => {
+                                let mut fs = load_ferrum_settings();
+                                fs.widgets = !fs.widgets;
+                                save_ferrum_settings(&fs);
+                                if fs.widgets { "Widgets button shown" } else { "Widgets button hidden" }
+                            }
+                            CardAction::ToggleTaskbarTaskView => {
+                                let mut fs = load_ferrum_settings();
+                                fs.taskview = !fs.taskview;
+                                save_ferrum_settings(&fs);
+                                if fs.taskview { "Task View button shown" } else { "Task View button hidden" }
+                            }
+                            CardAction::ToggleProxy => {
+                                let next = if proxy_enabled() { 0 } else { 1 };
+                                reg_write_dword(HKEY_CURRENT_USER, PROXY_KEY, "ProxyEnable", next);
+                                if next == 1 { "Manual proxy enabled" } else { "Manual proxy disabled" }
+                            }
+                            CardAction::ToggleClock24h => {
+                                let next_24 = !clock_24h_enabled();
+                                reg_write_string(HKEY_CURRENT_USER, INTL_KEY, "sShortTime", if next_24 { "HH:mm" } else { "h:mm tt" });
+                                broadcast_setting_change("intl");
+                                if next_24 { "24-hour clock enabled" } else { "12-hour clock enabled" }
+                            }
+                            CardAction::ToggleClockSeconds => {
+                                let next = if clock_seconds_enabled() { 0 } else { 1 };
+                                reg_write_dword(HKEY_CURRENT_USER, EXPLORER_ADV_KEY, "ShowSecondsInSystemClock", next);
+                                if next == 1 { "Clock seconds shown" } else { "Clock seconds hidden" }
+                            }
+                            CardAction::ToggleClipboardHistory => {
+                                let next = if clipboard_history_enabled() { 0 } else { 1 };
+                                reg_write_dword(HKEY_CURRENT_USER, CLIP_KEY, "EnableClipboardHistory", next);
+                                if next == 1 { "Clipboard history enabled" } else { "Clipboard history disabled" }
+                            }
+                            CardAction::ToggleAdvertisingId => {
+                                let next = if advertising_id_enabled() { 0 } else { 1 };
+                                reg_write_dword(HKEY_CURRENT_USER, ADV_ID_KEY, "Enabled", next);
+                                if next == 1 { "Advertising ID enabled" } else { "Advertising ID disabled" }
+                            }
+                            CardAction::MuteVolume => {
+                                keybd_event(VK_VOLUME_MUTE as u8, 0, 0, 0);
+                                keybd_event(VK_VOLUME_MUTE as u8, 0, KEYEVENTF_KEYUP, 0);
+                                "Toggled system volume mute"
+                            }
+                            CardAction::CopySpecs => {
+                                let specs = STATE.with(|s| {
+                                    let i = &s.borrow().info;
+                                    format!(
+                                        "Device: {}\nOS: {}\nCPU: {}\nRAM: {:.1} GB ({:.1} GB free)\nC: Drive: {:.1} GB free of {:.1} GB",
+                                        i.pc_name, i.os_name, i.cpu, i.ram_total_gb, i.ram_avail_gb, i.disk_free_gb, i.disk_total_gb
+                                    )
                                 });
-                                refresh_state(hwnd);
+                                copy_text_to_clipboard(&specs);
+                                "Device specs copied to clipboard"
                             }
-                            CardAction::OpenUri(u) => open_uri(u),
-                            CardAction::LaunchTool(exe) => launch_tool(exe),
+                            CardAction::OpenUri(u) => {
+                                open_uri(u);
+                                ""
+                            }
+                            CardAction::LaunchTool(exe) => {
+                                launch_tool(exe);
+                                ""
+                            }
                             CardAction::GoPage(p) => {
-                                STATE.with(|s| s.borrow_mut().page = p);
-                                refresh_state(hwnd);
+                                STATE.with(|s| {
+                                    let mut s = s.borrow_mut();
+                                    s.page = p;
+                                    s.scroll = 0;
+                                });
+                                ""
                             }
-                            CardAction::None => {}
+                        };
+                        if !note.is_empty() {
+                            STATE.with(|s| s.borrow_mut().status_note = note.into());
                         }
+                        refresh_state(hwnd);
                     }
                 }
             }
@@ -1385,6 +1734,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     let mut s = s.borrow_mut();
                     s.search.clear();
                     s.search_focus = false;
+                    s.scroll = 0;
                 });
                 InvalidateRect(hwnd, null_mut(), FALSE);
             }
@@ -1405,6 +1755,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     STATE.with(|s| s.borrow_mut().search.push(c));
                 }
             }
+            STATE.with(|s| s.borrow_mut().scroll = 0);
             InvalidateRect(hwnd, null_mut(), FALSE);
             0
         }

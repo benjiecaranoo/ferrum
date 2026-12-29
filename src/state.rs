@@ -633,6 +633,10 @@ impl AppState {
             }
         }
 
+        self.reload_settings();
+    }
+
+    pub fn reload_settings(&mut self) {
         if let Ok(text) = std::fs::read_to_string(self.settings_path()) {
             for line in text.lines() {
                 let line = line.trim();
