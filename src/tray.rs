@@ -39,14 +39,16 @@ const WM_TRAY_DISMISS: u32 = WM_APP + 0x52;
 const TIMER_TIP: usize = 0x71;
 const TIP_DELAY_MS: u32 = 350;
 
-const PANEL_PAD: i32 = 8;
-const TILE: i32 = 40;
+const PANEL_PAD: i32 = 10;
+const TILE: i32 = 42;
 const ICON_SIZE: i32 = 20;
-const EMPTY_H: i32 = 36;
+const EMPTY_H: i32 = 38;
+const FOOTER_H: i32 = 30;
 #[allow(dead_code)]
 const MAX_COLS: usize = 5;
 
 const HOVER_NONE: i32 = -1;
+const HOVER_SETTINGS: i32 = -2;
 
 const OFFSCREEN: i32 = -4000;
 
@@ -78,6 +80,8 @@ const UIA_INVOKE_PATTERN: i32 = 10000;
 struct Layout {
     tiles: Vec<RECT>,
     empty: RECT,
+    footer: RECT,
+    settings_btn: RECT,
     #[allow(dead_code)]
     height: i32,
 }
@@ -106,20 +110,30 @@ pub unsafe fn create(hinstance: HINSTANCE) -> HWND {
     };
     RegisterClassExW(&wnd_class);
 
-    CreateWindowExW(
+    let hwnd = CreateWindowExW(
         WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
         class_name.as_ptr(),
         wide("Hidden icons").as_ptr(),
         WS_POPUP,
         0,
         0,
-        160,
+        208,
         120,
         null_mut(),
         null_mut(),
         hinstance,
         null_mut(),
-    )
+    );
+    if !hwnd.is_null() {
+        let corner: i32 = 2; // DWMWCP_ROUND
+        let _ = windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+            hwnd,
+            33,
+            &corner as *const i32 as *const core::ffi::c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
+    hwnd
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -193,7 +207,8 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_SETCURSOR => {
-            let hand = try_with_state(|st| st.tray.hover >= 0).unwrap_or(false);
+            let hand = try_with_state(|st| st.tray.hover >= 0 || st.tray.hover == HOVER_SETTINGS)
+                .unwrap_or(false);
             if hand {
                 SetCursor(LoadCursorW(null_mut(), IDC_HAND));
                 1
@@ -284,12 +299,17 @@ fn compute_layout(width: i32, scale: f64, n: usize, cols: usize, rows: usize) ->
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
     let pad = px(PANEL_PAD);
     let tile = px(TILE);
+    let foot_h = px(FOOTER_H);
+
+    // Center the grid horizontally if the panel was widened to fit the footer.
+    let grid_w = cols as i32 * tile;
+    let start_x = ((width - grid_w) / 2).max(pad);
 
     let mut tiles = Vec::with_capacity(n);
     for i in 0..n {
         let row = if cols > 0 { i / cols } else { 0 };
         let col = if cols > 0 { i % cols } else { 0 };
-        let left = pad + col as i32 * tile;
+        let left = start_x + col as i32 * tile;
         let top = pad + row as i32 * tile;
         tiles.push(RECT {
             left,
@@ -299,31 +319,43 @@ fn compute_layout(width: i32, scale: f64, n: usize, cols: usize, rows: usize) ->
         });
     }
 
-    if n == 0 {
-        let empty_h = px(EMPTY_H);
-        let empty = RECT {
+    let body_h = if n == 0 {
+        px(EMPTY_H)
+    } else {
+        rows as i32 * tile
+    };
+    let footer_top = pad * 2 + body_h;
+    let footer = RECT {
+        left: 0,
+        top: footer_top,
+        right: width,
+        bottom: footer_top + foot_h,
+    };
+    let btn_sz = px(24);
+    let settings_btn = RECT {
+        left: width - pad - btn_sz,
+        top: footer_top + (foot_h - btn_sz) / 2,
+        right: width - pad,
+        bottom: footer_top + (foot_h + btn_sz) / 2,
+    };
+
+    let empty = if n == 0 {
+        RECT {
             left: pad,
             top: pad,
             right: width - pad,
-            bottom: pad + empty_h,
-        };
-        Layout {
-            tiles,
-            empty,
-            height: pad * 2 + empty_h,
+            bottom: pad + body_h,
         }
     } else {
-        let grid_h = rows as i32 * tile;
-        Layout {
-            tiles,
-            empty: RECT {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            },
-            height: pad * 2 + grid_h,
-        }
+        RECT { left: 0, top: 0, right: 0, bottom: 0 }
+    };
+
+    Layout {
+        tiles,
+        empty,
+        footer,
+        settings_btn,
+        height: footer_top + foot_h,
     }
 }
 
@@ -768,9 +800,9 @@ unsafe fn show(st: &mut AppState, bar_index: usize, items: Vec<TrayItem>) {
     let scale = st.bars[bar_index].scale.max(0.5);
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
     let width = if cols > 0 {
-        px(PANEL_PAD) * 2 + cols as i32 * px(TILE)
+        (px(PANEL_PAD) * 2 + cols as i32 * px(TILE)).max(px(216))
     } else {
-        px(160)
+        px(216)
     };
     let height = compute_layout(width, scale, n, cols, rows).height;
 
@@ -824,10 +856,14 @@ unsafe fn on_mouse_move(st: &mut AppState, x: i32, y: i32) {
         st.tray.rows,
     );
     let mut hover = HOVER_NONE;
-    for (i, r) in lay.tiles.iter().enumerate() {
-        if point_in(r, x, y) {
-            hover = i as i32;
-            break;
+    if point_in(&lay.settings_btn, x, y) {
+        hover = HOVER_SETTINGS;
+    } else {
+        for (i, r) in lay.tiles.iter().enumerate() {
+            if point_in(r, x, y) {
+                hover = i as i32;
+                break;
+            }
         }
     }
     if hover != st.tray.hover {
@@ -855,6 +891,11 @@ unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> Option<(String, usi
         st.tray.cols,
         st.tray.rows,
     );
+    if point_in(&lay.settings_btn, x, y) {
+        hide(st);
+        crate::util::open_settings(Some("ferrum"));
+        return None;
+    }
     for (i, r) in lay.tiles.iter().enumerate() {
         if point_in(r, x, y) {
             let name = st.tray.items.get(i).map(|it| it.name.clone()).unwrap_or_default();
@@ -1021,9 +1062,10 @@ unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let dc = canvas.dc;
     let th = crate::theme::current();
 
-    let font = make_font(9, dpi, 400, "Segoe UI");
+    let font = make_font(9, dpi, 400, "Segoe UI Variable Text");
+    let f_icon = make_font(10, dpi, 400, "Segoe Fluent Icons");
 
-    canvas.paint_acrylic_panel(hwnd, &client, px(8), 0.78, 0.84);
+    canvas.paint_mica_panel(&client, px(10));
 
     for (i, item) in st.tray.items.iter().enumerate() {
         let Some(tile) = lay.tiles.get(i).copied() else {
@@ -1040,15 +1082,9 @@ unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             };
             canvas.blend_round_rect(
                 &inset,
-                px(4),
-                rgb(255, 255, 255),
-                if th.light { 0.55 } else { 0.085 },
-            );
-            canvas.stroke_round_rect_aa(
-                &inset,
-                px(4),
-                rgb(255, 255, 255),
-                if th.light { 0.45 } else { 0.07 },
+                px(6),
+                if th.light { rgb(225, 230, 238) } else { rgb(54, 58, 68) },
+                if th.light { 0.85 } else { 0.92 },
             );
         }
         let size = px(ICON_SIZE);
@@ -1091,10 +1127,69 @@ unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         );
     }
 
+    // Subtle footer strip showing hovered icon name + Taskbar settings gear
+    let foot_bg = if th.light { rgb(236, 238, 244) } else { rgb(20, 21, 25) };
+    canvas.blend_round_rect(&lay.footer, 0, foot_bg, 0.72);
+    canvas.blend_round_rect(
+        &RECT {
+            left: 0,
+            top: lay.footer.top,
+            right: width,
+            bottom: lay.footer.top + 1,
+        },
+        0,
+        if th.light { rgb(210, 214, 222) } else { rgb(48, 52, 62) },
+        0.75,
+    );
+    let foot_label = if st.tray.hover == HOVER_SETTINGS {
+        "Taskbar settings".to_string()
+    } else if st.tray.hover >= 0 {
+        st.tray
+            .items
+            .get(st.tray.hover as usize)
+            .map(|it| it.name.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("Hidden icons · {}", n))
+    } else {
+        format!("Hidden icons · {}", n)
+    };
+    let mut lbl_r = RECT {
+        left: px(PANEL_PAD) + px(2),
+        top: lay.footer.top,
+        right: lay.settings_btn.left - px(6),
+        bottom: lay.footer.bottom,
+    };
+    draw_text_flags(
+        dc,
+        &foot_label,
+        &mut lbl_r,
+        font,
+        if st.tray.hover >= 0 { th.text } else { th.text_dim },
+        DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+    );
+    if st.tray.hover == HOVER_SETTINGS {
+        canvas.blend_round_rect(
+            &lay.settings_btn,
+            px(5),
+            if th.light { rgb(220, 224, 232) } else { rgb(54, 58, 68) },
+            0.9,
+        );
+    }
+    let mut gear_r = lay.settings_btn;
+    draw_text_flags(
+        dc,
+        "\u{E713}",
+        &mut gear_r,
+        f_icon,
+        if st.tray.hover == HOVER_SETTINGS { th.text } else { th.text_dim },
+        DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+    );
+
     BitBlt(hdc, 0, 0, width, height, dc, 0, 0, SRCCOPY);
     drop(canvas);
 
     DeleteObject(font as HGDIOBJ);
+    DeleteObject(f_icon as HGDIOBJ);
     EndPaint(hwnd, &ps);
 }
 
