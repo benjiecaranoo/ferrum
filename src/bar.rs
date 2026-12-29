@@ -1861,6 +1861,8 @@ pub unsafe fn activate_entry(st: &mut AppState, bar_index: usize, slot: usize) -
             if target_tid != 0 && target_tid != cur_tid && target_tid != fg_tid {
                 windows_sys::Win32::System::Threading::AttachThreadInput(cur_tid, target_tid, 1);
             }
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
             let _ = BringWindowToTop(hwnd);
             let _ = SetForegroundWindow(hwnd);
             if fg_tid != 0 && fg_tid != cur_tid {
@@ -1887,6 +1889,8 @@ pub unsafe fn activate_entry(st: &mut AppState, bar_index: usize, slot: usize) -
             if fg_tid != 0 && fg_tid != cur_tid {
                 windows_sys::Win32::System::Threading::AttachThreadInput(cur_tid, fg_tid, 1);
             }
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
             let _ = BringWindowToTop(hwnd);
             let _ = SetForegroundWindow(hwnd);
             if fg_tid != 0 && fg_tid != cur_tid {

@@ -1472,6 +1472,14 @@ fn main() {
                 &mut mm as *mut MinimizedMetrics as *mut core::ffi::c_void,
                 windows_sys::Win32::UI::WindowsAndMessaging::SPIF_SENDCHANGE,
             );
+            // Allow the taskbar to switch foreground apps immediately without
+            // Windows' foreground lock blocking SetForegroundWindow.
+            let _ = windows_sys::Win32::UI::WindowsAndMessaging::SystemParametersInfoW(
+                0x2001, // SPI_SETFOREGROUNDLOCKTIMEOUT
+                0,
+                null_mut(),
+                0,
+            );
             st.preview.hwnd = preview_hwnd;
             st.flyout.hwnd = flyout_hwnd;
             st.start.hwnd = start_hwnd;
