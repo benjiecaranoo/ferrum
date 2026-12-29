@@ -604,11 +604,15 @@ unsafe fn build_rows(st: &mut AppState) -> Vec<Row> {
         .map(|(i, a)| (app_score(&a.key, &q), i))
         .collect();
     matches.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
-    for (_, i) in matches.into_iter().take(5) {
+    for (_, i) in matches.into_iter().take(8) {
         rows.push(Row {
             kind: Kind::App(i),
             label: st.start.apps[i].name.clone(),
-            sub: "App".to_string(),
+            sub: if st.start.apps[i].path.starts_with("shell:AppsFolder\\") {
+                "Store app".to_string()
+            } else {
+                "App".to_string()
+            },
             section: 0,
         });
     }

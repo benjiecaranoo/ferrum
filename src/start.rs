@@ -1094,9 +1094,124 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
 /// Ensure the app list is populated; used by the Start menu and by Search.
 pub unsafe fn ensure_apps_loaded(st: &mut AppState) {
     ensure_loaded(st);
+    merge_pending_uwp_apps(st);
 }
 
-/// Enumerate every shortcut in the per-user and all-users Start Menu folders.
+static UWP_REFRESH_STARTED: AtomicBool = AtomicBool::new(false);
+static UWP_PENDING: std::sync::Mutex<Option<Vec<(String, String)>>> = std::sync::Mutex::new(None);
+
+fn uwp_cache_path() -> Option<PathBuf> {
+    std::env::var("APPDATA")
+        .ok()
+        .map(|a| PathBuf::from(a).join("winrust-taskbar").join("uwp-apps.tsv"))
+}
+
+fn load_uwp_cache() -> Vec<(String, String)> {
+    let Some(path) = uwp_cache_path() else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|line| {
+            let (name, app_id) = line.split_once('\t')?;
+            let name = name.trim();
+            let app_id = app_id.trim();
+            if name.is_empty() || app_id.is_empty() {
+                return None;
+            }
+            Some((name.to_string(), format!("shell:AppsFolder\\{}", app_id)))
+        })
+        .collect()
+}
+
+fn spawn_uwp_refresh() {
+    if UWP_REFRESH_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let out = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                "Get-StartApps | Where-Object { $_.AppID -like '*!*' } | ForEach-Object { $_.Name + [char]9 + $_.AppID }",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        let Ok(out) = out else {
+            return;
+        };
+        if !out.status.success() {
+            return;
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let mut parsed: Vec<(String, String)> = Vec::new();
+        let mut cache_lines: Vec<String> = Vec::new();
+        for line in stdout.lines() {
+            let Some((name, app_id)) = line.split_once('\t') else {
+                continue;
+            };
+            let name = name.trim();
+            let app_id = app_id.trim();
+            if name.is_empty() || app_id.is_empty() {
+                continue;
+            }
+            cache_lines.push(format!("{}\t{}", name, app_id));
+            parsed.push((name.to_string(), format!("shell:AppsFolder\\{}", app_id)));
+        }
+        if !parsed.is_empty() {
+            if let Some(cache) = uwp_cache_path() {
+                if let Some(parent) = cache.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(cache, cache_lines.join("\n"));
+            }
+            if let Ok(mut pending) = UWP_PENDING.lock() {
+                *pending = Some(parsed);
+            }
+        }
+    });
+}
+
+fn merge_pending_uwp_apps(st: &mut AppState) {
+    let items = {
+        let Ok(mut pending) = UWP_PENDING.lock() else {
+            return;
+        };
+        pending.take()
+    };
+    let Some(items) = items else {
+        return;
+    };
+    let mut seen: HashSet<String> = st.start.apps.iter().map(|a| a.key.clone()).collect();
+    let mut added = false;
+    for (name, path) in items {
+        let key = name.to_lowercase();
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        st.start.apps.push(StartApp {
+            name,
+            key,
+            path,
+            icon: None,
+            icon_tried: false,
+        });
+        added = true;
+    }
+    if added {
+        st.start.apps.truncate(800);
+    }
+}
+
+/// Enumerate every shortcut in the per-user and all-users Start Menu folders,
+/// Desktop shortcuts, and cached Microsoft Store / UWP apps.
 unsafe fn ensure_loaded(st: &mut AppState) {
     if st.start.loaded {
         return;
@@ -1113,6 +1228,16 @@ unsafe fn ensure_loaded(st: &mut AppState) {
         let dir = PathBuf::from(programdata).join("Microsoft\\Windows\\Start Menu\\Programs");
         collect_shortcuts(&dir, &mut raw, 0);
     }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let dir = PathBuf::from(profile).join("Desktop");
+        collect_shortcuts(&dir, &mut raw, 6);
+    }
+    if let Ok(public) = std::env::var("PUBLIC") {
+        let dir = PathBuf::from(public).join("Desktop");
+        collect_shortcuts(&dir, &mut raw, 6);
+    }
+    raw.extend(load_uwp_cache());
+    spawn_uwp_refresh();
 
     let mut seen: HashSet<String> = HashSet::new();
     let mut apps: Vec<StartApp> = Vec::new();
@@ -1161,7 +1286,7 @@ unsafe fn ensure_loaded(st: &mut AppState) {
     }
     rest.sort_by(|a, b| a.key.cmp(&b.key));
     apps.extend(rest);
-    apps.truncate(600);
+    apps.truncate(800);
     st.start.apps = apps;
 }
 
