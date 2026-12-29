@@ -626,26 +626,7 @@ unsafe fn paint(hwnd: HWND) {
                     r.left += dx; r.right += dx; r.top += dy; r.bottom += dy;
                 }
                 let is_sel = d.selected.contains(&i);
-                let is_hov = d.hover == Some(i);
-                if is_hov && !is_sel {
-                    // Windows 11 gives a hovered desktop icon a soft rounded
-                    // plate behind the icon itself.
-                    let hov = RECT {
-                        left: r.left + 2,
-                        top: r.top + 2,
-                        right: r.right - 2,
-                        bottom: r.top + ipx + 8,
-                    };
-                    let br = CreateSolidBrush(0x00222222);
-                    let pen = CreatePen(PS_SOLID, 1, 0x00FFFFFF);
-                    let ob = SelectObject(mem, br as HGDIOBJ);
-                    let op = SelectObject(mem, pen as HGDIOBJ);
-                    let old_bk = SetBkMode(mem, TRANSPARENT as i32);
-                    RoundRect(mem, hov.left, hov.top, hov.right, hov.bottom, 8, 8);
-                    SetBkMode(mem, old_bk);
-                    SelectObject(mem, op); SelectObject(mem, ob);
-                    DeleteObject(br as HGDIOBJ); DeleteObject(pen as HGDIOBJ);
-                }
+                let _is_hov = d.hover == Some(i);
                 if let Some(ref ic) = item.icon {
                     let ix = r.left + (r.right - r.left - ipx) / 2;
                     let iy = r.top + 6;
