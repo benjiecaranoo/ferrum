@@ -732,6 +732,17 @@ unsafe extern "system" fn controller_wnd_proc(
             util::open_settings(None);
             0
         }
+        winkey::WM_WINKEY_TASKVIEW => {
+            let ran = state::try_with_state(|st| {
+                if !st.bars.is_empty() {
+                    taskview::toggle(st, 0);
+                }
+            });
+            if ran.is_some() {
+                render_bars();
+            }
+            0
+        }
         0x8072 => {
             // WM_APP + 0x72: live reload settings triggered by Ferrum Settings.
             let ran = state::try_with_state(|st| {

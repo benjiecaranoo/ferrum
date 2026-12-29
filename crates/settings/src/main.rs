@@ -32,8 +32,8 @@ use windows_sys::Win32::System::SystemInformation::{
 };
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    keybd_event, TrackMouseEvent, KEYEVENTF_KEYUP, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
-    VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
+    keybd_event, SwapMouseButton, TrackMouseEvent, KEYEVENTF_KEYUP, TME_LEAVE, TRACKMOUSEEVENT,
+    VK_ESCAPE, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
 };
 use windows_sys::Win32::UI::Shell::{
     ExtractIconExW, SHChangeNotify, ShellExecuteW, SHCNE_ASSOCCHANGED, SHCNF_IDLIST,
@@ -62,6 +62,9 @@ const INTL_KEY: &str = "Control Panel\\International";
 const CLIP_KEY: &str = "Software\\Microsoft\\Clipboard";
 const ADV_ID_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo";
 const CONSENT_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore";
+const ACCESS_KEY: &str = "Control Panel\\Accessibility";
+const GAMEBAR_KEY: &str = "Software\\Microsoft\\GameBar";
+const GAMEDVR_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_NAME: &str = "winrust-taskbar";
 
@@ -341,6 +344,49 @@ unsafe fn set_consent(cap: &str, allow: bool) {
     reg_write_string(HKEY_CURRENT_USER, &sub, "Value", if allow { "Allow" } else { "Deny" });
 }
 
+unsafe fn mouse_speed() -> u32 {
+    let mut speed: u32 = 10;
+    SystemParametersInfoW(
+        SPI_GETMOUSESPEED,
+        0,
+        &mut speed as *mut u32 as *mut core::ffi::c_void,
+        0,
+    );
+    speed.clamp(1, 20)
+}
+
+unsafe fn set_mouse_speed(speed: u32) {
+    let v = speed.clamp(1, 20) as usize;
+    SystemParametersInfoW(
+        SPI_SETMOUSESPEED,
+        0,
+        v as *mut core::ffi::c_void,
+        SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+    );
+}
+
+unsafe fn mouse_buttons_swapped() -> bool {
+    GetSystemMetrics(SM_SWAPBUTTON) != 0
+}
+
+unsafe fn always_show_scrollbars() -> bool {
+    reg_read_dword(HKEY_CURRENT_USER, ACCESS_KEY, "DynamicScrollbars")
+        .map(|v| v == 0)
+        .unwrap_or(false)
+}
+
+unsafe fn game_mode_enabled() -> bool {
+    reg_read_dword(HKEY_CURRENT_USER, GAMEBAR_KEY, "AutoGameModeEnabled")
+        .map(|v| v != 0)
+        .unwrap_or(true)
+}
+
+unsafe fn game_bar_enabled() -> bool {
+    reg_read_dword(HKEY_CURRENT_USER, GAMEDVR_KEY, "AppCaptureEnabled")
+        .map(|v| v != 0)
+        .unwrap_or(true)
+}
+
 unsafe fn window_animations_enabled() -> bool {
     let mut on: i32 = 1;
     SystemParametersInfoW(
@@ -505,24 +551,32 @@ unsafe fn copy_text_to_clipboard(text: &str) {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
+    Home,
     System,
-    Personalization,
-    Ferrum,
+    Bluetooth,
     Network,
+    Personalization,
     Apps,
     Time,
+    Gaming,
+    Accessibility,
     Security,
+    Ferrum,
     About,
 }
 
-const PAGES: [(Page, &str, &str); 8] = [
+const PAGES: [(Page, &str, &str); 12] = [
+    (Page::Home, "Home", "Recommended settings & device summary"),
     (Page::System, "System", "Sound, notifications, power, storage"),
-    (Page::Personalization, "Personalization", "Theme, transparency, accent"),
-    (Page::Ferrum, "Ferrum Suite", "Taskbar, Explorer, autostart, tools"),
+    (Page::Bluetooth, "Bluetooth & devices", "Mouse, Bluetooth, touchpad, printers"),
     (Page::Network, "Network & internet", "Proxy, Wi-Fi, Ethernet, VPN"),
+    (Page::Personalization, "Personalization", "Theme, transparency, accent"),
     (Page::Apps, "Apps", "Startup apps, installed, defaults"),
     (Page::Time, "Time & language", "24h clock, seconds, region"),
+    (Page::Gaming, "Gaming", "Game Mode, Xbox Game Bar, Graphics"),
+    (Page::Accessibility, "Accessibility", "Scrollbars, Magnifier, Narrator, OSK"),
     (Page::Security, "Privacy & security", "Clipboard, ads, update, Defender"),
+    (Page::Ferrum, "Ferrum Suite", "Taskbar, Explorer, autostart, tools"),
     (Page::About, "About", "Specs & one-click copy"),
 ];
 
@@ -546,6 +600,11 @@ enum CardAction {
     ToggleAdvertisingId,
     ToggleWindowAnimations,
     ToggleConsent(&'static str, &'static str),
+    ToggleSwapMouse,
+    StepMouseSpeed(i32),
+    ToggleAlwaysScrollbars,
+    ToggleGameMode,
+    ToggleGameBar,
     MuteVolume,
     VolumeDown,
     VolumeUp,
@@ -738,6 +797,42 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
     let fs = load_ferrum_settings();
 
     match page {
+        Page::Home => vec![
+            SettingCard { glyph: "\u{E7F8}", title: info.pc_name.clone(), subtitle: format!("{}  ·  {:.0} GB RAM  ·  Click for device specs", info.os_name, info.ram_total_gb), toggle: None, action: CardAction::GoPage(Page::About) },
+            SettingCard { glyph: "\u{EDA2}", title: "Storage".to_string(), subtitle: format!("{:.1} GB free of {:.1} GB on C:  ·  Open Disk Cleaner", info.disk_free_gb, info.disk_total_gb), toggle: None, action: CardAction::LaunchTool("winrust-cleaner.exe") },
+            SettingCard { glyph: "\u{E708}", title: "Dark mode".to_string(), subtitle: "Recommended  ·  Switch app & shell theme immediately".to_string(), toggle: Some(dark), action: CardAction::ToggleDark },
+            SettingCard { glyph: "\u{E737}", title: "Ferrum Suite & Taskbar".to_string(), subtitle: "Alignment, auto-hide, Widgets, Task View & Explorer".to_string(), toggle: None, action: CardAction::GoPage(Page::Ferrum) },
+            SettingCard { glyph: "\u{E7F4}", title: "Display".to_string(), subtitle: format!("Resolution: {} × {} px  ·  Scale, brightness & orientation", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)), toggle: None, action: CardAction::OpenUri("ms-settings:display") },
+            SettingCard { glyph: "\u{EA18}", title: "Privacy & security".to_string(), subtitle: "Permissions, clipboard history, Defender & updates".to_string(), toggle: None, action: CardAction::GoPage(Page::Security) },
+            SettingCard { glyph: "\u{E895}", title: "Windows Update".to_string(), subtitle: "Check for OS, security & driver updates".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:windowsupdate") },
+        ],
+        Page::Bluetooth => {
+            let speed = mouse_speed();
+            vec![
+                SettingCard { glyph: "\u{E962}", title: "Swap primary mouse button".to_string(), subtitle: "Switch left & right mouse buttons for left-handed use".to_string(), toggle: Some(mouse_buttons_swapped()), action: CardAction::ToggleSwapMouse },
+                SettingCard { glyph: "\u{E7C2}", title: format!("Mouse pointer speed  ({} / 20)", speed), subtitle: "Click to increase pointer speed by +2 immediately".to_string(), toggle: None, action: CardAction::StepMouseSpeed(2) },
+                SettingCard { glyph: "\u{E7C2}", title: "Decrease mouse pointer speed".to_string(), subtitle: format!("Current speed: {} / 20  ·  Click to lower by −2", speed), toggle: None, action: CardAction::StepMouseSpeed(-2) },
+                SettingCard { glyph: "\u{E702}", title: "Bluetooth & other devices".to_string(), subtitle: "Pair headphones, keyboards, controllers & phones".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:bluetooth") },
+                SettingCard { glyph: "\u{EFA5}", title: "Touchpad".to_string(), subtitle: "Gestures, taps, sensitivity & scrolling".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:devices-touchpad") },
+                SettingCard { glyph: "\u{E749}", title: "Printers & scanners".to_string(), subtitle: "Add, manage & troubleshoot printers".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:printers") },
+                SettingCard { glyph: "\u{E88E}", title: "AutoPlay & USB".to_string(), subtitle: "Choose defaults for removable drives & media".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:autoplay") },
+            ]
+        }
+        Page::Gaming => vec![
+            SettingCard { glyph: "\u{E7FC}", title: "Game Mode".to_string(), subtitle: "Optimize PC for play by pausing background tasks".to_string(), toggle: Some(game_mode_enabled()), action: CardAction::ToggleGameMode },
+            SettingCard { glyph: "\u{E7FC}", title: "Xbox Game Bar".to_string(), subtitle: "Allow game capture & overlay (Win + G)".to_string(), toggle: Some(game_bar_enabled()), action: CardAction::ToggleGameBar },
+            SettingCard { glyph: "\u{E7F4}", title: "Graphics settings".to_string(), subtitle: "GPU preference & hardware-accelerated scheduling".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:display-advancedgraphics") },
+            SettingCard { glyph: "\u{E714}", title: "Captures".to_string(), subtitle: "Recorded clips, screenshots & audio quality".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:gaming-gamedvr") },
+        ],
+        Page::Accessibility => vec![
+            SettingCard { glyph: "\u{E8A5}", title: "Always show scrollbars".to_string(), subtitle: "Keep scrollbars visible instead of auto-hiding".to_string(), toggle: Some(always_show_scrollbars()), action: CardAction::ToggleAlwaysScrollbars },
+            SettingCard { glyph: "\u{E71E}", title: "Magnifier".to_string(), subtitle: "Launch Windows screen magnifier tool".to_string(), toggle: None, action: CardAction::RunCmd("magnify.exe", "") },
+            SettingCard { glyph: "\u{E720}", title: "Narrator".to_string(), subtitle: "Launch Windows built-in screen reader".to_string(), toggle: None, action: CardAction::RunCmd("narrator.exe", "") },
+            SettingCard { glyph: "\u{E765}", title: "On-Screen Keyboard".to_string(), subtitle: "Open visual keyboard on screen (osk.exe)".to_string(), toggle: None, action: CardAction::RunCmd("osk.exe", "") },
+            SettingCard { glyph: "\u{E793}", title: "Contrast themes".to_string(), subtitle: "Color visibility & high-contrast themes".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:easeofaccess-highcontrast") },
+            SettingCard { glyph: "\u{E8D2}", title: "Text size & visual effects".to_string(), subtitle: "Scale text larger across Windows apps".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:easeofaccess-display") },
+            SettingCard { glyph: "\u{E7F0}", title: "Captions".to_string(), subtitle: "Live captions style & language settings".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:easeofaccess-closedcaptioning") },
+        ],
         Page::System => vec![
             SettingCard { glyph: "\u{EA8F}", title: "Notifications".to_string(), subtitle: "Allow app toast notifications across Windows".to_string(), toggle: Some(notif), action: CardAction::ToggleNotifications },
             SettingCard { glyph: "\u{E74F}", title: "Toggle system mute".to_string(), subtitle: "Presses system volume mute key immediately".to_string(), toggle: None, action: CardAction::MuteVolume },
@@ -843,7 +938,7 @@ struct AppState {
 thread_local! {
     static STATE: RefCell<AppState> = RefCell::new(AppState {
         pal: palette_for(true, rgb(0, 120, 212)),
-        page: Page::System,
+        page: Page::Home,
         info: SysInfo {
             user: "User".into(),
             pc_name: "PC".into(),
@@ -885,12 +980,12 @@ unsafe fn refresh_state(hwnd: HWND) {
 }
 
 fn side_rect(i: usize) -> RECT {
-    let top = 122 + i as i32 * 38;
+    let top = 120 + i as i32 * 36;
     RECT {
         left: 12,
         top,
         right: SIDEBAR_W - 12,
-        bottom: top + 34,
+        bottom: top + 32,
     }
 }
 
@@ -1443,14 +1538,19 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_CREATE => {
             if let Some(arg) = std::env::args().nth(1) {
                 let page = match arg.to_ascii_lowercase().as_str() {
+                    "home" => Page::Home,
+                    "system" | "display" | "sound" => Page::System,
+                    "bluetooth" | "devices" | "mouse" | "touchpad" => Page::Bluetooth,
                     "personalization" | "theme" | "colors" => Page::Personalization,
                     "ferrum" | "taskbar" => Page::Ferrum,
                     "network" | "wifi" | "ethernet" => Page::Network,
                     "apps" | "startup" => Page::Apps,
                     "time" | "date" => Page::Time,
+                    "gaming" | "game" => Page::Gaming,
+                    "accessibility" | "ease" => Page::Accessibility,
                     "security" | "update" | "privacy" => Page::Security,
                     "about" => Page::About,
-                    _ => Page::System,
+                    _ => Page::Home,
                 };
                 STATE.with(|s| s.borrow_mut().page = page);
             }
@@ -1706,6 +1806,41 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                 let next = !consent_allowed(cap);
                                 set_consent(cap, next);
                                 if next { "Permission allowed" } else { "Permission denied" }
+                            }
+                            CardAction::ToggleSwapMouse => {
+                                let next = !mouse_buttons_swapped();
+                                SwapMouseButton(if next { 1 } else { 0 });
+                                if next { "Primary mouse button swapped (Left-handed)" } else { "Primary mouse button restored (Right-handed)" }
+                            }
+                            CardAction::StepMouseSpeed(delta) => {
+                                let cur = mouse_speed() as i32;
+                                let next = (cur + delta).clamp(1, 20) as u32;
+                                set_mouse_speed(next);
+                                STATE.with(|s| {
+                                    s.borrow_mut().status_note = format!("Mouse pointer speed set to {} / 20", next);
+                                });
+                                ""
+                            }
+                            CardAction::ToggleAlwaysScrollbars => {
+                                let next_always = !always_show_scrollbars();
+                                reg_write_dword(
+                                    HKEY_CURRENT_USER,
+                                    ACCESS_KEY,
+                                    "DynamicScrollbars",
+                                    if next_always { 0 } else { 1 },
+                                );
+                                broadcast_setting_change("Accessibility");
+                                if next_always { "Scrollbars always shown" } else { "Scrollbars auto-hide enabled" }
+                            }
+                            CardAction::ToggleGameMode => {
+                                let next = if game_mode_enabled() { 0 } else { 1 };
+                                reg_write_dword(HKEY_CURRENT_USER, GAMEBAR_KEY, "AutoGameModeEnabled", next);
+                                if next == 1 { "Game Mode enabled" } else { "Game Mode disabled" }
+                            }
+                            CardAction::ToggleGameBar => {
+                                let next = if game_bar_enabled() { 0 } else { 1 };
+                                reg_write_dword(HKEY_CURRENT_USER, GAMEDVR_KEY, "AppCaptureEnabled", next);
+                                if next == 1 { "Xbox Game Bar enabled" } else { "Xbox Game Bar disabled" }
                             }
                             CardAction::LockPc => {
                                 ShellExecuteW(
