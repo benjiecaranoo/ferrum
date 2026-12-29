@@ -44,6 +44,7 @@ const MENU_SHOW_TASKVIEW: u32 = 9;
 const MENU_SHOW_WIDGETS: u32 = 10;
 const MENU_TASKMGR: u32 = 11;
 const MENU_TASKBAR_SETTINGS: u32 = 12;
+const MENU_DOCK_MODE: u32 = 14;
 
 // Start button (Win+X) Power User menu IDs.
 const WX_TERMINAL: u32 = 101;
@@ -919,7 +920,7 @@ pub unsafe fn show_quick_menu(bar_index: usize) -> bool {
 /// alignment, search mode, Task View / Widgets toggles, auto-hide, Task
 /// Manager, Taskbar settings, and replacement/startup options.
 pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
-    let Some((hwnd, autohide, align_left, align_right, search_mode, show_taskview, show_widgets)) =
+    let Some((hwnd, autohide, align_left, align_right, search_mode, show_taskview, show_widgets, dock_mode)) =
         crate::state::with_state(|st| {
             st.bars.get(bar_index).map(|b| {
                 (
@@ -930,6 +931,7 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
                     st.search_mode,
                     st.show_taskview,
                     st.show_widgets,
+                    st.dock_mode,
                 )
             })
         })
@@ -1015,6 +1017,10 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
         label.as_ptr(),
     );
 
+    let dock_label = wide("macOS Floating Dock");
+    let dock_flags = MF_STRING | if dock_mode { MF_CHECKED } else { 0 };
+    AppendMenuW(menu, dock_flags, MENU_DOCK_MODE as usize, dock_label.as_ptr());
+
     AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
     let tm_label = wide("Task Manager");
     AppendMenuW(menu, MF_STRING, MENU_TASKMGR as usize, tm_label.as_ptr());
@@ -1047,6 +1053,13 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
 
     let cmd = track_menu(hwnd, menu) as u32;
     match cmd {
+        MENU_DOCK_MODE => {
+            crate::state::with_state(|st| {
+                st.dock_mode = !st.dock_mode;
+                st.save_settings();
+            });
+            true
+        }
         MENU_ALIGN_CENTER => {
             crate::state::with_state(|st| {
                 st.align_left = false;
@@ -1198,7 +1211,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     // Frosted glass: blur whatever is behind the bar and tint it. The capture
     // is cached, because grabbing the screen every frame is wasteful.
     st.bars[index].backdrop_age += 1;
-    if st.bars[index].backdrop.is_none() || st.bars[index].backdrop_age > 12 {
+    if st.bars[index].backdrop.is_none() || st.bars[index].backdrop_age > 45 {
         st.bars[index].backdrop = crate::canvas::capture_smeared(
             window_rect.left,
             window_rect.top,

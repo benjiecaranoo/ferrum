@@ -22,7 +22,9 @@ use windows_sys::Win32::System::Performance::{
     PdhGetFormattedCounterValue, PdhOpenQueryW, PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W,
     PDH_FMT_DOUBLE,
 };
-use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use windows_sys::Win32::System::ProcessStatus::{
+    K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+};
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
     RegSetValueExW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_SZ,
@@ -32,7 +34,7 @@ use windows_sys::Win32::System::SystemInformation::{
 };
 use windows_sys::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, TerminateProcess,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
@@ -59,6 +61,7 @@ const HIT_FILTER: i32 = -5;
 const HIT_BACK: i32 = -6;
 const HIT_STARTUP_BTN: i32 = -7;
 const HIT_PIN: i32 = -8;
+const HIT_BOOST: i32 = -9;
 const HIT_CARD_BASE: i32 = -20; // -20..-24 for CPU, MEM, DISK, NET, GPU
 const HIT_COL_BASE: i32 = -30;  // -30..-34 for Name, PID, CPU, Mem, Thr
 
@@ -422,6 +425,8 @@ struct AppData {
     selected_pid: u32,
     cpu_count: usize,
     uptime_secs: u64,
+    boost_msg: String,
+    boost_ticks: u8,
 }
 
 thread_local! {
@@ -465,6 +470,8 @@ thread_local! {
         selected_pid: 0,
         cpu_count: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
         uptime_secs: 0,
+        boost_msg: String::new(),
+        boost_ticks: 0,
     });
 }
 
@@ -804,8 +811,45 @@ unsafe fn refresh_data(hwnd: HWND) {
             d.prev_net_in = net_in;
             d.prev_net_out = net_out;
         }
+        if d.boost_ticks > 0 {
+            d.boost_ticks -= 1;
+            if d.boost_ticks == 0 {
+                d.boost_msg.clear();
+            }
+        }
     });
     InvalidateRect(hwnd, null_mut(), FALSE);
+}
+
+unsafe fn boost_ram(hwnd: HWND) {
+    let mut ms_before: MEMORYSTATUSEX = std::mem::zeroed();
+    ms_before.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    GlobalMemoryStatusEx(&mut ms_before);
+
+    let pids: Vec<u32> = DATA.with(|d| d.borrow().procs.iter().map(|p| p.pid).collect());
+    for pid in pids {
+        if pid <= 4 { continue; }
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA, FALSE, pid);
+        if !h.is_null() {
+            let _ = K32EmptyWorkingSet(h);
+            CloseHandle(h);
+        }
+    }
+
+    let mut ms_after: MEMORYSTATUSEX = std::mem::zeroed();
+    ms_after.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    GlobalMemoryStatusEx(&mut ms_after);
+    let freed_mb = ms_after.ullAvailPhys.saturating_sub(ms_before.ullAvailPhys) as f64 / (1024.0 * 1024.0);
+    DATA.with(|d| {
+        let mut d = d.borrow_mut();
+        d.boost_msg = if freed_mb >= 1.0 {
+            format!("+{:.0} MB", freed_mb)
+        } else {
+            "Trimmed".to_string()
+        };
+        d.boost_ticks = 4;
+    });
+    refresh_data(hwnd);
 }
 
 fn pt_in(r: &RECT, x: i32, y: i32) -> bool {
@@ -827,16 +871,17 @@ fn col_bounds(w: i32) -> (i32, i32, i32, i32) {
     (w - 348, w - 266, w - 184, w - 82)
 }
 
-fn footer_rects(w: i32, h: i32) -> (RECT, RECT, RECT, RECT, RECT, RECT) {
+fn footer_rects(w: i32, h: i32) -> (RECT, RECT, RECT, RECT, RECT, RECT, RECT) {
     let top = h - FOOTER_H + 8;
     let bot = h - 10;
-    let r_ref = RECT { left: 16, top, right: 92, bottom: bot };
-    let r_sort = RECT { left: 100, top, right: 196, bottom: bot };
-    let r_startup = RECT { left: 204, top, right: 294, bottom: bot };
-    let r_pin = RECT { left: 302, top, right: 368, bottom: bot };
-    let r_end = RECT { left: w - 116, top, right: w - 16, bottom: bot };
-    let r_filter = RECT { left: 378, top, right: (w - 128).max(400), bottom: bot };
-    (r_ref, r_sort, r_startup, r_pin, r_filter, r_end)
+    let r_ref = RECT { left: 16, top, right: 86, bottom: bot };
+    let r_sort = RECT { left: 94, top, right: 184, bottom: bot };
+    let r_startup = RECT { left: 192, top, right: 274, bottom: bot };
+    let r_pin = RECT { left: 282, top, right: 336, bottom: bot };
+    let r_boost = RECT { left: 344, top, right: 432, bottom: bot };
+    let r_end = RECT { left: w - 112, top, right: w - 16, bottom: bot };
+    let r_filter = RECT { left: 440, top, right: (w - 122).max(460), bottom: bot };
+    (r_ref, r_sort, r_startup, r_pin, r_boost, r_filter, r_end)
 }
 
 fn back_btn_rect() -> RECT {
@@ -854,11 +899,12 @@ fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
         return if pt_in(&back_btn_rect(), x, y) { HIT_BACK } else { HIT_NONE };
     }
 
-    let (r_ref, r_sort, r_startup, r_pin, r_filter, r_end) = footer_rects(w, h);
+    let (r_ref, r_sort, r_startup, r_pin, r_boost, r_filter, r_end) = footer_rects(w, h);
     if pt_in(&r_ref, x, y) { return HIT_REFRESH; }
     if pt_in(&r_sort, x, y) { return HIT_SORT; }
     if pt_in(&r_startup, x, y) { return HIT_STARTUP_BTN; }
     if pt_in(&r_pin, x, y) { return HIT_PIN; }
+    if pt_in(&r_boost, x, y) { return HIT_BOOST; }
     if pt_in(&r_end, x, y) { return HIT_END; }
     if pt_in(&r_filter, x, y) { return HIT_FILTER; }
 
@@ -1177,7 +1223,7 @@ unsafe fn paint(hwnd: HWND) {
                     draw_text(mem, if it.enabled { "Enabled" } else { "Disabled" }, &RECT { left: w - 104, top, right: w - 26, bottom: bot }, f_semi, if it.enabled { pal.ok } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
                 }
 
-                let (r_ref, r_sort, r_startup, r_pin, _r_filter, _r_end) = footer_rects(w, h);
+                let (r_ref, r_sort, r_startup, r_pin, _r_boost, _r_filter, _r_end) = footer_rects(w, h);
                 round_rect_fill(mem, &r_ref, 6, if d.hover == HIT_REFRESH { pal.row_hov } else { pal.card }, None);
                 draw_text(mem, "Refresh", &r_ref, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
                 round_rect_fill(mem, &r_sort, 6, pal.row_alt, None);
@@ -1248,7 +1294,7 @@ unsafe fn paint(hwnd: HWND) {
                     round_rect_fill(mem, &RECT { left: w - 22, top: thumb_y, right: w - 18, bottom: thumb_y + thumb_h }, 2, pal.bar_bg, None);
                 }
 
-                let (r_ref, r_sort, r_startup, r_pin, r_filter, r_end) = footer_rects(w, h);
+                let (r_ref, r_sort, r_startup, r_pin, r_boost, r_filter, r_end) = footer_rects(w, h);
                 round_rect_fill(mem, &r_ref, 6, if d.hover == HIT_REFRESH { pal.row_hov } else { pal.card }, None);
                 draw_text(mem, "Refresh", &r_ref, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 
@@ -1264,6 +1310,13 @@ unsafe fn paint(hwnd: HWND) {
 
                 round_rect_fill(mem, &r_pin, 6, if d.always_on_top { pal.accent } else if d.hover == HIT_PIN { pal.row_hov } else { pal.card }, None);
                 draw_text(mem, "Pin", &r_pin, f_semi, if d.always_on_top { rgb(255, 255, 255) } else { pal.text }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+
+                let boost_ok = !d.boost_msg.is_empty();
+                let boost_bg = if boost_ok { blend(pal.ok, pal.card, 0.22) } else if d.hover == HIT_BOOST { pal.row_hov } else { pal.card };
+                let boost_fg = if boost_ok { pal.ok } else { pal.accent };
+                let boost_lbl = if boost_ok { d.boost_msg.as_str() } else { "Boost RAM" };
+                round_rect_fill(mem, &r_boost, 6, boost_bg, None);
+                draw_text(mem, boost_lbl, &r_boost, f_semi, boost_fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 
                 round_rect_fill(mem, &r_filter, 6, pal.card, if d.filter_focused { Some(pal.accent) } else { None });
                 let f_owned;
@@ -1448,6 +1501,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     InvalidateRect(hwnd, null_mut(), FALSE);
                 }
                 HIT_END => { let pid = DATA.with(|d| d.borrow().selected_pid); end_pid(hwnd, pid); }
+                HIT_BOOST => boost_ram(hwnd),
                 HIT_FILTER => { DATA.with(|d| d.borrow_mut().filter_focused = true); InvalidateRect(hwnd, null_mut(), FALSE); }
                 idx if idx >= 0 => {
                     if view == ViewMode::Startup {

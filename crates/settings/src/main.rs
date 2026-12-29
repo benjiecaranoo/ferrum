@@ -65,6 +65,8 @@ const CONSENT_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Capabil
 const ACCESS_KEY: &str = "Control Panel\\Accessibility";
 const GAMEBAR_KEY: &str = "Software\\Microsoft\\GameBar";
 const GAMEDVR_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR";
+const DESKTOP_KEY: &str = "Control Panel\\Desktop";
+const SERIALIZE_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Serialize";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_NAME: &str = "winrust-taskbar";
 
@@ -401,6 +403,19 @@ unsafe fn game_bar_enabled() -> bool {
         .unwrap_or(true)
 }
 
+unsafe fn fast_menu_enabled() -> bool {
+    reg_read_string(HKEY_CURRENT_USER, DESKTOP_KEY, "MenuShowDelay")
+        .and_then(|s| s.parse::<u32>().ok())
+        .map(|ms| ms <= 20)
+        .unwrap_or(false)
+}
+
+unsafe fn zero_startup_delay_enabled() -> bool {
+    reg_read_dword(HKEY_CURRENT_USER, SERIALIZE_KEY, "StartupDelayInMSec")
+        .map(|v| v == 0)
+        .unwrap_or(false)
+}
+
 unsafe fn window_animations_enabled() -> bool {
     let mut on: i32 = 1;
     SystemParametersInfoW(
@@ -727,6 +742,8 @@ enum CardAction {
     CyclePowerPlan,
     CycleScreenTimeout,
     CycleRefreshRate,
+    ToggleFastMenus,
+    ToggleZeroStartupDelay,
     MuteVolume,
     VolumeDown,
     VolumeUp,
@@ -971,6 +988,8 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
             SettingCard { glyph: "\u{E945}", title: "Power & battery".to_string(), subtitle: power_status_label(), toggle: None, action: CardAction::OpenUri("ms-settings:powersleep") },
             SettingCard { glyph: "\u{EC4A}", title: "Power mode (Balanced / High perf)".to_string(), subtitle: "Switch active Windows power plan immediately via powercfg".to_string(), toggle: None, action: CardAction::CyclePowerPlan },
             SettingCard { glyph: "\u{E706}", title: "Screen timeout (10m / 30m / Never)".to_string(), subtitle: "Cycle AC display sleep timeout immediately".to_string(), toggle: None, action: CardAction::CycleScreenTimeout },
+            SettingCard { glyph: "\u{E945}", title: "Instant menu response (0ms delay)".to_string(), subtitle: "Remove 400ms Windows menu delay for snappier UI".to_string(), toggle: Some(fast_menu_enabled()), action: CardAction::ToggleFastMenus },
+            SettingCard { glyph: "\u{E768}", title: "Zero boot startup delay".to_string(), subtitle: "Remove Windows 10s artificial login startup throttle".to_string(), toggle: Some(zero_startup_delay_enabled()), action: CardAction::ToggleZeroStartupDelay },
             SettingCard { glyph: "\u{E72E}", title: "Lock this PC".to_string(), subtitle: "Immediately lock the current Windows session".to_string(), toggle: None, action: CardAction::LockPc },
             SettingCard { glyph: "\u{EDA2}", title: "Storage".to_string(), subtitle: format!("{:.1} GB free of {:.1} GB on C:  ·  Open Disk Cleaner", info.disk_free_gb, info.disk_total_gb), toggle: None, action: CardAction::LaunchTool("winrust-cleaner.exe") },
             SettingCard { glyph: "\u{E946}", title: "About".to_string(), subtitle: format!("{}  ·  {:.0} GB RAM", info.pc_name, info.ram_total_gb), toggle: None, action: CardAction::GoPage(Page::About) },
@@ -2257,6 +2276,27 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                 let msg = cycle_refresh_rate();
                                 STATE.with(|s| s.borrow_mut().status_note = msg);
                                 ""
+                            }
+                            CardAction::ToggleFastMenus => {
+                                let next_fast = !fast_menu_enabled();
+                                reg_write_string(
+                                    HKEY_CURRENT_USER,
+                                    DESKTOP_KEY,
+                                    "MenuShowDelay",
+                                    if next_fast { "0" } else { "400" },
+                                );
+                                broadcast_setting_change("Desktop");
+                                if next_fast { "Instant menu response enabled (0ms)" } else { "Default menu delay restored (400ms)" }
+                            }
+                            CardAction::ToggleZeroStartupDelay => {
+                                let next_zero = !zero_startup_delay_enabled();
+                                reg_write_dword(
+                                    HKEY_CURRENT_USER,
+                                    SERIALIZE_KEY,
+                                    "StartupDelayInMSec",
+                                    if next_zero { 0 } else { 10000 },
+                                );
+                                if next_zero { "Zero boot startup delay enabled" } else { "Default boot startup delay restored" }
                             }
                             CardAction::LockPc => {
                                 ShellExecuteW(
