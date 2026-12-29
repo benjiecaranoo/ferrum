@@ -214,6 +214,7 @@ struct FerrumSettings {
     taskview: bool,
     widgets: bool,
     dock: bool,
+    island: bool,
 }
 
 fn ferrum_settings_path() -> PathBuf {
@@ -230,6 +231,7 @@ fn load_ferrum_settings() -> FerrumSettings {
         taskview: true,
         widgets: true,
         dock: true,
+        island: true,
     };
     if let Ok(text) = std::fs::read_to_string(ferrum_settings_path()) {
         for line in text.lines() {
@@ -248,6 +250,8 @@ fn load_ferrum_settings() -> FerrumSettings {
                 s.widgets = v.trim() != "0";
             } else if let Some(v) = line.strip_prefix("dock=") {
                 s.dock = v.trim() != "0";
+            } else if let Some(v) = line.strip_prefix("island=") {
+                s.island = v.trim() != "0";
             }
         }
     }
@@ -260,7 +264,7 @@ unsafe fn save_ferrum_settings(s: &FerrumSettings) {
         let _ = std::fs::create_dir_all(parent);
     }
     let body = format!(
-        "dnd={}\nautohide={}\nalign={}\nsearch={}\ntaskview={}\nwidgets={}\ndock={}\n",
+        "dnd={}\nautohide={}\nalign={}\nsearch={}\ntaskview={}\nwidgets={}\ndock={}\nisland={}\n",
         if s.dnd { 1 } else { 0 },
         if s.autohide { 1 } else { 0 },
         s.align,
@@ -268,6 +272,7 @@ unsafe fn save_ferrum_settings(s: &FerrumSettings) {
         if s.taskview { 1 } else { 0 },
         if s.widgets { 1 } else { 0 },
         if s.dock { 1 } else { 0 },
+        if s.island { 1 } else { 0 },
     );
     let _ = std::fs::write(&path, body);
     // Notify the running taskbar to reload immediately.
@@ -1291,6 +1296,7 @@ enum CardAction {
     ToggleTaskbarWidgets,
     ToggleTaskbarTaskView,
     ToggleDockMode,
+    ToggleIslandMode,
     ToggleProxy,
     ToggleClock24h,
     ToggleClockSeconds,
@@ -1587,7 +1593,8 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
         ],
         Page::Ferrum => vec![
             SettingCard { glyph: "\u{E768}", title: "Start Ferrum at sign-in".to_string(), subtitle: "Automatically launch Ferrum Taskbar on login".to_string(), toggle: Some(autostart), action: CardAction::ToggleAutostart },
-            SettingCard { glyph: "\u{E737}", title: "macOS floating dock style".to_string(), subtitle: "Float taskbar as a centered macOS glass capsule (Off = Full Win11 bar)".to_string(), toggle: Some(fs.dock), action: CardAction::ToggleDockMode },
+            SettingCard { glyph: "\u{E737}", title: "Ferrum Triple-Island bar".to_string(), subtitle: "3 floating glass islands: Start/Search, Apps, Tray/Clock".to_string(), toggle: Some(fs.island), action: CardAction::ToggleIslandMode },
+            SettingCard { glyph: "\u{E737}", title: "macOS floating dock style".to_string(), subtitle: "Float taskbar as a centered macOS glass capsule (Off = Full Win11 bar)".to_string(), toggle: Some(fs.dock && !fs.island), action: CardAction::ToggleDockMode },
             SettingCard { glyph: "\u{E740}", title: "Taskbar auto-hide".to_string(), subtitle: "Slide Ferrum Taskbar off-screen until pointer approaches".to_string(), toggle: Some(fs.autohide), action: CardAction::ToggleTaskbarAutohide },
             SettingCard { glyph: "\u{E8E4}", title: "Left-aligned taskbar".to_string(), subtitle: "Align Start & icons to the left (Off = Centered)".to_string(), toggle: Some(fs.align == "left"), action: CardAction::ToggleTaskbarAlignLeft },
             SettingCard { glyph: "\u{F0E2}", title: "Show Widgets button".to_string(), subtitle: "Display the Widgets button on Ferrum Taskbar".to_string(), toggle: Some(fs.widgets), action: CardAction::ToggleTaskbarWidgets },
@@ -3072,8 +3079,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                 save_ferrum_settings(&fs);
                                 if fs.taskview { "Task View button shown" } else { "Task View button hidden" }
                             }
+                            CardAction::ToggleIslandMode => {
+                                let mut fs = load_ferrum_settings();
+                                fs.island = !fs.island;
+                                save_ferrum_settings(&fs);
+                                notify_taskbar();
+                                if fs.island { "Ferrum Triple-Island bar enabled" } else { "Ferrum Triple-Island bar disabled" }
+                            }
                             CardAction::ToggleDockMode => {
                                 let mut fs = load_ferrum_settings();
+                                fs.island = false;
                                 fs.dock = !fs.dock;
                                 save_ferrum_settings(&fs);
                                 if fs.dock { "macOS floating dock enabled" } else { "Windows 11 full-width taskbar enabled" }
