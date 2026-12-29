@@ -1601,7 +1601,7 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
             SettingCard { glyph: "\u{E839}", title: "Ethernet".to_string(), subtitle: "Wired network adapter and DNS settings".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:network-ethernet") },
             SettingCard { glyph: "\u{E705}", title: "VPN".to_string(), subtitle: "Add or manage VPN connections".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:network-vpn") },
             SettingCard { glyph: "\u{E72C}", title: "Flush DNS cache".to_string(), subtitle: "Clear cached DNS entries immediately (ipconfig /flushdns)".to_string(), toggle: None, action: CardAction::FlushDns },
-            SettingCard { glyph: "\u{E968}", title: "Network adapters".to_string(), subtitle: "Open classic Network Connections (ncpa.cpl)".to_string(), toggle: None, action: CardAction::RunCmd("ncpa.cpl", "") },
+            SettingCard { glyph: "\u{E968}", title: "Network adapters".to_string(), subtitle: "Open classic Network Connections (ncpa.cpl)".to_string(), toggle: None, action: CardAction::RunCmd("control.exe", "ncpa.cpl") },
         ],
         Page::Apps => {
             let apps = load_installed_apps();
@@ -2571,7 +2571,10 @@ unsafe fn paint(hwnd: HWND) {
 }
 
 unsafe fn open_uri(uri: &str) {
-    let fallback = if uri.starts_with("ms-settings:display") || uri.starts_with("ms-settings:gaming-gamedvr") {
+    let is_uwp_uri = uri.starts_with("ms-settings:") || uri.starts_with("windowsdefender:");
+    let fallback = if uri.starts_with("windowsdefender:") {
+        Some(("control.exe", "/name Microsoft.SecurityAndMaintenance"))
+    } else if uri.starts_with("ms-settings:display") || uri.starts_with("ms-settings:gaming-gamedvr") {
         Some(("dxdiag.exe", ""))
     } else if uri.starts_with("ms-settings:powersleep") {
         Some(("control.exe", "powercfg.cpl"))
@@ -2609,7 +2612,7 @@ unsafe fn open_uri(uri: &str) {
     // "File system error (-2147219200)" or "The app didn't start in the required time".
     // Route straight to classic native Windows tools instead.
     let explorer_shell_alive = !FindWindowW(wide("Progman").as_ptr(), null_mut()).is_null();
-    if uri.starts_with("ms-settings:") && !explorer_shell_alive {
+    if is_uwp_uri && !explorer_shell_alive {
         if let Some((cmd, args)) = fallback {
             let _ = ShellExecuteW(
                 null_mut(),
@@ -3264,16 +3267,30 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                 "DNS cache flushed"
                             }
                             CardAction::RunCmd(exe, args) => {
-                                let wa = if args.is_empty() { None } else { Some(wide(args)) };
+                                let (real_exe, real_args) = if exe.to_ascii_lowercase().ends_with(".cpl") {
+                                    ("control.exe", exe)
+                                } else {
+                                    (exe, args)
+                                };
+                                let wa = if real_args.is_empty() { None } else { Some(wide(real_args)) };
+                                let show = if real_exe.eq_ignore_ascii_case("UsoClient.exe") {
+                                    SW_HIDE
+                                } else {
+                                    SW_SHOWNORMAL
+                                };
                                 ShellExecuteW(
                                     null_mut(),
                                     wide("open").as_ptr(),
-                                    wide(exe).as_ptr(),
+                                    wide(real_exe).as_ptr(),
                                     wa.as_ref().map(|v| v.as_ptr()).unwrap_or(null_mut()),
                                     null_mut(),
-                                    SW_SHOWNORMAL,
+                                    show,
                                 );
-                                ""
+                                if real_exe.eq_ignore_ascii_case("UsoClient.exe") {
+                                    "Triggered Windows Update install (UsoClient)"
+                                } else {
+                                    ""
+                                }
                             }
                             CardAction::CopySpecs => {
                                 let specs = STATE.with(|s| {
