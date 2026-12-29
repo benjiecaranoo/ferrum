@@ -511,6 +511,48 @@ unsafe fn current_wallpaper_name() -> String {
     }
 }
 
+unsafe fn cycle_resolution() -> String {
+    let mut cur: DEVMODEW = std::mem::zeroed();
+    cur.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+    if EnumDisplaySettingsW(null_mut(), ENUM_CURRENT_SETTINGS, &mut cur) == 0 {
+        return "Unable to query display modes".to_string();
+    }
+    let mut modes: Vec<(u32, u32)> = Vec::new();
+    let mut i = 0u32;
+    loop {
+        let mut dm: DEVMODEW = std::mem::zeroed();
+        dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+        if EnumDisplaySettingsW(null_mut(), i, &mut dm) == 0 {
+            break;
+        }
+        i += 1;
+        if dm.dmBitsPerPel == cur.dmBitsPerPel && dm.dmPelsWidth >= 1024 && dm.dmPelsHeight >= 720 {
+            let pair = (dm.dmPelsWidth, dm.dmPelsHeight);
+            if !modes.contains(&pair) {
+                modes.push(pair);
+            }
+        }
+    }
+    modes.sort_by_key(|&(w, h)| (w * h, w));
+    if modes.len() <= 1 {
+        return format!("Display supports {} × {} only", cur.dmPelsWidth, cur.dmPelsHeight);
+    }
+    let pos = modes
+        .iter()
+        .position(|&(w, h)| w == cur.dmPelsWidth && h == cur.dmPelsHeight)
+        .unwrap_or(modes.len() - 1);
+    let (nw, nh) = modes[(pos + 1) % modes.len()];
+    cur.dmPelsWidth = nw;
+    cur.dmPelsHeight = nh;
+    cur.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+    let rc = ChangeDisplaySettingsW(&cur, CDS_UPDATEREGISTRY);
+    if rc == DISP_CHANGE_SUCCESSFUL {
+        format!("Resolution set to {} × {} px", nw, nh)
+    } else {
+        format!("Could not switch to {} × {} (code {})", nw, nh, rc)
+    }
+}
+
 unsafe fn current_refresh_hz() -> u32 {
     let mut dm: DEVMODEW = std::mem::zeroed();
     dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
@@ -741,6 +783,7 @@ enum CardAction {
     CycleWallpaper,
     CyclePowerPlan,
     CycleScreenTimeout,
+    CycleResolution,
     CycleRefreshRate,
     ToggleFastMenus,
     ToggleZeroStartupDelay,
@@ -946,7 +989,7 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
             SettingCard { glyph: "\u{EDA2}", title: "Storage (C:)".to_string(), subtitle: format!("{:.1} GB free of {:.1} GB", info.disk_free_gb, info.disk_total_gb), toggle: None, action: CardAction::LaunchTool("winrust-cleaner.exe") },
             SettingCard { glyph: "\u{E708}", title: "Dark mode".to_string(), subtitle: "App & shell theme".to_string(), toggle: Some(dark), action: CardAction::ToggleDark },
             SettingCard { glyph: "\u{E737}", title: "Ferrum Suite".to_string(), subtitle: "Taskbar, Explorer & tools".to_string(), toggle: None, action: CardAction::GoPage(Page::Ferrum) },
-            SettingCard { glyph: "\u{E7F4}", title: "Display".to_string(), subtitle: format!("{} × {} px  ·  Scale & layout", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)), toggle: None, action: CardAction::OpenUri("ms-settings:display") },
+            SettingCard { glyph: "\u{E7F4}", title: "Display".to_string(), subtitle: format!("{} × {} px  ·  {} Hz  ·  Open Display settings", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), current_refresh_hz()), toggle: None, action: CardAction::GoPage(Page::System) },
             SettingCard { glyph: "\u{E71D}", title: "Installed apps".to_string(), subtitle: "Search & uninstall programs".to_string(), toggle: None, action: CardAction::GoPage(Page::Apps) },
             SettingCard { glyph: "\u{EA18}", title: "Privacy & security".to_string(), subtitle: "Permissions, Defender & backup".to_string(), toggle: None, action: CardAction::GoPage(Page::Security) },
             SettingCard { glyph: "\u{E895}", title: "Windows Update".to_string(), subtitle: "Check for OS & driver updates".to_string(), toggle: None, action: CardAction::OpenUri("ms-settings:windowsupdate") },
@@ -983,7 +1026,8 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
             SettingCard { glyph: "\u{E74F}", title: "Toggle system mute".to_string(), subtitle: "Presses system volume mute key immediately".to_string(), toggle: None, action: CardAction::MuteVolume },
             SettingCard { glyph: "\u{E992}", title: "Volume down".to_string(), subtitle: "Step system output volume lower".to_string(), toggle: None, action: CardAction::VolumeDown },
             SettingCard { glyph: "\u{E767}", title: "Volume up".to_string(), subtitle: "Step system output volume higher".to_string(), toggle: None, action: CardAction::VolumeUp },
-            SettingCard { glyph: "\u{E7F4}", title: "Display".to_string(), subtitle: format!("Resolution: {} × {} px  ·  {} Hz  ·  Open display settings", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), current_refresh_hz()), toggle: None, action: CardAction::OpenUri("ms-settings:display") },
+            SettingCard { glyph: "\u{E7F4}", title: "Display".to_string(), subtitle: format!("Resolution: {} × {} px  ·  {} Hz  ·  Open Windows Display settings", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), current_refresh_hz()), toggle: None, action: CardAction::RunCmd("control.exe", "desk.cpl") },
+            SettingCard { glyph: "\u{E740}", title: format!("Resolution  ({} × {} px)", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)), subtitle: "Click to cycle supported monitor resolutions immediately".to_string(), toggle: None, action: CardAction::CycleResolution },
             SettingCard { glyph: "\u{E72C}", title: format!("Refresh rate  ({} Hz)", current_refresh_hz()), subtitle: "Click to cycle supported monitor refresh rates immediately".to_string(), toggle: None, action: CardAction::CycleRefreshRate },
             SettingCard { glyph: "\u{E945}", title: "Power & battery".to_string(), subtitle: power_status_label(), toggle: None, action: CardAction::OpenUri("ms-settings:powersleep") },
             SettingCard { glyph: "\u{EC4A}", title: "Power mode (Balanced / High perf)".to_string(), subtitle: "Switch active Windows power plan immediately via powercfg".to_string(), toggle: None, action: CardAction::CyclePowerPlan },
@@ -1828,14 +1872,45 @@ unsafe fn paint(hwnd: HWND) {
 }
 
 unsafe fn open_uri(uri: &str) {
-    let _ = ShellExecuteW(
+    let rc = ShellExecuteW(
         null_mut(),
         wide("open").as_ptr(),
         wide(uri).as_ptr(),
         null_mut(),
         null_mut(),
         SW_SHOWNORMAL,
-    );
+    ) as isize;
+    if rc <= 32 {
+        let fallback = if uri.starts_with("ms-settings:display") {
+            Some(("control.exe", "desk.cpl"))
+        } else if uri.starts_with("ms-settings:powersleep") {
+            Some(("control.exe", "powercfg.cpl"))
+        } else if uri.starts_with("ms-settings:sound") {
+            Some(("control.exe", "mmsys.cpl"))
+        } else if uri.starts_with("ms-settings:network") {
+            Some(("control.exe", "ncpa.cpl"))
+        } else if uri.starts_with("ms-settings:printers") {
+            Some(("control.exe", "printers"))
+        } else if uri.starts_with("ms-settings:dateandtime") {
+            Some(("control.exe", "timedate.cpl"))
+        } else if uri.starts_with("ms-settings:easeofaccess") {
+            Some(("control.exe", "access.cpl"))
+        } else if uri.starts_with("ms-settings:bluetooth") || uri.starts_with("ms-settings:devices") {
+            Some(("control.exe", "bthprops.cpl"))
+        } else {
+            None
+        };
+        if let Some((cmd, args)) = fallback {
+            let _ = ShellExecuteW(
+                null_mut(),
+                wide("open").as_ptr(),
+                wide(cmd).as_ptr(),
+                wide(args).as_ptr(),
+                null_mut(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
 }
 
 unsafe fn launch_tool(exe_name: &str) {
@@ -2271,6 +2346,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                     SW_HIDE,
                                 );
                                 lbl
+                            }
+                            CardAction::CycleResolution => {
+                                let msg = cycle_resolution();
+                                STATE.with(|s| s.borrow_mut().status_note = msg);
+                                ""
                             }
                             CardAction::CycleRefreshRate => {
                                 let msg = cycle_refresh_rate();
