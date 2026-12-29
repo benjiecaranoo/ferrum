@@ -1847,7 +1847,7 @@ pub unsafe fn activate_entry(st: &mut AppState, bar_index: usize, slot: usize) -
             ShowWindow(hwnd, SW_RESTORE);
             press_keys(&[VK_MENU]);
             SetForegroundWindow(hwnd);
-        } else if GetForegroundWindow() == hwnd {
+        } else if GetForegroundWindow() == hwnd || entry.focused {
             ShowWindow(hwnd, SW_MINIMIZE);
         } else {
             press_keys(&[VK_MENU]);
