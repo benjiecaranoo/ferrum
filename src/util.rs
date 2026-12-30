@@ -253,29 +253,20 @@ pub unsafe fn open_uri(uri: &str) {
     // Route directly to Ferrum Settings pages or native Control Panel tools instead.
     let explorer_shell_alive = !FindWindowW(wide("Progman").as_ptr(), std::ptr::null()).is_null();
     if uri.starts_with("ms-windows-store:") && !explorer_shell_alive {
-        let msg = wide(
-            "Microsoft Store requires the Windows shell (explorer.exe) to open.\n\n\
-             Start Windows Explorer and open Microsoft Store now?",
-        );
-        let title = wide("Microsoft Store");
-        let ans = MessageBoxW(
-            std::ptr::null_mut(),
-            msg.as_ptr(),
-            title.as_ptr(),
-            MB_YESNO | MB_ICONQUESTION | MB_TOPMOST,
-        );
-        if ans == IDYES {
-            let _ = std::process::Command::new("explorer.exe").spawn();
-            for _ in 0..40 {
-                if !FindWindowW(wide("Progman").as_ptr(), std::ptr::null()).is_null() {
-                    break;
-                }
-                windows_sys::Win32::System::Threading::Sleep(100);
-            }
+        // Without explorer.exe, native WinStore.App stalls with no ApplicationFrameHost.
+        // Open Microsoft Store's official web app in a clean standalone app window instead.
+        let edge = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
+        let chrome = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
+        let app_arg = "--app=https://apps.microsoft.com";
+        if std::path::Path::new(edge).exists() {
+            let _ = std::process::Command::new(edge).arg(app_arg).spawn();
+        } else if std::path::Path::new(chrome).exists() {
+            let _ = std::process::Command::new(chrome).arg(app_arg).spawn();
+        } else {
             ShellExecuteW(
                 std::ptr::null_mut(),
                 wide("open").as_ptr(),
-                wide(uri).as_ptr(),
+                wide("https://apps.microsoft.com").as_ptr(),
                 std::ptr::null(),
                 std::ptr::null(),
                 SW_SHOWNORMAL,
