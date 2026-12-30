@@ -216,6 +216,63 @@ pub fn refresh() -> bool {
     changed
 }
 
+/// Dynamic edge/rim palette selected in Settings → Ferrum Suite (`rim=...`).
+#[derive(Clone, Copy, PartialEq)]
+pub struct RimColors {
+    pub rim: u32,
+    pub rim_hover: u32,
+    pub sheen: u32,
+    /// COLORREF (`0x00BBGGRR`) for `DWMWA_BORDER_COLOR`.
+    pub dwm_border: u32,
+}
+
+fn read_rim_preset() -> String {
+    let Ok(app) = std::env::var("APPDATA") else {
+        return "rust".to_string();
+    };
+    let path = std::path::PathBuf::from(app)
+        .join("winrust-taskbar")
+        .join("settings.txt");
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return "rust".to_string();
+    };
+    for line in text.lines() {
+        if let Some(v) = line.trim().strip_prefix("rim=") {
+            return v.trim().to_ascii_lowercase();
+        }
+    }
+    "rust".to_string()
+}
+
+pub fn rim_colors() -> RimColors {
+    match read_rim_preset().as_str() {
+        "ice" => RimColors {
+            rim: rgb(218, 230, 248),
+            rim_hover: rgb(242, 248, 255),
+            sheen: rgb(235, 244, 255),
+            dwm_border: rgb(88, 104, 126),
+        },
+        "gold" => RimColors {
+            rim: rgb(208, 168, 72),
+            rim_hover: rgb(238, 198, 98),
+            sheen: rgb(252, 232, 182),
+            dwm_border: rgb(168, 126, 52),
+        },
+        "emerald" => RimColors {
+            rim: rgb(56, 168, 124),
+            rim_hover: rgb(82, 202, 152),
+            sheen: rgb(188, 242, 218),
+            dwm_border: rgb(46, 136, 92),
+        },
+        _ => RimColors {
+            rim: rgb(198, 108, 62),
+            rim_hover: rgb(228, 134, 78),
+            sheen: rgb(245, 200, 170),
+            dwm_border: rgb(168, 88, 48),
+        },
+    }
+}
+
 /// Black or white, whichever stays readable on top of `color`.
 fn contrast_text(color: u32) -> u32 {
     let r = (color & 0xFF) as f32;

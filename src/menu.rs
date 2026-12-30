@@ -491,7 +491,7 @@ unsafe fn create_popup_window(
         &round_pref as *const u32 as *const _,
         std::mem::size_of::<u32>() as u32,
     );
-    let bcol: u32 = 0x003058A8; // Ferrum forged-rust border rgb(168, 88, 48)
+    let bcol: u32 = crate::theme::rim_colors().dwm_border;
     let _ = DwmSetWindowAttribute(
         hwnd,
         34,

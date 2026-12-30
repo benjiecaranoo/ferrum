@@ -191,7 +191,7 @@ unsafe extern "system" fn tip_wnd_proc(
                 let th = crate::theme::current();
                 let bg = if th.light { rgb(249, 249, 249) } else { rgb(44, 44, 44) };
                 canvas.blend_round_rect(&rc, 5, bg, 1.0);
-                canvas.stroke_round_rect_aa(&rc, 5, rgb(198, 108, 62), 0.38);
+                canvas.stroke_round_rect_aa(&rc, 5, crate::theme::rim_colors().rim, 0.38);
                 let text = tip_store().lock().map(|g| g.clone()).unwrap_or_default();
                 let font = CreateFontW(
                     -12,
@@ -1404,11 +1404,8 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         RECT { left: 0, top: 0, right: 0, bottom: 0 }
     };
     if island_mode {
-        // Ferrum Forged-Rust Glass: warm brushed-iron sheen + oxidized
-        // copper/rust anti-aliased capsule rim (brightens softly on hover).
-        let rust = crate::util::rgb(198, 108, 62);
-        let rust_hov = crate::util::rgb(228, 134, 78);
-        let sheen = crate::util::rgb(245, 200, 170);
+        // Dynamic Ferrum glass capsule rim (brightens softly on hover).
+        let rc_pal = crate::theme::rim_colors();
         let base_rim_a = if th.light { 0.48 } else { 0.38 };
         let hov_rim_a = if th.light { 0.68 } else { 0.58 };
         let wash_a = if th.light { 0.08 } else { 0.04 };
@@ -1417,14 +1414,14 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         let center_hov = matches!(cur_hov, Hover::Entry(_));
         let right_hov = matches!(cur_hov, Hover::Chevron | Hover::InlineTray(_) | Hover::Quick | Hover::Clock | Hover::Bell);
         for (isl, is_h) in [(&left_island, left_hov), (&dock_pill, center_hov), (&right_island, right_hov)] {
-            canvas.blend_round_rect(isl, px(20), sheen, if is_h { wash_a + 0.03 } else { wash_a });
-            canvas.stroke_round_rect_aa(isl, px(20), if is_h { rust_hov } else { rust }, if is_h { hov_rim_a } else { base_rim_a });
+            canvas.blend_round_rect(isl, px(20), rc_pal.sheen, if is_h { wash_a + 0.03 } else { wash_a });
+            canvas.stroke_round_rect_aa(isl, px(20), if is_h { rc_pal.rim_hover } else { rc_pal.rim }, if is_h { hov_rim_a } else { base_rim_a });
         }
     } else if dock_mode {
-        // macOS Floating Dock forged-rust capsule rim + subtle vertical divider
-        let rust = crate::util::rgb(198, 108, 62);
+        // macOS Floating Dock dynamic rim + subtle vertical divider
+        let rc_pal = crate::theme::rim_colors();
         let rim_a = if th.light { 0.46 } else { 0.38 };
-        canvas.stroke_round_rect_aa(&dock_pill, px(16), rust, rim_a);
+        canvas.stroke_round_rect_aa(&dock_pill, px(16), rc_pal.rim, rim_a);
         let div_x = st.bars[index].chevron_rect.left - px(7);
         if div_x > dock_pill.left + px(20) && div_x < dock_pill.right - px(20) {
             canvas.blend_vline(
@@ -1467,13 +1464,12 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         }
         let r = tile(rect, want_w);
         let fill_a = (strength * (tile_fill_alpha / 0.11)).clamp(0.0, 0.16);
-        let rust = rgb(198, 108, 62);
-        let rust_hov = rgb(228, 134, 78);
+        let rc_pal = crate::theme::rim_colors();
         canvas.blend_round_rect(&r, tile_rad, th.bar_hover, fill_a);
         canvas.stroke_round_rect_aa(
             &r,
             tile_rad,
-            if strength > 0.55 { rust_hov } else { rust },
+            if strength > 0.55 { rc_pal.rim_hover } else { rc_pal.rim },
             (strength * 0.42).clamp(0.0, 0.52),
         );
     };
@@ -1723,7 +1719,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         };
         let rim_a = if th.light { 0.34 } else { 0.32 } + alpha * 0.14;
         canvas.blend_round_rect(&pill, pill_rad, pill_color, fill_a.clamp(0.0, 0.90));
-        canvas.stroke_round_rect_aa(&pill, pill_rad, rgb(198, 108, 62), rim_a);
+        canvas.stroke_round_rect_aa(&pill, pill_rad, crate::theme::rim_colors().rim, rim_a);
 
         // Clean Fluent outline magnifier inside the Search box pill.
         let icon_cx = pill.left + px(18);

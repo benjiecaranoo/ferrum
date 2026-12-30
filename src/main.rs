@@ -519,6 +519,11 @@ pub unsafe extern "system" fn preview_wnd_proc(
             with_state(|st| preview::on_left_down(st, x, y));
             0
         }
+        WM_MBUTTONDOWN => {
+            let (x, y) = point(lparam);
+            with_state(|st| preview::on_middle_down(st, x, y));
+            0
+        }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }

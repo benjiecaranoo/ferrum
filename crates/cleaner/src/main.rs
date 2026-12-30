@@ -226,6 +226,31 @@ fn run_scan_worker() -> Vec<Target> {
         files: rb_f,
         checked: false, // opt-in for safety
     });
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let dl = PathBuf::from(profile).join("Downloads");
+        let mut big_bytes = 0u64;
+        let mut big_files = 0usize;
+        if let Ok(rd) = std::fs::read_dir(&dl) {
+            for ent in rd.flatten() {
+                if let Ok(meta) = ent.metadata() {
+                    if meta.is_file() && meta.len() >= 100 * 1024 * 1024 {
+                        big_bytes += meta.len();
+                        big_files += 1;
+                    }
+                }
+            }
+        }
+        if big_files > 0 {
+            list.push(Target {
+                label: "Large Downloads (>100 MB)".to_string(),
+                desc: "Info only — open Downloads to review large files".to_string(),
+                path: None,
+                bytes: big_bytes,
+                files: big_files,
+                checked: false,
+            });
+        }
+    }
     for (label, desc, path) in candidate_dirs() {
         let (bytes, files) = if path.exists() { dir_size(&path, 0) } else { (0, 0) };
         list.push(Target {
@@ -266,6 +291,8 @@ unsafe fn apply_theme(hwnd: HWND) {
     let _ = DwmSetWindowAttribute(hwnd, 20, &flag as *const i32 as *const core::ffi::c_void, std::mem::size_of::<i32>() as u32);
     let backdrop: i32 = 4; // DWMSBT_TABBEDWINDOW (Mica Alt)
     let _ = DwmSetWindowAttribute(hwnd, 38, &backdrop as *const i32 as *const core::ffi::c_void, std::mem::size_of::<i32>() as u32);
+    let rust_border: u32 = 0x003058A8; // Ferrum forged-rust rim
+    let _ = DwmSetWindowAttribute(hwnd, 34, &rust_border as *const u32 as *const core::ffi::c_void, 4);
 }
 
 fn target_glyph_and_color(label: &str, pal: Palette) -> (&'static str, u32) {
@@ -303,13 +330,16 @@ unsafe fn clean_selected(hwnd: HWND) {
 
     let mut freed = 0u64;
     let total = selected.len() as f32;
-    for (step, (_, path, est)) in selected.iter().enumerate() {
+    for (step, (label, path, est)) in selected.iter().enumerate() {
         match path {
             Some(p) => freed += remove_contents(p),
-            None => {
+            None if label == "Recycle Bin" => {
                 if SHEmptyRecycleBinW(hwnd, null_mut(), SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND) == 0 {
                     freed += *est;
                 }
+            }
+            None => {
+                // Info-only target (e.g. Large Downloads): never auto-delete.
             }
         }
         STATE.with(|s| {

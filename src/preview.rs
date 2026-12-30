@@ -288,6 +288,25 @@ fn snap_button_under(st: &AppState, x: i32, y: i32, scale: f64) -> i32 {
 
 /// Left-click on the preview: close the window on X, open Snap Layouts on the
 /// tile icon, otherwise restore/activate the window just like Windows 11.
+/// Middle-click on a preview card closes that window immediately.
+pub unsafe fn on_middle_down(st: &mut AppState, x: i32, y: i32) {
+    if st.preview.tasks.is_empty() || st.preview.cards.is_empty() {
+        return;
+    }
+    let mut card = None;
+    for (i, r) in st.preview.cards.iter().enumerate() {
+        if x >= r.left && x < r.right && y >= r.top && y < r.bottom {
+            card = Some(i);
+            break;
+        }
+    }
+    let Some(card) = card else { return; };
+    let Some(task_index) = st.preview.tasks.get(card).copied() else { return; };
+    let Some(hwnd) = st.tasks.get(task_index).map(|t| t.hwnd) else { return; };
+    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+    hide(st);
+}
+
 pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) {
     if st.preview.tasks.is_empty() || st.preview.cards.is_empty() {
         hide(st);
@@ -575,7 +594,12 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             th.preview_bg,
             if th.light { 0.72 } else { 0.86 },
         );
-        canvas.stroke_round_rect_aa(card, px(6), th.bar_top_border, if th.light { 0.16 } else { 0.18 });
+        canvas.stroke_round_rect_aa(
+            card,
+            px(6),
+            crate::theme::rim_colors().rim,
+            if th.light { 0.40 } else { 0.34 },
+        );
 
         // Snap/Tile button (2×2 grid icon) to the left of the close button.
         let sx = card.right - btn * 2 - gap * 2;

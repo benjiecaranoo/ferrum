@@ -437,12 +437,12 @@ pub unsafe fn round_window_smooth(hwnd: HWND, small: bool) {
         &pref as *const u32 as *const _,
         std::mem::size_of::<u32>() as u32,
     );
-    // Ferrum forged-rust hairline border (COLORREF 0x00BBGGRR for rgb(168, 88, 48)).
-    let rust_border: u32 = 0x003058A8;
+    // Dynamic Ferrum edge border color.
+    let rim_border: u32 = crate::theme::rim_colors().dwm_border;
     let _ = windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
         hwnd,
         34, // DWMWA_BORDER_COLOR
-        &rust_border as *const u32 as *const _,
+        &rim_border as *const u32 as *const _,
         std::mem::size_of::<u32>() as u32,
     );
 }

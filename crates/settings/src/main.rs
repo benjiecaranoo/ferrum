@@ -215,6 +215,7 @@ struct FerrumSettings {
     widgets: bool,
     dock: bool,
     island: bool,
+    rim: String, // "rust" | "ice" | "gold" | "emerald"
 }
 
 fn ferrum_settings_path() -> PathBuf {
@@ -232,6 +233,7 @@ fn load_ferrum_settings() -> FerrumSettings {
         widgets: true,
         dock: true,
         island: true,
+        rim: "rust".to_string(),
     };
     if let Ok(text) = std::fs::read_to_string(ferrum_settings_path()) {
         for line in text.lines() {
@@ -252,6 +254,8 @@ fn load_ferrum_settings() -> FerrumSettings {
                 s.dock = v.trim() != "0";
             } else if let Some(v) = line.strip_prefix("island=") {
                 s.island = v.trim() != "0";
+            } else if let Some(v) = line.strip_prefix("rim=") {
+                s.rim = v.trim().to_ascii_lowercase();
             }
         }
     }
@@ -264,7 +268,7 @@ unsafe fn save_ferrum_settings(s: &FerrumSettings) {
         let _ = std::fs::create_dir_all(parent);
     }
     let body = format!(
-        "dnd={}\nautohide={}\nalign={}\nsearch={}\ntaskview={}\nwidgets={}\ndock={}\nisland={}\n",
+        "dnd={}\nautohide={}\nalign={}\nsearch={}\ntaskview={}\nwidgets={}\ndock={}\nisland={}\nrim={}\n",
         if s.dnd { 1 } else { 0 },
         if s.autohide { 1 } else { 0 },
         s.align,
@@ -273,6 +277,7 @@ unsafe fn save_ferrum_settings(s: &FerrumSettings) {
         if s.widgets { 1 } else { 0 },
         if s.dock { 1 } else { 0 },
         if s.island { 1 } else { 0 },
+        s.rim,
     );
     let _ = std::fs::write(&path, body);
     // Notify the running taskbar to reload immediately.
@@ -1297,6 +1302,7 @@ enum CardAction {
     ToggleTaskbarTaskView,
     ToggleDockMode,
     ToggleIslandMode,
+    CycleRimPreset,
     ToggleProxy,
     ToggleClock24h,
     ToggleClockSeconds,
@@ -1618,6 +1624,7 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
         Page::Ferrum => vec![
             SettingCard { glyph: "\u{E768}", title: "Start Ferrum at sign-in".to_string(), subtitle: "Automatically launch Ferrum Taskbar on login".to_string(), toggle: Some(autostart), action: CardAction::ToggleAutostart },
             SettingCard { glyph: "\u{E737}", title: "Ferrum Triple-Island bar".to_string(), subtitle: "3 floating glass islands: Start/Search, Apps, Tray/Clock".to_string(), toggle: Some(fs.island), action: CardAction::ToggleIslandMode },
+            SettingCard { glyph: "\u{E790}", title: "Edge rim preset".to_string(), subtitle: format!("Active: {} (click to cycle Forged Rust / Cool Ice / Midnight Gold / Emerald)", match fs.rim.as_str() { "ice" => "Cool Ice", "gold" => "Midnight Gold", "emerald" => "Emerald", _ => "Forged Rust" }), toggle: None, action: CardAction::CycleRimPreset },
             SettingCard { glyph: "\u{E737}", title: "macOS floating dock style".to_string(), subtitle: "Float taskbar as a centered macOS glass capsule (Off = Full Win11 bar)".to_string(), toggle: Some(fs.dock && !fs.island), action: CardAction::ToggleDockMode },
             SettingCard { glyph: "\u{E740}", title: "Taskbar auto-hide".to_string(), subtitle: "Slide Ferrum Taskbar off-screen until pointer approaches".to_string(), toggle: Some(fs.autohide), action: CardAction::ToggleTaskbarAutohide },
             SettingCard { glyph: "\u{E8E4}", title: "Left-aligned taskbar".to_string(), subtitle: "Align Start & icons to the left (Off = Centered)".to_string(), toggle: Some(fs.align == "left"), action: CardAction::ToggleTaskbarAlignLeft },
@@ -1748,6 +1755,13 @@ unsafe fn refresh_state(hwnd: HWND) {
         38,
         &backdrop as *const i32 as *const core::ffi::c_void,
         std::mem::size_of::<i32>() as u32,
+    );
+    let rust_border: u32 = 0x003058A8; // Ferrum forged-rust rim
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        34,
+        &rust_border as *const u32 as *const core::ffi::c_void,
+        4,
     );
     let info = gather_sys_info();
     let page = STATE.with(|s| s.borrow().page);
@@ -3108,6 +3122,22 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                 fs.island = !fs.island;
                                 save_ferrum_settings(&fs);
                                 if fs.island { "Ferrum Triple-Island bar enabled" } else { "Ferrum Triple-Island bar disabled" }
+                            }
+                            CardAction::CycleRimPreset => {
+                                let mut fs = load_ferrum_settings();
+                                fs.rim = match fs.rim.as_str() {
+                                    "rust" => "ice",
+                                    "ice" => "gold",
+                                    "gold" => "emerald",
+                                    _ => "rust",
+                                }.to_string();
+                                save_ferrum_settings(&fs);
+                                match fs.rim.as_str() {
+                                    "ice" => "Edge rim: Cool Ice",
+                                    "gold" => "Edge rim: Midnight Gold",
+                                    "emerald" => "Edge rim: Emerald",
+                                    _ => "Edge rim: Forged Rust",
+                                }
                             }
                             CardAction::ToggleDockMode => {
                                 let mut fs = load_ferrum_settings();

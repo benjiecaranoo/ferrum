@@ -1049,8 +1049,9 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     };
     let dc = canvas.dc;
     let th = crate::theme::current();
-    let rust = rgb(198, 108, 62);
-    let rust_hov = rgb(228, 134, 78);
+    let rc_pal = crate::theme::rim_colors();
+    let rust = rc_pal.rim;
+    let rust_hov = rc_pal.rim_hover;
 
     let font = make_font(9, dpi, 400, "Segoe UI Variable Text");
     let font_header = make_font(10, dpi, 700, "Segoe UI Variable Display");

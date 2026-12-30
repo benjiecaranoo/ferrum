@@ -447,14 +447,12 @@ impl Canvas {
         } else {
             crate::util::fill_panel(self.dc, rect, th.panel_bg);
         }
-        // Ferrum forged-rust glass surface: subtle warm-iron sheen + oxidized
-        // copper/rust anti-aliased rim matching the suite aesthetic.
-        let rust = rgb(198, 108, 62);
-        let sheen = rgb(245, 200, 170);
+        // Dynamic Ferrum edge rim (Forged Rust / Cool Ice / Midnight Gold / Emerald).
+        let rc_pal = crate::theme::rim_colors();
         let wash_a = if th.light { 0.06 } else { 0.035 };
-        self.blend_round_rect(rect, corner, sheen, wash_a);
+        self.blend_round_rect(rect, corner, rc_pal.sheen, wash_a);
         let rim_a = if th.light { 0.42 } else { 0.36 };
-        self.stroke_round_rect_aa(rect, corner, rust, rim_a);
+        self.stroke_round_rect_aa(rect, corner, rc_pal.rim, rim_a);
     }
 
     /// Paint a Windows 11 **Mica** surface: an almost opaque panel with a
@@ -479,14 +477,12 @@ impl Canvas {
                 self.blend_px(x, y, r, g, b, 1.0);
             }
         }
-        // Ferrum forged-rust Mica surface: subtle warm-iron sheen + oxidized
-        // copper/rust anti-aliased rim.
-        let rust = rgb(198, 108, 62);
-        let sheen = rgb(245, 200, 170);
+        // Dynamic Ferrum Mica edge rim.
+        let rc_pal = crate::theme::rim_colors();
         let wash_a = if th.light { 0.06 } else { 0.035 };
-        self.blend_round_rect(rect, corner, sheen, wash_a);
+        self.blend_round_rect(rect, corner, rc_pal.sheen, wash_a);
         let rim_a = if th.light { 0.42 } else { 0.36 };
-        self.stroke_round_rect_aa(rect, corner, rust, rim_a);
+        self.stroke_round_rect_aa(rect, corner, rc_pal.rim, rim_a);
     }
 
     /// Push the canvas onto the screen at the given window position.

@@ -499,6 +499,13 @@ unsafe fn apply_theme(hwnd: HWND) {
         &backdrop as *const i32 as *const core::ffi::c_void,
         std::mem::size_of::<i32>() as u32,
     );
+    let rust_border: u32 = 0x003058A8; // Ferrum forged-rust rim
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        34,
+        &rust_border as *const u32 as *const core::ffi::c_void,
+        4,
+    );
 }
 
 thread_local! {

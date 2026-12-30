@@ -695,10 +695,17 @@ impl AppState {
             2 => "hide",
             _ => "box",
         };
+        let rim = std::fs::read_to_string(self.settings_path())
+            .ok()
+            .and_then(|t| {
+                t.lines()
+                    .find_map(|l| l.trim().strip_prefix("rim=").map(|v| v.trim().to_ascii_lowercase()))
+            })
+            .unwrap_or_else(|| "rust".to_string());
         let _ = std::fs::write(
             self.settings_path(),
             format!(
-                "dnd={}\nautohide={}\nalign={}\nsearch={}\ntaskview={}\nwidgets={}\ndock={}\nisland={}\n",
+                "dnd={}\nautohide={}\nalign={}\nsearch={}\ntaskview={}\nwidgets={}\ndock={}\nisland={}\nrim={}\n",
                 if self.flyout.dnd { 1 } else { 0 },
                 if self.autohide { 1 } else { 0 },
                 if self.align_left {
@@ -713,6 +720,7 @@ impl AppState {
                 if self.show_widgets { 1 } else { 0 },
                 if self.dock_mode { 1 } else { 0 },
                 if self.island_mode { 1 } else { 0 },
+                rim,
             ),
         );
     }

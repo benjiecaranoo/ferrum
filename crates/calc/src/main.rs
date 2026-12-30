@@ -568,6 +568,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let _ = DwmSetWindowAttribute(hwnd, 20, &dark as *const i32 as *const c_void, 4);
             let backdrop: i32 = 4;
             let _ = DwmSetWindowAttribute(hwnd, 38, &backdrop as *const i32 as *const c_void, 4);
+            let rust_border: u32 = 0x003058A8; // Ferrum forged-rust rim
+            let _ = DwmSetWindowAttribute(hwnd, 34, &rust_border as *const u32 as *const c_void, 4);
             0
         }
         WM_ERASEBKGND => 1,
