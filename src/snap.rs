@@ -408,7 +408,7 @@ unsafe fn paint(hwnd: HWND) {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        ANTIALIASED_QUALITY as u32,
+        6,
         DEFAULT_PITCH as u32,
         wide("Segoe UI Semibold").as_ptr(),
     );
@@ -424,7 +424,7 @@ unsafe fn paint(hwnd: HWND) {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        ANTIALIASED_QUALITY as u32,
+        6,
         DEFAULT_PITCH as u32,
         wide("Segoe UI").as_ptr(),
     );
@@ -1200,17 +1200,17 @@ unsafe fn assist_paint(hwnd: HWND) {
 
     let font_hdr = CreateFontW(
         -14, 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32,
-        CLIP_DEFAULT_PRECIS as u32, ANTIALIASED_QUALITY as u32, DEFAULT_PITCH as u32,
+        CLIP_DEFAULT_PRECIS as u32, 6, DEFAULT_PITCH as u32,
         wide("Segoe UI Semibold").as_ptr(),
     );
     let font_t = CreateFontW(
         -12, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32,
-        CLIP_DEFAULT_PRECIS as u32, ANTIALIASED_QUALITY as u32, DEFAULT_PITCH as u32,
+        CLIP_DEFAULT_PRECIS as u32, 6, DEFAULT_PITCH as u32,
         wide("Segoe UI").as_ptr(),
     );
     let font_sm = CreateFontW(
         -11, 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32,
-        CLIP_DEFAULT_PRECIS as u32, ANTIALIASED_QUALITY as u32, DEFAULT_PITCH as u32,
+        CLIP_DEFAULT_PRECIS as u32, 6, DEFAULT_PITCH as u32,
         wide("Segoe UI Semibold").as_ptr(),
     );
     SetBkMode(canvas.dc, TRANSPARENT as i32);

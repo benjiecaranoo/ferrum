@@ -717,7 +717,7 @@ unsafe fn paint(hwnd: HWND) {
                 let font = CreateFontW(
                     -12, 0, 0, 0, 600, 0, 0, 0,
                     DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32,
-                    ANTIALIASED_QUALITY as u32, DEFAULT_PITCH as u32, wide("Segoe UI").as_ptr(),
+                    6, DEFAULT_PITCH as u32, wide("Segoe UI").as_ptr(),
                 );
                 let of = SelectObject(mem, font as HGDIOBJ);
                 SetTextColor(mem, 0x00FFFFFF);
@@ -736,7 +736,7 @@ unsafe fn paint(hwnd: HWND) {
             let font = CreateFontW(
                 -13, 0, 0, 0, 600, 0, 0, 0,
                 DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32,
-                ANTIALIASED_QUALITY as u32, DEFAULT_PITCH as u32, wide("Segoe UI").as_ptr(),
+                6, DEFAULT_PITCH as u32, wide("Segoe UI").as_ptr(),
             );
             let of = SelectObject(mem, font as HGDIOBJ);
             SetTextColor(mem, 0x00FFFFFF);

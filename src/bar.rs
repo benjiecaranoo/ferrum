@@ -212,7 +212,7 @@ unsafe extern "system" fn tip_wnd_proc(
                     DEFAULT_CHARSET as u32,
                     OUT_DEFAULT_PRECIS as u32,
                     CLIP_DEFAULT_PRECIS as u32,
-                    ANTIALIASED_QUALITY as u32,
+                    6, // CLEARTYPE_NATURAL_QUALITY
                     DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
                     wide("Segoe UI").as_ptr(),
                 );
@@ -358,7 +358,7 @@ pub unsafe fn tick_tooltip(st: &AppState) {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        ANTIALIASED_QUALITY as u32,
+        6, // CLEARTYPE_NATURAL_QUALITY
         DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
         wide("Segoe UI").as_ptr(),
     );
@@ -1401,7 +1401,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        ANTIALIASED_QUALITY as u32,
+        6, // CLEARTYPE_NATURAL_QUALITY
         DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
         wide("Segoe UI Variable Text").as_ptr(),
     );

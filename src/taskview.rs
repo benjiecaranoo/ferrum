@@ -904,7 +904,7 @@ unsafe fn paint(hwnd: HWND, st: &AppState) {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        ANTIALIASED_QUALITY as u32,
+        6, // CLEARTYPE_NATURAL_QUALITY
         DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
         wide("Segoe UI Semibold").as_ptr(),
     );
@@ -920,7 +920,7 @@ unsafe fn paint(hwnd: HWND, st: &AppState) {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        ANTIALIASED_QUALITY as u32,
+        6, // CLEARTYPE_NATURAL_QUALITY
         DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
         wide("Segoe UI").as_ptr(),
     );
@@ -936,7 +936,7 @@ unsafe fn paint(hwnd: HWND, st: &AppState) {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        ANTIALIASED_QUALITY as u32,
+        6, // CLEARTYPE_NATURAL_QUALITY
         DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
         wide("Segoe UI").as_ptr(),
     );

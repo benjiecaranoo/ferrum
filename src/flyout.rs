@@ -776,7 +776,7 @@ unsafe fn make_font(pt: i32, weight: i32, face: &str, scale: f64) -> HFONT {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        ANTIALIASED_QUALITY as u32,
+        6, // CLEARTYPE_NATURAL_QUALITY
         (DEFAULT_PITCH | FF_DONTCARE) as u32,
         wide(face).as_ptr(),
     )
