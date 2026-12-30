@@ -12,6 +12,7 @@
 //! and permanent delete, F2 inline Unicode rename, and live folder search.
 
 mod menu;
+mod ole_drag;
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
@@ -4190,6 +4191,34 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
 
             let is_dragging = STATE.with(|s| s.borrow().dragging);
             if is_dragging {
+                if x < 0 || y < 0 || x >= rc.right || y >= rc.bottom {
+                    // Hand off seamlessly to Windows OLE DoDragDrop so files
+                    // can be dropped into ANY other app (Chrome, Discord,
+                    // Desktop, VS Code, Notepad, Photos, etc.).
+                    let paths = STATE.with(|s| {
+                        let mut s = s.borrow_mut();
+                        s.dragging = false;
+                        s.drop_hit = HIT_NONE;
+                        std::mem::take(&mut s.drag_paths)
+                    });
+                    ReleaseCapture();
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                    if !paths.is_empty() {
+                        let (dropped, moved) = ole_drag::start_drag(&paths);
+                        if dropped && moved {
+                            if let Some(cur) = STATE.with(|s| {
+                                s.borrow()
+                                    .tabs
+                                    .get(s.borrow().active_tab)
+                                    .map(|t| t.loc.clone())
+                            }) {
+                                navigate_active(cur, false);
+                            }
+                            InvalidateRect(hwnd, null_mut(), FALSE);
+                        }
+                    }
+                    return 0;
+                }
                 let valid = drop_dir_for_hit(rc.right, rc.bottom, h).is_some();
                 STATE.with(|s| {
                     let mut s = s.borrow_mut();
@@ -5064,6 +5093,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
 
 fn main() {
     unsafe {
+        let _ = ole_drag::OleInitialize(null_mut());
         let hinst = GetModuleHandleW(null_mut());
         let cls = wide("WinRustExplorer");
         let mut h_lg: HICON = null_mut();
@@ -5121,5 +5151,6 @@ fn main() {
         if tok != 0 {
             GdiplusShutdown(tok);
         }
+        ole_drag::OleUninitialize();
     }
 }
