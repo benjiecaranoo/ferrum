@@ -297,6 +297,7 @@ const CMD_TOGGLE_HIDDEN: usize = 18;
 const CMD_TOGGLE_VIEW: usize = 19;
 const CMD_ZIP: usize = 20;
 const CMD_UNZIP: usize = 21;
+const CMD_CALC_SIZE: usize = 30;
 const CMD_SORT_NAME: usize = 20;
 const CMD_SORT_DATE: usize = 21;
 const CMD_SORT_TYPE: usize = 22;
@@ -721,6 +722,35 @@ fn user_sub(sub: &str) -> PathBuf {
 }
 
 const WM_HOME_LOADED: u32 = WM_APP + 0x41;
+const WM_FOLDER_SIZE: u32 = WM_APP + 0x42;
+
+fn walk_folder_size(dir: &Path, depth: u32) -> (u64, u64) {
+    if depth > 16 {
+        return (0, 0);
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return (0, 0);
+    };
+    let mut bytes = 0u64;
+    let mut files = 0u64;
+    for ent in rd.flatten() {
+        let Ok(ft) = ent.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
+            let (b, f) = walk_folder_size(&ent.path(), depth + 1);
+            bytes = bytes.saturating_add(b);
+            files = files.saturating_add(f);
+        } else if let Ok(md) = ent.metadata() {
+            bytes = bytes.saturating_add(md.len());
+            files = files.saturating_add(1);
+        }
+    }
+    (bytes, files)
+}
 
 fn count_items_fast(dir: &Path) -> usize {
     std::fs::read_dir(dir)
@@ -3574,6 +3604,9 @@ unsafe fn show_context_menu(hwnd: HWND) {
             if is_zip {
                 AppendMenuW(menu, MF_STRING, CMD_UNZIP, wide("Extract All…").as_ptr());
             }
+            if entry.is_dir {
+                AppendMenuW(menu, MF_STRING, CMD_CALC_SIZE, wide("Calculate folder size").as_ptr());
+            }
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
         AppendMenuW(menu, MF_STRING, CMD_DELETE, wide(&format!("Move to Recycle Bin{}  (Del)", suffix)).as_ptr());
@@ -3667,6 +3700,29 @@ unsafe fn show_context_menu(hwnd: HWND) {
             }
         }
         CMD_RENAME => cmd_action(hwnd, HIT_CMD_RENAME),
+        CMD_CALC_SIZE => {
+            if let Some(ref entry) = single {
+                if entry.is_dir {
+                    let target = entry.path.clone();
+                    let label = entry.name.clone();
+                    let hw = hwnd as usize;
+                    STATE.with(|s| {
+                        s.borrow_mut().status_note = format!("Calculating size of {}…", label);
+                    });
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                    std::thread::spawn(move || {
+                        let (bytes, files) = walk_folder_size(&target, 0);
+                        let ptr = Box::into_raw(Box::new((label, bytes, files)));
+                        let h = hw as HWND;
+                        if IsWindow(h) != 0 {
+                            PostMessageW(h, WM_FOLDER_SIZE, 0, ptr as LPARAM);
+                        } else {
+                            let _ = Box::from_raw(ptr);
+                        }
+                    });
+                }
+            }
+        }
         CMD_ZIP => {
             if let Some(first) = sel_entries.first() {
                 if let Some(parent) = first.path.parent() {
@@ -4069,6 +4125,23 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 .unwrap_or(Location::Home);
             open_new_tab(start);
             spawn_home_metrics(hwnd);
+            0
+        }
+        WM_FOLDER_SIZE => {
+            let ptr = lparam as *mut (String, u64, u64);
+            if !ptr.is_null() {
+                let (label, bytes, files) = *Box::from_raw(ptr);
+                STATE.with(|s| {
+                    s.borrow_mut().status_note = format!(
+                        "{}: {}  ({} file{})",
+                        label,
+                        fmt_size(bytes),
+                        files,
+                        if files == 1 { "" } else { "s" }
+                    );
+                });
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            }
             0
         }
         WM_HOME_LOADED => {
