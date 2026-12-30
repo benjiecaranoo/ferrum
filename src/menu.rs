@@ -647,6 +647,20 @@ pub unsafe fn track_popup_menu(hwnd: HWND, hmenu: HMENU, bottom_align: bool) -> 
     if items.is_empty() {
         return 0;
     }
+    // Always tear down any existing popup before starting a new session so
+    // re-entrant right-clicks (e.g. desktop -> desktop) never stack or orphan menus.
+    let prev_root = SESSION.with(|st| {
+        st.borrow()
+            .as_ref()
+            .and_then(|s| s.levels.first().map(|lv| lv.hwnd))
+    });
+    if let Some(old) = prev_root {
+        KillTimer(old, TIMER_POLL);
+        close_from_level(0);
+        SESSION.with(|st| {
+            *st.borrow_mut() = None;
+        });
+    }
     let mut pt: POINT = std::mem::zeroed();
     GetCursorPos(&mut pt);
     let th = theme::current();
@@ -669,8 +683,14 @@ pub unsafe fn track_popup_menu(hwnd: HWND, hmenu: HMENU, bottom_align: bool) -> 
     SetTimer(root_hwnd, TIMER_POLL, 30, None);
     let mut msg: MSG = std::mem::zeroed();
     loop {
-        let done = SESSION.with(|st| st.borrow().as_ref().map(|s| s.done).unwrap_or(true));
-        if done {
+        let (is_mine, done) = SESSION.with(|st| match st.borrow().as_ref() {
+            Some(s) => (
+                s.levels.first().map(|lv| lv.hwnd == root_hwnd).unwrap_or(false),
+                s.done,
+            ),
+            None => (false, true),
+        });
+        if !is_mine || done {
             break;
         }
         if PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
@@ -820,6 +840,34 @@ pub unsafe fn track_popup_menu(hwnd: HWND, hmenu: HMENU, bottom_align: bool) -> 
                 }
                 continue;
             }
+            if msg.message == WM_LBUTTONDOWN
+                || msg.message == WM_MBUTTONDOWN
+                || msg.message == WM_NCLBUTTONDOWN
+                || msg.message == WM_NCMBUTTONDOWN
+                || msg.message == WM_RBUTTONDOWN
+                || msg.message == WM_NCRBUTTONDOWN
+            {
+                let in_menu = SESSION.with(|st| {
+                    st.borrow()
+                        .as_ref()
+                        .map(|s| s.levels.iter().any(|lv| lv.hwnd == msg.hwnd))
+                        .unwrap_or(false)
+                });
+                if !in_menu {
+                    SESSION.with(|st| {
+                        if let Some(ref mut s) = *st.borrow_mut() {
+                            s.done = true;
+                        }
+                    });
+                    if msg.message == WM_RBUTTONDOWN || msg.message == WM_NCRBUTTONDOWN {
+                        // Let the new right-click open cleanly at the new spot
+                        // (re-entering track_popup_menu closes this menu first).
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                    continue;
+                }
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         } else {
@@ -827,6 +875,15 @@ pub unsafe fn track_popup_menu(hwnd: HWND, hmenu: HMENU, bottom_align: bool) -> 
         }
     }
     KillTimer(root_hwnd, TIMER_POLL);
+    let still_mine = SESSION.with(|st| {
+        st.borrow()
+            .as_ref()
+            .and_then(|s| s.levels.first().map(|lv| lv.hwnd == root_hwnd))
+            .unwrap_or(false)
+    });
+    if !still_mine {
+        return 0;
+    }
     close_from_level(0);
     SESSION
         .with(|st| st.borrow_mut().take().map(|s| s.result))
