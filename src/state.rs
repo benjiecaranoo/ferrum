@@ -823,6 +823,17 @@ impl AppState {
     /// Group windows by application, exactly like the Windows 11 taskbar does:
     /// one button per app, with every window of that app behind it.
     pub fn rebuild_entries(&mut self) {
+        fn is_explorer_path(p: &str) -> bool {
+            let l = p.to_ascii_lowercase();
+            l.ends_with("\\explorer.exe")
+                || l == "explorer.exe"
+                || l.ends_with("\\winrust-explorer.exe")
+                || l == "winrust-explorer.exe"
+        }
+        fn same_app(a: &str, b: &str) -> bool {
+            (is_explorer_path(a) && is_explorer_path(b)) || a.eq_ignore_ascii_case(b)
+        }
+
         for bar_index in 0..self.bars.len() {
             let mut entries: Vec<AppEntry> = Vec::new();
 
@@ -835,7 +846,7 @@ impl AppState {
                     .filter(|&t| {
                         self.tasks
                             .get(t)
-                            .map(|task| task.path.eq_ignore_ascii_case(&pin.path))
+                            .map(|task| same_app(&task.path, &pin.path))
                             .unwrap_or(false)
                     })
                     .collect();
@@ -867,6 +878,8 @@ impl AppState {
                 };
                 let key = if task.path.is_empty() {
                     format!("hwnd:{}", task.hwnd as usize)
+                } else if is_explorer_path(&task.path) {
+                    "__ferrum_explorer__".to_string()
                 } else {
                     task.path.to_lowercase()
                 };
@@ -877,7 +890,13 @@ impl AppState {
             }
 
             for (key, tasks) in groups {
-                let pinned = self.pins.iter().any(|p| p.path.to_lowercase() == key);
+                let pinned = self.pins.iter().any(|p| {
+                    if key == "__ferrum_explorer__" {
+                        is_explorer_path(&p.path)
+                    } else {
+                        p.path.to_lowercase() == key
+                    }
+                });
                 if pinned {
                     // Already represented by the pin above.
                     continue;
