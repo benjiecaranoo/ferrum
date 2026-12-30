@@ -178,6 +178,13 @@ unsafe fn ensure_window() -> HWND {
             &corner as *const i32 as *const core::ffi::c_void,
             std::mem::size_of::<i32>() as u32,
         );
+        let bcol = crate::theme::rim_colors().dwm_border;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            34,
+            &bcol as *const u32 as *const core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
         RUN.with(|r| r.borrow_mut().hwnd = hwnd);
     }
     hwnd

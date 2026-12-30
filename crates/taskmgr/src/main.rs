@@ -1205,7 +1205,8 @@ unsafe fn paint(hwnd: HWND) {
             }
             ViewMode::Startup => {
                 let th_top = HDR_H;
-                draw_text(mem, "Startup Name  (click any row to Enable / Disable)", &RECT { left: 26, top: th_top, right: w - 120, bottom: th_top + TBL_HDR_H }, f_title, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                draw_text(mem, "Startup Name  (click any row to Enable / Disable)", &RECT { left: 26, top: th_top, right: w - 210, bottom: th_top + TBL_HDR_H }, f_title, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                draw_text(mem, "Impact", &RECT { left: w - 200, top: th_top, right: w - 120, bottom: th_top + TBL_HDR_H }, f_title, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
                 draw_text(mem, "Status", &RECT { left: w - 120, top: th_top, right: w - 24, bottom: th_top + TBL_HDR_H }, f_title, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
 
                 let list_top = HDR_H + TBL_HDR_H;
@@ -1224,8 +1225,19 @@ unsafe fn paint(hwnd: HWND) {
                     } else if i % 2 == 1 {
                         round_rect_fill(mem, &r_row, 4, pal.row_alt, None);
                     }
+                    let lc = format!("{} {}", it.name, it.command).to_lowercase();
+                    let (imp_lbl, imp_col) = if lc.contains("steam") || lc.contains("discord") || lc.contains("spotify") || lc.contains("docker") || lc.contains("adobe") || lc.contains("teams") || lc.contains("epic") {
+                        ("High", pal.danger)
+                    } else if lc.contains("chrome") || lc.contains("edge") || lc.contains("brave") || lc.contains("onedrive") || lc.contains("slack") || lc.contains("code") {
+                        ("Medium", rgb(232, 168, 56))
+                    } else {
+                        ("Low", pal.ok)
+                    };
                     draw_text(mem, &it.name, &RECT { left: 28, top, right: 240, bottom: bot }, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
-                    draw_text(mem, &it.command, &RECT { left: 250, top, right: w - 110, bottom: bot }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+                    draw_text(mem, &it.command, &RECT { left: 250, top, right: w - 208, bottom: bot }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+                    let badge = RECT { left: w - 190, top: top + 5, right: w - 128, bottom: bot - 5 };
+                    round_rect_fill(mem, &badge, 4, blend(imp_col, pal.card, 0.18), None);
+                    draw_text(mem, imp_lbl, &badge, f_title, imp_col, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
                     draw_text(mem, if it.enabled { "Enabled" } else { "Disabled" }, &RECT { left: w - 104, top, right: w - 26, bottom: bot }, f_semi, if it.enabled { pal.ok } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
                 }
 

@@ -47,6 +47,10 @@ const MENU_TASKBAR_SETTINGS: u32 = 12;
 const MENU_DOCK_MODE: u32 = 14;
 const MENU_ISLAND_MODE: u32 = 15;
 const MENU_CLASSIC_MODE: u32 = 16;
+const MENU_RIM_RUST: u32 = 17;
+const MENU_RIM_ICE: u32 = 18;
+const MENU_RIM_GOLD: u32 = 19;
+const MENU_RIM_EMERALD: u32 = 20;
 
 // Start button (Win+X) Power User menu IDs.
 const WX_TERMINAL: u32 = 101;
@@ -1117,6 +1121,17 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
             MENU_ISLAND_MODE as usize,
             wide("Ferrum Triple-Island").as_ptr(),
         );
+        AppendMenuW(theme_menu, MF_SEPARATOR, 0, std::ptr::null());
+        let cur_rim = crate::theme::current_rim_name();
+        for (id, key, label) in [
+            (MENU_RIM_RUST, "rust", "Rim: Forged Rust"),
+            (MENU_RIM_ICE, "ice", "Rim: Cool Ice"),
+            (MENU_RIM_GOLD, "gold", "Rim: Midnight Gold"),
+            (MENU_RIM_EMERALD, "emerald", "Rim: Emerald"),
+        ] {
+            let fl = MF_STRING | if cur_rim == key { MF_CHECKED } else { 0 };
+            AppendMenuW(theme_menu, fl, id as usize, wide(label).as_ptr());
+        }
         AppendMenuW(
             menu,
             MF_POPUP,
@@ -1179,6 +1194,16 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
                 st.dock_mode = true;
                 st.save_settings();
             });
+            true
+        }
+        MENU_RIM_RUST | MENU_RIM_ICE | MENU_RIM_GOLD | MENU_RIM_EMERALD => {
+            let preset = match cmd {
+                MENU_RIM_ICE => "ice",
+                MENU_RIM_GOLD => "gold",
+                MENU_RIM_EMERALD => "emerald",
+                _ => "rust",
+            };
+            crate::theme::set_rim_preset(preset);
             true
         }
         MENU_ALIGN_CENTER => {

@@ -244,6 +244,27 @@ fn read_rim_preset() -> String {
     "rust".to_string()
 }
 
+pub fn current_rim_name() -> String {
+    read_rim_preset()
+}
+
+pub fn set_rim_preset(preset: &str) {
+    let Ok(app) = std::env::var("APPDATA") else {
+        return;
+    };
+    let path = std::path::PathBuf::from(app)
+        .join("winrust-taskbar")
+        .join("settings.txt");
+    let mut lines: Vec<String> = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.trim().starts_with("rim="))
+        .map(|l| l.to_string())
+        .collect();
+    lines.push(format!("rim={}", preset));
+    let _ = std::fs::write(path, format!("{}\n", lines.join("\n")));
+}
+
 pub fn rim_colors() -> RimColors {
     match read_rim_preset().as_str() {
         "ice" => RimColors {

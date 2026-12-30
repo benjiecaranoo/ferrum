@@ -619,12 +619,31 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 HIT_PREVIEW => { STATE.with(|s| { let mut s = s.borrow_mut(); s.preview_mode = !s.preview_mode; }); InvalidateRect(hwnd, null_mut(), FALSE); }
                 HIT_CLEAN => clean_selected(hwnd),
                 idx if idx >= 0 => {
-                    STATE.with(|s| {
+                    let open_downloads = STATE.with(|s| {
                         let mut s = s.borrow_mut();
                         let i = idx as usize;
                         s.selected = Some(i);
-                        if let Some(t) = s.targets.get_mut(i) { t.checked = !t.checked; }
+                        if let Some(t) = s.targets.get_mut(i) {
+                            if t.label.starts_with("Large Downloads") {
+                                return true;
+                            }
+                            t.checked = !t.checked;
+                        }
+                        false
                     });
+                    if open_downloads {
+                        if let Ok(profile) = std::env::var("USERPROFILE") {
+                            let dl = PathBuf::from(profile).join("Downloads");
+                            let ferrum_exp = std::env::current_exe()
+                                .ok()
+                                .and_then(|p| p.parent().map(|d| d.join("winrust-explorer.exe")));
+                            if let Some(exe) = ferrum_exp.filter(|p| p.exists()) {
+                                let _ = std::process::Command::new(exe).arg(&dl).spawn();
+                            } else {
+                                let _ = std::process::Command::new("explorer.exe").arg(&dl).spawn();
+                            }
+                        }
+                    }
                     InvalidateRect(hwnd, null_mut(), FALSE);
                 }
                 _ => {}
