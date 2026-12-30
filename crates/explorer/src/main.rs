@@ -717,6 +717,8 @@ fn user_sub(sub: &str) -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("C:\\"))
 }
 
+const WM_HOME_LOADED: u32 = WM_APP + 0x41;
+
 fn count_items_fast(dir: &Path) -> usize {
     std::fs::read_dir(dir)
         .map(|rd| rd.take(999).count())
@@ -791,9 +793,11 @@ unsafe fn load_places() -> (Vec<(String, Location)>, Vec<QaInfo>, Vec<DriveInfo>
         let p = user_sub(label);
         if p.exists() {
             side.push((label.to_string(), Location::Dir(p.clone())));
+            // Item counts are filled asynchronously on a background thread so
+            // Explorer opens instantaneously even on huge Downloads folders.
             qa.push(QaInfo {
                 label: label.to_string(),
-                items: count_items_fast(&p),
+                items: 0,
                 path: p,
             });
         }
@@ -804,19 +808,22 @@ unsafe fn load_places() -> (Vec<(String, Location)>, Vec<QaInfo>, Vec<DriveInfo>
     }
     side.push(("This PC".to_string(), Location::Home));
     let mut drives = Vec::new();
-    for c in b'C'..=b'Z' {
-        let p = PathBuf::from(format!("{}:\\", c as char));
-        if p.exists() {
-            let (free_gb, total_gb) = disk_space_gb(&p);
-            let lbl = format!("Local Disk ({}:)", c as char);
-            side.push((lbl.clone(), Location::Dir(p.clone())));
-            drives.push(DriveInfo {
-                label: lbl,
-                path: p,
-                free_gb,
-                total_gb,
-            });
+    // Use the instant kernel drive bitmask instead of probing all C..=Z letters.
+    let mask = windows_sys::Win32::Storage::FileSystem::GetLogicalDrives();
+    for idx in 2..26u32 {
+        if (mask & (1 << idx)) == 0 {
+            continue;
         }
+        let ch = (b'A' + idx as u8) as char;
+        let p = PathBuf::from(format!("{}:\\", ch));
+        let lbl = format!("Local Disk ({}:)", ch);
+        side.push((lbl.clone(), Location::Dir(p.clone())));
+        drives.push(DriveInfo {
+            label: lbl,
+            path: p,
+            free_gb: 0.0,
+            total_gb: 0.0,
+        });
     }
     side.push((
         "Network".to_string(),
@@ -834,6 +841,40 @@ unsafe fn load_places() -> (Vec<(String, Location)>, Vec<QaInfo>, Vec<DriveInfo>
         Location::ShellUri("control.exe".to_string()),
     ));
     (side, qa, drives)
+}
+
+unsafe fn spawn_home_metrics(hwnd: HWND) {
+    let qa_paths: Vec<PathBuf> = STATE.with(|s| {
+        s.borrow().home_qa.iter().map(|q| q.path.clone()).collect()
+    });
+    let drv_paths: Vec<PathBuf> = STATE.with(|s| {
+        s.borrow().home_drives.iter().map(|d| d.path.clone()).collect()
+    });
+    let hwnd_addr = hwnd as usize;
+    std::thread::spawn(move || {
+        let counts: Vec<(PathBuf, usize)> = qa_paths
+            .into_iter()
+            .map(|p| {
+                let c = count_items_fast(&p);
+                (p, c)
+            })
+            .collect();
+        let spaces: Vec<(PathBuf, f64, f64)> = drv_paths
+            .into_iter()
+            .map(|p| {
+                let (free_gb, total_gb) = disk_space_gb(&p);
+                (p, free_gb, total_gb)
+            })
+            .collect();
+        let payload = Box::new((counts, spaces));
+        let ptr = Box::into_raw(payload);
+        let hw = hwnd_addr as HWND;
+        if IsWindow(hw) != 0 {
+            PostMessageW(hw, WM_HOME_LOADED, 0, ptr as LPARAM);
+        } else {
+            let _ = Box::from_raw(ptr);
+        }
+    });
 }
 
 fn breadcrumbs(path: &Path) -> Vec<(String, PathBuf)> {
@@ -4017,6 +4058,29 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 .map(|p| Location::Dir(PathBuf::from(p)))
                 .unwrap_or(Location::Home);
             open_new_tab(start);
+            spawn_home_metrics(hwnd);
+            0
+        }
+        WM_HOME_LOADED => {
+            let ptr = lparam as *mut (Vec<(PathBuf, usize)>, Vec<(PathBuf, f64, f64)>);
+            if !ptr.is_null() {
+                let (counts, spaces) = *Box::from_raw(ptr);
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    for (p, c) in counts {
+                        if let Some(q) = s.home_qa.iter_mut().find(|q| q.path == p) {
+                            q.items = c;
+                        }
+                    }
+                    for (p, free_gb, total_gb) in spaces {
+                        if let Some(d) = s.home_drives.iter_mut().find(|d| d.path == p) {
+                            d.free_gb = free_gb;
+                            d.total_gb = total_gb;
+                        }
+                    }
+                });
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            }
             0
         }
         WM_SETTINGCHANGE => {
@@ -4993,17 +5057,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
 
 fn main() {
     unsafe {
-        let mut token: usize = 0;
-        let input = GdiplusStartupInput {
-            version: 1,
-            debug_event_callback: null_mut(),
-            suppress_background_thread: 0,
-            suppress_external_codecs: 0,
-        };
-        if GdiplusStartup(&mut token, &input, null_mut()) == 0 {
-            GDIPLUS_TOKEN.store(token, Ordering::Relaxed);
-        }
-
         let hinst = GetModuleHandleW(null_mut());
         let cls = wide("WinRustExplorer");
         let mut h_lg: HICON = null_mut();
@@ -5039,6 +5092,18 @@ fn main() {
             null_mut(),
         );
         if !hwnd.is_null() {
+            // Paint the first frame immediately before GDI+ finishes loading codecs.
+            UpdateWindow(hwnd);
+            let mut token: usize = 0;
+            let input = GdiplusStartupInput {
+                version: 1,
+                debug_event_callback: null_mut(),
+                suppress_background_thread: 0,
+                suppress_external_codecs: 0,
+            };
+            if GdiplusStartup(&mut token, &input, null_mut()) == 0 {
+                GDIPLUS_TOKEN.store(token, Ordering::Relaxed);
+            }
             let mut msg: MSG = std::mem::zeroed();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                 TranslateMessage(&msg);
