@@ -1592,13 +1592,30 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_KEYDOWN => {
-            if wparam as u16 == VK_ESCAPE {
+            let vk = wparam as u16;
+            let ctrl = (windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) as u16 & 0x8000) != 0;
+            if vk == VK_ESCAPE {
                 DATA.with(|d| {
                     let mut d = d.borrow_mut();
                     if d.view != ViewMode::Processes { d.view = ViewMode::Processes; }
                     else { d.filter.clear(); d.filter_focused = false; d.scroll = 0; }
                 });
                 refresh_data(hwnd);
+            } else if ctrl && vk == b'F' as u16 {
+                DATA.with(|d| {
+                    let mut d = d.borrow_mut();
+                    d.view = ViewMode::Processes;
+                    d.filter_focused = true;
+                });
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            } else if vk == 0x74 /* VK_F5 */ {
+                refresh_data(hwnd);
+            } else if vk == 0x2E /* VK_DELETE */ {
+                let is_filtering = DATA.with(|d| d.borrow().filter_focused);
+                if !is_filtering {
+                    let pid = DATA.with(|d| d.borrow().selected_pid);
+                    end_pid(hwnd, pid);
+                }
             }
             0
         }
