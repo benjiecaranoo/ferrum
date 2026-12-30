@@ -1143,6 +1143,27 @@ fn main() {
                         } else if vk == b'O' as u16 {
                             open_dialog(hwnd);
                             continue;
+                        } else if vk == 0xBB /* VK_OEM_PLUS */ || vk == 0x6B /* VK_ADD */ {
+                            STATE.with(|s| {
+                                let mut s = s.borrow_mut();
+                                s.font_px = (s.font_px + 2).clamp(10, 36);
+                            });
+                            apply_edit_font();
+                            InvalidateRect(hwnd, null_mut(), FALSE);
+                            continue;
+                        } else if vk == 0xBD /* VK_OEM_MINUS */ || vk == 0x6D /* VK_SUBTRACT */ {
+                            STATE.with(|s| {
+                                let mut s = s.borrow_mut();
+                                s.font_px = (s.font_px - 2).clamp(10, 36);
+                            });
+                            apply_edit_font();
+                            InvalidateRect(hwnd, null_mut(), FALSE);
+                            continue;
+                        } else if vk == b'0' as u16 || vk == 0x60 /* VK_NUMPAD0 */ {
+                            STATE.with(|s| s.borrow_mut().font_px = 15);
+                            apply_edit_font();
+                            InvalidateRect(hwnd, null_mut(), FALSE);
+                            continue;
                         } else if vk == b'N' as u16 {
                             let edit = STATE.with(|s| s.borrow().edit);
                             SetWindowTextW(edit, wide("").as_ptr());
