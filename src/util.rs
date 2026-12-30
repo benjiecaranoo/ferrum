@@ -254,7 +254,14 @@ pub unsafe fn open_uri(uri: &str) {
     let explorer_shell_alive = !FindWindowW(wide("Progman").as_ptr(), std::ptr::null()).is_null();
     if uri.starts_with("ms-windows-store:") && !explorer_shell_alive {
         // Without explorer.exe, native WinStore.App stalls with no ApplicationFrameHost.
-        // Open Microsoft Store's official web app in a clean standalone app window instead.
+        // Prefer our native zero-dependency Ferrum Store (winget UI), falling back to web.
+        let sibling = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("winrust-store.exe")));
+        if let Some(exe) = sibling.filter(|p| p.exists()) {
+            let _ = std::process::Command::new(exe).spawn();
+            return;
+        }
         let edge = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
         let chrome = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
         let app_arg = "--app=https://apps.microsoft.com";

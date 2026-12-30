@@ -830,8 +830,17 @@ impl AppState {
                 || l.ends_with("\\winrust-explorer.exe")
                 || l == "winrust-explorer.exe"
         }
+        fn is_store_path(p: &str) -> bool {
+            let l = p.to_ascii_lowercase();
+            l.ends_with("\\winstore.app.exe")
+                || l == "winstore.app.exe"
+                || l.ends_with("\\winrust-store.exe")
+                || l == "winrust-store.exe"
+        }
         fn same_app(a: &str, b: &str) -> bool {
-            (is_explorer_path(a) && is_explorer_path(b)) || a.eq_ignore_ascii_case(b)
+            (is_explorer_path(a) && is_explorer_path(b))
+                || (is_store_path(a) && is_store_path(b))
+                || a.eq_ignore_ascii_case(b)
         }
 
         for bar_index in 0..self.bars.len() {
@@ -880,6 +889,8 @@ impl AppState {
                     format!("hwnd:{}", task.hwnd as usize)
                 } else if is_explorer_path(&task.path) {
                     "__ferrum_explorer__".to_string()
+                } else if is_store_path(&task.path) {
+                    "__ferrum_store__".to_string()
                 } else {
                     task.path.to_lowercase()
                 };
@@ -893,6 +904,8 @@ impl AppState {
                 let pinned = self.pins.iter().any(|p| {
                     if key == "__ferrum_explorer__" {
                         is_explorer_path(&p.path)
+                    } else if key == "__ferrum_store__" {
+                        is_store_path(&p.path)
                     } else {
                         p.path.to_lowercase() == key
                     }
