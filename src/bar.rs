@@ -126,7 +126,9 @@ fn hover_tip_text(st: &AppState, h: Hover) -> String {
         }
         Hover::Clock => unsafe {
             let mut now: SYSTEMTIME = std::mem::zeroed();
+            let mut utc: SYSTEMTIME = std::mem::zeroed();
             GetLocalTime(&mut now);
+            windows_sys::Win32::System::SystemInformation::GetSystemTime(&mut utc);
             let day = match now.wDayOfWeek {
                 0 => "Sunday",
                 1 => "Monday",
@@ -136,15 +138,16 @@ fn hover_tip_text(st: &AppState, h: Hover) -> String {
                 5 => "Friday",
                 _ => "Saturday",
             };
-            // Windows 11 shows the date *and* the current time on the clock
-            // tooltip.
+            // Date, local time, and UTC world clock reference.
             format!(
-                "{}, {} {}, {}  {}",
+                "{}, {} {}, {}  {}  ·  UTC {:02}:{:02}",
                 day,
                 month_name(now.wMonth as u32),
                 now.wDay,
                 now.wYear,
-                format_local_time(&now)
+                format_local_time(&now),
+                utc.wHour,
+                utc.wMinute,
             )
         },
         Hover::Bell => {
