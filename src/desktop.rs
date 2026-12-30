@@ -1117,7 +1117,93 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_CREATE => {
             DESK.with(|d| d.borrow_mut().layout = load_layout());
             reload_all(hwnd, true);
+            windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, TRUE);
             SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            0
+        }
+        WM_DROPFILES => {
+            use windows_sys::Win32::UI::Shell::{DragFinish, DragQueryFileW, DragQueryPoint, HDROP};
+            let hdrop = wparam as HDROP;
+            let mut pt = POINT { x: 0, y: 0 };
+            DragQueryPoint(hdrop, &mut pt);
+            let count = DragQueryFileW(hdrop, u32::MAX, null_mut(), 0);
+            let mut paths = Vec::with_capacity(count as usize);
+            for i in 0..count {
+                let len = DragQueryFileW(hdrop, i, null_mut(), 0) as usize;
+                if len == 0 {
+                    continue;
+                }
+                let mut buf = vec![0u16; len + 1];
+                DragQueryFileW(hdrop, i, buf.as_mut_ptr(), (len + 1) as u32);
+                paths.push(PathBuf::from(String::from_utf16_lossy(&buf[..len])));
+            }
+            DragFinish(hdrop);
+            if !paths.is_empty() {
+                let mut rc: RECT = std::mem::zeroed();
+                GetClientRect(hwnd, &mut rc);
+                let hit = hit_item(rc.bottom, pt.x, pt.y);
+                let hit_info = hit.and_then(|idx| {
+                    DESK.with(|d| {
+                        d.borrow()
+                            .items
+                            .get(idx)
+                            .map(|it| (it.kind, it.is_dir, it.path.clone()))
+                    })
+                });
+                let shift_held = (GetKeyState(0x10) as u16 & 0x8000) != 0; // VK_SHIFT
+                match hit_info {
+                    Some((ItemKind::RecycleBin, _, _)) => {
+                        if recycle_paths(hwnd, &paths) {
+                            reload_all(hwnd, false);
+                        }
+                    }
+                    Some((ItemKind::File, true, target_dir)) => {
+                        let mut changed = false;
+                        for src in &paths {
+                            if src.parent() == Some(target_dir.as_path()) || src == &target_dir {
+                                continue;
+                            }
+                            let Some(fname) = src.file_name().map(|n| n.to_string_lossy().to_string()) else {
+                                continue;
+                            };
+                            let dst = unique_dest(&target_dir, &fname);
+                            let ok = if shift_held {
+                                std::fs::rename(src, &dst).is_ok()
+                            } else if src.is_dir() {
+                                copy_dir_all(src, &dst).is_ok()
+                            } else {
+                                std::fs::copy(src, &dst).is_ok()
+                            };
+                            if ok { changed = true; }
+                        }
+                        if changed { reload_all(hwnd, false); }
+                    }
+                    _ => {
+                        if let Ok(profile) = std::env::var("USERPROFILE") {
+                            let dst_dir = PathBuf::from(profile).join("Desktop");
+                            let mut changed = false;
+                            for src in &paths {
+                                if src.parent() == Some(dst_dir.as_path()) {
+                                    continue;
+                                }
+                                let Some(fname) = src.file_name().map(|n| n.to_string_lossy().to_string()) else {
+                                    continue;
+                                };
+                                let dst = unique_dest(&dst_dir, &fname);
+                                let ok = if shift_held {
+                                    std::fs::rename(src, &dst).is_ok()
+                                } else if src.is_dir() {
+                                    copy_dir_all(src, &dst).is_ok()
+                                } else {
+                                    std::fs::copy(src, &dst).is_ok()
+                                };
+                                if ok { changed = true; }
+                            }
+                            if changed { reload_all(hwnd, false); }
+                        }
+                    }
+                }
+            }
             0
         }
         WM_DESK_CHANGED => { reload_all(hwnd, false); 0 }
@@ -1188,25 +1274,57 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_LBUTTONUP => {
             ReleaseCapture();
+            let mut dropped_recycle: Option<PathBuf> = None;
+            let mut dropped_move: Option<(PathBuf, PathBuf)> = None;
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
             DESK.with(|d| {
                 let mut d = d.borrow_mut();
                 if let Some(i) = d.dragging_idx.take() {
                     if d.drag_moved {
-                        let (cw, ch) = d.icon_size.cell();
-                        let col = ((d.drag_cur.0 - GRID_PAD_X) / cw).max(0);
-                        let row = ((d.drag_cur.1 - GRID_PAD_Y) / ch).max(0);
-                        if let Some(it) = d.items.get_mut(i) {
-                            it.grid_pos = Some((col, row));
-                            let raw = it.raw_name.clone();
-                            d.layout.insert(raw, (col, row));
-                            save_layout(&d.layout);
+                        let target = (0..d.items.len()).find(|&j| {
+                            if j == i { return false; }
+                            let r = item_rect(rc.bottom, d.icon_size, &d.items, j);
+                            d.drag_cur.0 >= r.left && d.drag_cur.0 < r.right && d.drag_cur.1 >= r.top && d.drag_cur.1 < r.bottom
+                        });
+                        if let Some(t) = target {
+                            let src_info = d.items.get(i).map(|it| (it.kind, it.path.clone()));
+                            let dst_info = d.items.get(t).map(|it| (it.kind, it.is_dir, it.path.clone()));
+                            if let (Some((ItemKind::File, src_p)), Some((ItemKind::RecycleBin, _, _))) = (src_info.clone(), dst_info.clone()) {
+                                dropped_recycle = Some(src_p);
+                            } else if let (Some((ItemKind::File, src_p)), Some((ItemKind::File, true, dst_dir))) = (src_info, dst_info) {
+                                dropped_move = Some((src_p, dst_dir));
+                            }
+                        } else {
+                            let (cw, ch) = d.icon_size.cell();
+                            let col = ((d.drag_cur.0 - GRID_PAD_X) / cw).max(0);
+                            let row = ((d.drag_cur.1 - GRID_PAD_Y) / ch).max(0);
+                            if let Some(it) = d.items.get_mut(i) {
+                                it.grid_pos = Some((col, row));
+                                let raw = it.raw_name.clone();
+                                d.layout.insert(raw, (col, row));
+                                save_layout(&d.layout);
+                            }
                         }
                     }
                     d.drag_moved = false;
                 }
                 d.lasso_active = false;
             });
-            InvalidateRect(hwnd, null_mut(), FALSE);
+            if let Some(p) = dropped_recycle {
+                if recycle_paths(hwnd, &[p]) {
+                    reload_all(hwnd, false);
+                }
+            } else if let Some((src_p, dst_dir)) = dropped_move {
+                if let Some(fname) = src_p.file_name().map(|n| n.to_string_lossy().to_string()) {
+                    let dst = unique_dest(&dst_dir, &fname);
+                    if std::fs::rename(&src_p, &dst).is_ok() {
+                        reload_all(hwnd, false);
+                    }
+                }
+            } else {
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            }
             0
         }
         WM_LBUTTONDBLCLK => {
