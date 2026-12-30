@@ -49,6 +49,34 @@ extern "system" {
     fn GdipDeleteGraphics(graphics: *mut c_void) -> i32;
     fn GdipSetInterpolationMode(graphics: *mut c_void, mode: i32) -> i32;
     fn GdipDrawImageRectI(graphics: *mut c_void, image: *mut c_void, x: i32, y: i32, w: i32, h: i32) -> i32;
+    fn GdipCreateHBITMAPFromBitmap(bitmap: *mut c_void, hbm_return: *mut HBITMAP, background: u32) -> i32;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn OpenClipboard(hwnd_new_owner: HWND) -> i32;
+    fn EmptyClipboard() -> i32;
+    fn SetClipboardData(u_format: u32, h_mem: *mut c_void) -> *mut c_void;
+    fn CloseClipboard() -> i32;
+}
+
+unsafe fn copy_current_image_to_clipboard(hwnd: HWND) {
+    let img = STATE.with(|s| s.borrow().image);
+    if img.is_null() {
+        return;
+    }
+    let mut hbm: HBITMAP = null_mut();
+    if GdipCreateHBITMAPFromBitmap(img, &mut hbm, 0xFF00_0000) == 0 && !hbm.is_null() {
+        if OpenClipboard(hwnd) != 0 {
+            EmptyClipboard();
+            if SetClipboardData(2 /* CF_BITMAP */, hbm as *mut c_void).is_null() {
+                DeleteObject(hbm as HGDIOBJ);
+            }
+            CloseClipboard();
+        } else {
+            DeleteObject(hbm as HGDIOBJ);
+        }
+    }
 }
 
 const TOOLBAR_H: i32 = 44;
@@ -65,6 +93,7 @@ const HIT_FIT: i32 = 6;
 const HIT_ROT: i32 = 7;
 const HIT_WALLPAPER: i32 = 8;
 const HIT_DELETE: i32 = 9;
+const HIT_COPY: i32 = 10;
 
 fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
@@ -128,7 +157,7 @@ thread_local! {
     });
 }
 
-fn toolbar_btns() -> [(RECT, &'static str, &'static str, i32); 9] {
+fn toolbar_btns() -> [(RECT, &'static str, &'static str, i32); 10] {
     let mut x = 14;
     let t = 7;
     let b = TOOLBAR_H - 7;
@@ -140,10 +169,11 @@ fn toolbar_btns() -> [(RECT, &'static str, &'static str, i32); 9] {
         (36, "\u{E8A3}", "", HIT_ZIN),
         (60, "\u{E9A6}", "Fit", HIT_FIT),
         (82, "\u{E7AD}", "Rotate", HIT_ROT),
+        (76, "\u{E8C8}", "Copy", HIT_COPY),
         (114, "\u{EB9F}", "Wallpaper", HIT_WALLPAPER),
         (36, "\u{E74D}", "", HIT_DELETE),
     ];
-    let mut out = [(RECT { left: 0, top: 0, right: 0, bottom: 0 }, "", "", 0); 9];
+    let mut out = [(RECT { left: 0, top: 0, right: 0, bottom: 0 }, "", "", 0); 10];
     for (i, (w, g, lbl, id)) in defs.into_iter().enumerate() {
         out[i] = (RECT { left: x, top: t, right: x + w, bottom: b }, g, lbl, id);
         x += w + 6;
@@ -540,6 +570,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                 });
                                 InvalidateRect(hwnd, null_mut(), FALSE);
                             }
+                            HIT_COPY => copy_current_image_to_clipboard(hwnd),
                             HIT_WALLPAPER => {
                                 let cur = STATE.with(|s| {
                                     let s = s.borrow();
