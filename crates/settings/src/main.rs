@@ -1635,6 +1635,7 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
             SettingCard { glyph: "\u{E7C4}", title: "Show Task View button".to_string(), subtitle: "Display the Task View button on Ferrum Taskbar".to_string(), toggle: Some(fs.taskview), action: CardAction::ToggleTaskbarTaskView },
             SettingCard { glyph: "\u{E8A5}", title: "Show file extensions".to_string(), subtitle: "Display .rs, .exe, .png extensions in File Explorer".to_string(), toggle: Some(show_ext), action: CardAction::ToggleShowExt },
             SettingCard { glyph: "\u{E7B3}", title: "Show hidden files".to_string(), subtitle: "Reveal hidden and system files in File Explorer".to_string(), toggle: Some(show_hid), action: CardAction::ToggleShowHidden },
+            SettingCard { glyph: "\u{E7BF}", title: "Ferrum Store".to_string(), subtitle: "Native winget app store: search, install, update & uninstall".to_string(), toggle: None, action: CardAction::LaunchTool("winrust-store.exe") },
             SettingCard { glyph: "\u{E8B7}", title: "Ferrum Files".to_string(), subtitle: "Launch File Explorer with drag & drop and thumbnails".to_string(), toggle: None, action: CardAction::LaunchTool("winrust-explorer.exe") },
             SettingCard { glyph: "\u{E9D2}", title: "Ferrum Task Manager".to_string(), subtitle: "Launch live CPU, RAM, GPU, network & startup monitor".to_string(), toggle: None, action: CardAction::LaunchTool("winrust-taskmgr.exe") },
             SettingCard { glyph: "\u{EA99}", title: "Ferrum Disk Cleaner".to_string(), subtitle: "Launch temp file & Recycle Bin cleaner".to_string(), toggle: None, action: CardAction::LaunchTool("winrust-cleaner.exe") },
@@ -3135,6 +3136,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                     _ => "rust",
                                 }.to_string();
                                 save_ferrum_settings(&fs);
+                                let border = rim::dwm_border_color();
+                                let _ = DwmSetWindowAttribute(
+                                    hwnd,
+                                    34,
+                                    &border as *const u32 as *const core::ffi::c_void,
+                                    4,
+                                );
                                 match fs.rim.as_str() {
                                     "ice" => "Edge rim: Cool Ice",
                                     "gold" => "Edge rim: Midnight Gold",
