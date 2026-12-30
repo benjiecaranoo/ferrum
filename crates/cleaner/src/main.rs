@@ -5,6 +5,9 @@
 //! Windows 11 UI, non-blocking background scan, Recycle Bin support, extra browser
 //! & dev cache detection, dry-run preview, and safe confirmation prompt.
 
+#[path = "../../rim.rs"]
+mod rim;
+
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
@@ -291,7 +294,7 @@ unsafe fn apply_theme(hwnd: HWND) {
     let _ = DwmSetWindowAttribute(hwnd, 20, &flag as *const i32 as *const core::ffi::c_void, std::mem::size_of::<i32>() as u32);
     let backdrop: i32 = 4; // DWMSBT_TABBEDWINDOW (Mica Alt)
     let _ = DwmSetWindowAttribute(hwnd, 38, &backdrop as *const i32 as *const core::ffi::c_void, std::mem::size_of::<i32>() as u32);
-    let rust_border: u32 = 0x003058A8; // Ferrum forged-rust rim
+    let rust_border: u32 = rim::dwm_border_color(); // synced Ferrum rim
     let _ = DwmSetWindowAttribute(hwnd, 34, &rust_border as *const u32 as *const core::ffi::c_void, 4);
 }
 

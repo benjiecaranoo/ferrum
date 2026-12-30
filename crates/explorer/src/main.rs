@@ -13,6 +13,8 @@
 
 mod menu;
 mod ole_drag;
+#[path = "../../rim.rs"]
+mod rim;
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
@@ -1418,7 +1420,7 @@ unsafe fn apply_theme(hwnd: HWND) {
         &backdrop as *const i32 as *const core::ffi::c_void,
         std::mem::size_of::<i32>() as u32,
     );
-    let rust_border: u32 = 0x003058A8; // Ferrum forged-rust rim
+    let rust_border: u32 = rim::dwm_border_color(); // synced Ferrum rim
     let _ = DwmSetWindowAttribute(
         hwnd,
         34,

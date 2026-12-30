@@ -65,6 +65,7 @@ struct StgMedium {
 #[link(name = "ole32")]
 extern "system" {
     pub fn OleInitialize(pv_reserved: *mut c_void) -> i32;
+    #[allow(dead_code)]
     pub fn OleUninitialize();
     fn DoDragDrop(
         p_data_obj: *mut c_void,

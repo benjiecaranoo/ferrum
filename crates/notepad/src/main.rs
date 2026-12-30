@@ -7,6 +7,9 @@
 //! - Flat Fluent toolbar (New, Open, Save, Save As, Zoom -, Zoom +)
 //! - Ctrl+N, Ctrl+O, Ctrl+S, Drag & Drop, CLI file arg, live status bar
 
+#[path = "../../rim.rs"]
+mod rim;
+
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -682,7 +685,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let _ = DwmSetWindowAttribute(hwnd, 20, &dark as *const i32 as *const c_void, 4);
             let backdrop: i32 = 4;
             let _ = DwmSetWindowAttribute(hwnd, 38, &backdrop as *const i32 as *const c_void, 4);
-            let rust_border: u32 = 0x003058A8; // Ferrum forged-rust rim
+            let rust_border: u32 = rim::dwm_border_color(); // synced Ferrum rim
             let _ = DwmSetWindowAttribute(hwnd, 34, &rust_border as *const u32 as *const c_void, 4);
             DragAcceptFiles(hwnd, 1);
 

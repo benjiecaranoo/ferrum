@@ -4,6 +4,9 @@
 //! winrust-clock: Ferrum Clock — live Clock, Countdown Timer & Lap Stopwatch.
 //! Matches Ferrum's eye-comfort modern flat Fluent 2 design language.
 
+#[path = "../../rim.rs"]
+mod rim;
+
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr::null_mut;
@@ -328,7 +331,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let _ = DwmSetWindowAttribute(hwnd, 20, &dark as *const i32 as *const c_void, 4);
             let backdrop: i32 = 4;
             let _ = DwmSetWindowAttribute(hwnd, 38, &backdrop as *const i32 as *const c_void, 4);
-            let rust_border: u32 = 0x003058A8; // Ferrum forged-rust rim
+            let rust_border: u32 = rim::dwm_border_color(); // synced Ferrum rim
             let _ = DwmSetWindowAttribute(hwnd, 34, &rust_border as *const u32 as *const c_void, 4);
             SetTimer(hwnd, TIMER_TICK, 50, None);
             0

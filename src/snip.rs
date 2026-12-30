@@ -21,6 +21,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::util::wide;
 
+#[path = "../crates/explorer/src/ole_drag.rs"]
+mod ole_drag;
+
 #[repr(C)]
 struct GdiplusStartupInput {
     version: u32,
@@ -310,11 +313,12 @@ fn pt_in(r: &RECT, x: i32, y: i32) -> bool {
 }
 
 fn pv_hit(x: i32, y: i32) -> i32 {
-    let (close_r, _, copy_r, open_r, folder_r) = pv_rects();
+    let (close_r, img_r, copy_r, open_r, folder_r) = pv_rects();
     if pt_in(&close_r, x, y) { PV_HIT_CLOSE }
     else if pt_in(&copy_r, x, y) { PV_HIT_COPY }
     else if pt_in(&open_r, x, y) { PV_HIT_OPEN }
     else if pt_in(&folder_r, x, y) { PV_HIT_FOLDER }
+    else if pt_in(&img_r, x, y) { 5 } // Thumbnail drag handle
     else { PV_HIT_NONE }
 }
 
@@ -550,6 +554,19 @@ unsafe extern "system" fn pv_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                         let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
                     }
                     close_snip_preview();
+                }
+                5 => {
+                    // Drag the captured screenshot PNG straight into any Windows app!
+                    let path = PREVIEW.with(|p| p.borrow().path.clone());
+                    if let Some(fp) = path {
+                        KillTimer(hwnd, PV_TIMER_CLOSE);
+                        let (dropped, _) = ole_drag::start_drag(&[fp]);
+                        if dropped {
+                            close_snip_preview();
+                        } else {
+                            SetTimer(hwnd, PV_TIMER_CLOSE, 6000, None);
+                        }
+                    }
                 }
                 _ => {}
             }

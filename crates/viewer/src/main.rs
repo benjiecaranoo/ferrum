@@ -8,6 +8,9 @@
 //! - Mouse-wheel zoom (10%..800%), click-drag pan, Fit (0), Rotate 90° (R)
 //! - Eye-comfort modern flat Fluent 2 toolbar & bottom metadata bar
 
+#[path = "../../rim.rs"]
+mod rim;
+
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -407,7 +410,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let _ = DwmSetWindowAttribute(hwnd, 20, &dark as *const i32 as *const c_void, 4);
             let backdrop: i32 = 4;
             let _ = DwmSetWindowAttribute(hwnd, 38, &backdrop as *const i32 as *const c_void, 4);
-            let rust_border: u32 = 0x003058A8; // Ferrum forged-rust rim
+            let rust_border: u32 = rim::dwm_border_color(); // synced Ferrum rim
             let _ = DwmSetWindowAttribute(hwnd, 34, &rust_border as *const u32 as *const c_void, 4);
             DragAcceptFiles(hwnd, 1);
             if let Some(arg) = std::env::args().nth(1) {
