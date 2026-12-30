@@ -44,6 +44,7 @@ struct ClockState {
     analog: bool,
     // Timer
     timer_rem_ms: u64,
+    timer_total_ms: u64,
     timer_running: bool,
     timer_last_tick: u64,
     timer_done: bool,
@@ -60,6 +61,7 @@ thread_local! {
         hover: -1,
         analog: true,
         timer_rem_ms: 5 * 60 * 1000,
+        timer_total_ms: 5 * 60 * 1000,
         timer_running: false,
         timer_last_tick: 0,
         timer_done: false,
@@ -273,9 +275,17 @@ unsafe fn paint(hwnd: HWND) {
             }
             Tab::Timer => {
                 let disp = fmt_hms(s.timer_rem_ms);
-                draw_text(mem, &disp, &RECT { left: body.left, top: body.top + 62, right: body.right, bottom: body.top + 142 }, f_huge, if s.timer_done { ok } else { text }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                draw_text(mem, &disp, &RECT { left: body.left, top: body.top + 56, right: body.right, bottom: body.top + 136 }, f_huge, if s.timer_done { ok } else { text }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                let total = s.timer_total_ms.max(s.timer_rem_ms).max(1);
+                let frac = (s.timer_rem_ms as f32 / total as f32).clamp(0.0, 1.0);
+                let bar = RECT { left: body.left + 64, top: body.top + 148, right: body.right - 64, bottom: body.top + 156 };
+                round_fill(mem, &bar, 4, bg);
+                let fw = ((bar.right - bar.left) as f32 * frac).round() as i32;
+                if fw > 0 {
+                    round_fill(mem, &RECT { right: (bar.left + fw).min(bar.right), ..bar }, 4, if s.timer_done { ok } else { accent });
+                }
                 if s.timer_done {
-                    draw_text(mem, "Time's up!", &RECT { left: body.left, top: body.top + 142, right: body.right, bottom: body.top + 170 }, f_sub, ok, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                    draw_text(mem, "Time's up!", &RECT { left: body.left, top: body.top + 162, right: body.right, bottom: body.top + 188 }, f_sub, ok, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
                 }
                 let btns = action_btns(w, h, 4);
                 let labels = [
@@ -438,9 +448,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                         s.timer_done = false;
                                     }
                                 }
-                                1 => { s.timer_rem_ms += 60_000; s.timer_done = false; }
-                                2 => { s.timer_rem_ms += 300_000; s.timer_done = false; }
-                                _ => { s.timer_running = false; s.timer_rem_ms = 5 * 60 * 1000; s.timer_done = false; }
+                                1 => { s.timer_rem_ms += 60_000; s.timer_total_ms = s.timer_total_ms.max(s.timer_rem_ms); s.timer_done = false; }
+                                2 => { s.timer_rem_ms += 300_000; s.timer_total_ms = s.timer_total_ms.max(s.timer_rem_ms); s.timer_done = false; }
+                                _ => { s.timer_running = false; s.timer_rem_ms = 5 * 60 * 1000; s.timer_total_ms = 5 * 60 * 1000; s.timer_done = false; }
                             }
                         });
                         InvalidateRect(hwnd, null_mut(), FALSE);
