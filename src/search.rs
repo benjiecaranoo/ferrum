@@ -126,6 +126,7 @@ enum Kind {
     File(String),
     Web(String),
     Calc(String),
+    Cmd(&'static str),
 }
 
 struct Row {
@@ -574,6 +575,26 @@ unsafe fn build_rows(st: &mut AppState) -> Vec<Row> {
         });
     }
 
+    // Quick Ferrum Command Palette actions.
+    for (kw, id, title, sub) in [
+        ("store", "store", "Ferrum Store", "Native winget app manager"),
+        ("rim rust", "rim_rust", "Edge Rim: Forged Rust", "Apply warm oxidized-rust rims"),
+        ("rim ice", "rim_ice", "Edge Rim: Cool Ice", "Apply cool-ice glass rims"),
+        ("rim gold", "rim_gold", "Edge Rim: Midnight Gold", "Apply warm gold rims"),
+        ("rim emerald", "rim_emerald", "Edge Rim: Emerald", "Apply emerald rims"),
+        ("lock", "lock", "Lock PC", "Lock Windows session"),
+        ("flush dns", "flush_dns", "Flush DNS Cache", "Run ipconfig /flushdns"),
+    ] {
+        if kw.contains(q.as_str()) || q.as_str().contains(kw) {
+            rows.push(Row {
+                kind: Kind::Cmd(id),
+                label: title.to_string(),
+                sub: sub.to_string(),
+                section: 0,
+            });
+        }
+    }
+
     // Direct URL or local file path detection.
     if let Some(url) = looks_like_url(&st.search.query) {
         rows.push(Row {
@@ -769,6 +790,36 @@ unsafe fn activate(st: &mut AppState, row: &Row) -> SearchAction {
         }
         Kind::Calc(ans) => {
             copy_to_clipboard(ans);
+            hide(st);
+            SearchAction::None
+        }
+        Kind::Cmd(id) => {
+            match *id {
+                "store" => {
+                    if let Some(p) = std::env::current_exe()
+                        .ok()
+                        .and_then(|e| e.parent().map(|d| d.join("winrust-store.exe")))
+                        .filter(|p| p.exists())
+                    {
+                        let _ = std::process::Command::new(p).spawn();
+                    }
+                }
+                "rim_rust" => crate::theme::set_rim_preset("rust"),
+                "rim_ice" => crate::theme::set_rim_preset("ice"),
+                "rim_gold" => crate::theme::set_rim_preset("gold"),
+                "rim_emerald" => crate::theme::set_rim_preset("emerald"),
+                "lock" => {
+                    let _ = windows_sys::Win32::System::Shutdown::LockWorkStation();
+                }
+                "flush_dns" => {
+                    use std::os::windows::process::CommandExt;
+                    let _ = std::process::Command::new("ipconfig")
+                        .arg("/flushdns")
+                        .creation_flags(0x0800_0000)
+                        .spawn();
+                }
+                _ => {}
+            }
             hide(st);
             SearchAction::None
         }
@@ -1040,7 +1091,7 @@ unsafe fn row_icon(
         Kind::Setting(_) => glyphs::paint(canvas, glyphs::GEAR, cx, cy, px(20), th.accent),
         Kind::File(_) => glyphs::paint(canvas, glyphs::FOLDER, cx, cy, px(20), th.text_dim),
         Kind::Web(_) => glyphs::paint(canvas, glyphs::MAGNIFY, cx, cy, px(19), th.text_dim),
-        Kind::Calc(_) => glyphs::paint(canvas, glyphs::DOT, cx, cy, px(18), th.accent),
+        Kind::Calc(_) | Kind::Cmd(_) => glyphs::paint(canvas, glyphs::DOT, cx, cy, px(18), th.accent),
     }
 }
 

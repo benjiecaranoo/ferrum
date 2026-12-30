@@ -1,8 +1,9 @@
 #![windows_subsystem = "windows"]
 #![allow(non_snake_case)]
 
-//! winrust-store: Lightweight native Win32 Ferrum App Store backed by `winget`.
-//! Search, install, and upgrade real Windows apps with zero `explorer.exe` dependency.
+//! winrust-store: Lightweight native Win32 Ferrum App Store v2 backed by `winget`.
+//! 3 tabs (Store, Updates, Installed), category filter pills, live search,
+//! one-click Install, Update, Uninstall, and Upgrade All with zero `explorer.exe` dependency.
 
 #[path = "../../rim.rs"]
 mod rim;
@@ -30,21 +31,36 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_STORE_RESULTS: u32 = WM_APP + 0x61;
 const WM_STORE_DONE: u32 = WM_APP + 0x62;
 
-const HDR_H: i32 = 72;
+const HDR_H: i32 = 66;
+const BAR_H: i32 = 38;
+const LIST_TOP: i32 = HDR_H + BAR_H + 8;
 const ROW_H: i32 = 52;
-const FOOTER_H: i32 = 40;
+const FOOTER_H: i32 = 38;
 const ID_SEARCH_EDIT: isize = 201;
 
 const HIT_NONE: i32 = -1;
 const HIT_SEARCH: i32 = -2;
 const HIT_UPGRADE_ALL: i32 = -3;
-const HIT_FEATURED: i32 = -4;
+const HIT_TAB_STORE: i32 = -10;
+const HIT_TAB_UPDATES: i32 = -11;
+const HIT_TAB_INSTALLED: i32 = -12;
+const HIT_CAT_BASE: i32 = -20; // -20..-24
+
+const CATS: [&str; 5] = ["All", "Dev", "Browsers", "Media", "Tools"];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Store,
+    Updates,
+    Installed,
+}
 
 #[derive(Clone)]
 struct AppItem {
     name: String,
     id: String,
     version: String,
+    cat: String,
 }
 
 #[derive(Clone, Copy)]
@@ -56,9 +72,13 @@ struct Palette {
     text: u32,
     dim: u32,
     accent: u32,
+    danger: u32,
+    ok: u32,
 }
 
 struct StoreState {
+    tab: Tab,
+    cat: usize,
     items: Vec<AppItem>,
     hover: i32,
     scroll: i32,
@@ -70,11 +90,13 @@ struct StoreState {
 
 thread_local! {
     static STATE: RefCell<StoreState> = RefCell::new(StoreState {
-        items: featured_apps(),
+        tab: Tab::Store,
+        cat: 0,
+        items: featured_apps(0),
         hover: HIT_NONE,
         scroll: 0,
         busy: false,
-        status: "Showing popular apps  ·  Type above to search winget".to_string(),
+        status: "Showing popular apps  ·  Search any Windows package via winget".to_string(),
         edit_hwnd: null_mut(),
         pal: palette_for(true),
     });
@@ -88,28 +110,35 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn featured_apps() -> Vec<AppItem> {
-    vec![
-        ("Visual Studio Code", "Microsoft.VisualStudioCode", "Developer"),
-        ("Google Chrome", "Google.Chrome", "Browser"),
-        ("Brave Browser", "Brave.Brave", "Browser"),
-        ("Discord", "Discord.Discord", "Communication"),
-        ("Spotify", "Spotify.Spotify", "Media"),
-        ("Git", "Git.Git", "Developer"),
-        ("7-Zip", "7zip.7zip", "Utilities"),
-        ("VLC media player", "VideoLAN.VLC", "Media"),
-        ("OBS Studio", "OBSProject.OBSStudio", "Streaming"),
-        ("Notepad++", "Notepad++.Notepad++", "Editor"),
-        ("PowerToys", "Microsoft.PowerToys", "Utilities"),
-        ("Windows Terminal", "Microsoft.WindowsTerminal", "Terminal"),
-    ]
-    .into_iter()
-    .map(|(n, id, cat)| AppItem {
-        name: n.to_string(),
-        id: id.to_string(),
-        version: cat.to_string(),
-    })
-    .collect()
+fn featured_apps(cat: usize) -> Vec<AppItem> {
+    let all = [
+        ("Visual Studio Code", "Microsoft.VisualStudioCode", "Developer", "Dev"),
+        ("Git", "Git.Git", "Version Control", "Dev"),
+        ("Rustup", "Rustlang.Rustup", "Toolchain", "Dev"),
+        ("Node.js LTS", "OpenJS.NodeJS.LTS", "Runtime", "Dev"),
+        ("Windows Terminal", "Microsoft.WindowsTerminal", "Terminal", "Dev"),
+        ("Google Chrome", "Google.Chrome", "Browser", "Browsers"),
+        ("Brave Browser", "Brave.Brave", "Privacy Browser", "Browsers"),
+        ("Mozilla Firefox", "Mozilla.Firefox", "Browser", "Browsers"),
+        ("Spotify", "Spotify.Spotify", "Music", "Media"),
+        ("VLC media player", "VideoLAN.VLC", "Video & Audio", "Media"),
+        ("OBS Studio", "OBSProject.OBSStudio", "Streaming", "Media"),
+        ("Discord", "Discord.Discord", "Communication", "Tools"),
+        ("7-Zip", "7zip.7zip", "Archives", "Tools"),
+        ("Notepad++", "Notepad++.Notepad++", "Text Editor", "Tools"),
+        ("PowerToys", "Microsoft.PowerToys", "Power Utilities", "Tools"),
+        ("Everything", "voidtools.Everything", "Instant Search", "Tools"),
+    ];
+    let want = CATS.get(cat).copied().unwrap_or("All");
+    all.iter()
+        .filter(|(_, _, _, c)| want == "All" || *c == want)
+        .map(|(n, id, ver, c)| AppItem {
+            name: n.to_string(),
+            id: id.to_string(),
+            version: ver.to_string(),
+            cat: c.to_string(),
+        })
+        .collect()
 }
 
 unsafe fn is_dark_theme() -> bool {
@@ -149,6 +178,8 @@ fn palette_for(dark: bool) -> Palette {
             text: rgb(242, 244, 248),
             dim: rgb(156, 162, 178),
             accent: rgb(198, 108, 62),
+            danger: rgb(214, 72, 82),
+            ok: rgb(62, 178, 118),
         }
     } else {
         Palette {
@@ -159,6 +190,8 @@ fn palette_for(dark: bool) -> Palette {
             text: rgb(24, 26, 32),
             dim: rgb(96, 104, 118),
             accent: rgb(186, 96, 52),
+            danger: rgb(198, 56, 64),
+            ok: rgb(38, 148, 88),
         }
     }
 }
@@ -174,7 +207,7 @@ unsafe fn apply_theme(hwnd: HWND) {
     let _ = DwmSetWindowAttribute(hwnd, 34, &border as *const u32 as *const c_void, 4);
 }
 
-fn parse_winget_search(stdout: &str) -> Vec<AppItem> {
+fn parse_winget_table(stdout: &str, max_rows: usize) -> Vec<AppItem> {
     let mut out = Vec::new();
     let mut header_seen = false;
     let mut id_col = 0usize;
@@ -192,10 +225,7 @@ fn parse_winget_search(stdout: &str) -> Vec<AppItem> {
             }
             continue;
         }
-        if line.starts_with('-') {
-            continue;
-        }
-        if line.len() <= id_col {
+        if line.starts_with('-') || line.len() <= id_col {
             continue;
         }
         let name = line.get(0..id_col).unwrap_or("").trim().to_string();
@@ -207,16 +237,24 @@ fn parse_winget_search(stdout: &str) -> Vec<AppItem> {
             .next()
             .unwrap_or("")
             .to_string();
-        let version = line
+        let ver_parts: Vec<&str> = line
             .get(rest_end..)
             .unwrap_or("")
             .split_whitespace()
-            .next()
-            .unwrap_or("")
-            .to_string();
-        if !name.is_empty() && !id.is_empty() {
-            out.push(AppItem { name, id, version });
-            if out.len() >= 40 {
+            .collect();
+        let version = match ver_parts.len() {
+            0 => String::new(),
+            1 => ver_parts[0].to_string(),
+            _ => format!("{} → {}", ver_parts[0], ver_parts[1]),
+        };
+        if !name.is_empty() && !id.is_empty() && !id.starts_with("ARP\\") {
+            out.push(AppItem {
+                name,
+                id,
+                version,
+                cat: String::new(),
+            });
+            if out.len() >= max_rows {
                 break;
             }
         }
@@ -237,53 +275,28 @@ unsafe fn get_query_text(edit: HWND) -> String {
     String::from_utf16_lossy(&buf[..len]).trim().to_string()
 }
 
-unsafe fn run_search(hwnd: HWND) {
-    let (edit, busy) = STATE.with(|s| {
-        let s = s.borrow();
-        (s.edit_hwnd, s.busy)
-    });
-    if busy {
-        return;
-    }
-    let q = get_query_text(edit);
-    if q.is_empty() {
-        STATE.with(|s| {
-            let mut s = s.borrow_mut();
-            s.items = featured_apps();
-            s.scroll = 0;
-            s.status = "Showing popular apps  ·  Type above to search winget".to_string();
-        });
-        InvalidateRect(hwnd, null_mut(), FALSE);
+unsafe fn run_winget_query(hwnd: HWND, tab: Tab, args: Vec<String>, label: String) {
+    if STATE.with(|s| s.borrow().busy) {
         return;
     }
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.busy = true;
-        s.status = format!("Searching winget for \"{}\"…", q);
+        s.status = label;
     });
     InvalidateRect(hwnd, null_mut(), FALSE);
 
     let hw = hwnd as usize;
     std::thread::spawn(move || {
         let res = Command::new("winget")
-            .args([
-                "search",
-                "--query",
-                &q,
-                "--source",
-                "winget",
-                "--accept-source-agreements",
-            ])
+            .args(&args)
             .creation_flags(CREATE_NO_WINDOW)
             .output();
         let items = match res {
-            Ok(out) => {
-                let txt = String::from_utf8_lossy(&out.stdout);
-                parse_winget_search(&txt)
-            }
+            Ok(out) => parse_winget_table(&String::from_utf8_lossy(&out.stdout), 80),
             Err(_) => Vec::new(),
         };
-        let ptr = Box::into_raw(Box::new((q, items)));
+        let ptr = Box::into_raw(Box::new((tab, items)));
         let h = hw as HWND;
         if IsWindow(h) != 0 {
             PostMessageW(h, WM_STORE_RESULTS, 0, ptr as LPARAM);
@@ -293,39 +306,114 @@ unsafe fn run_search(hwnd: HWND) {
     });
 }
 
-unsafe fn run_install(hwnd: HWND, id: String, name: String) {
+unsafe fn run_search(hwnd: HWND) {
+    let (edit, cat) = STATE.with(|s| (s.borrow().edit_hwnd, s.borrow().cat));
+    let q = get_query_text(edit);
+    STATE.with(|s| s.borrow_mut().tab = Tab::Store);
+    if q.is_empty() {
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.items = featured_apps(cat);
+            s.scroll = 0;
+            s.status = format!("Showing popular {} apps", CATS[cat]);
+        });
+        InvalidateRect(hwnd, null_mut(), FALSE);
+        return;
+    }
+    run_winget_query(
+        hwnd,
+        Tab::Store,
+        vec![
+            "search".into(),
+            "--query".into(),
+            q.clone(),
+            "--source".into(),
+            "winget".into(),
+            "--accept-source-agreements".into(),
+        ],
+        format!("Searching winget for \"{}\"…", q),
+    );
+}
+
+unsafe fn switch_tab(hwnd: HWND, tab: Tab) {
+    if STATE.with(|s| s.borrow().busy) {
+        return;
+    }
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.tab = tab;
+        s.scroll = 0;
+    });
+    match tab {
+        Tab::Store => {
+            let cat = STATE.with(|s| s.borrow().cat);
+            STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                s.items = featured_apps(cat);
+                s.status = format!("Showing popular {} apps  ·  Search above", CATS[cat]);
+            });
+            InvalidateRect(hwnd, null_mut(), FALSE);
+        }
+        Tab::Updates => {
+            run_winget_query(
+                hwnd,
+                Tab::Updates,
+                vec!["upgrade".into(), "--accept-source-agreements".into()],
+                "Checking installed apps for updates…".into(),
+            );
+        }
+        Tab::Installed => {
+            run_winget_query(
+                hwnd,
+                Tab::Installed,
+                vec![
+                    "list".into(),
+                    "--source".into(),
+                    "winget".into(),
+                    "--accept-source-agreements".into(),
+                ],
+                "Loading installed winget packages…".into(),
+            );
+        }
+    }
+}
+
+unsafe fn run_pkg_action(hwnd: HWND, verb: &'static str, id: String, name: String) {
     if STATE.with(|s| s.borrow().busy) {
         return;
     }
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.busy = true;
-        s.status = format!("Installing {} ({}) via winget…", name, id);
+        s.status = format!("{}ing {} ({})…", verb, name, id);
     });
     InvalidateRect(hwnd, null_mut(), FALSE);
 
     let hw = hwnd as usize;
     std::thread::spawn(move || {
+        let mut args = vec![
+            verb.to_lowercase(),
+            "--id".to_string(),
+            id,
+            "--exact".to_string(),
+            "--source".to_string(),
+            "winget".to_string(),
+            "--accept-source-agreements".to_string(),
+            "--silent".to_string(),
+        ];
+        if verb != "Uninstall" {
+            args.push("--accept-package-agreements".to_string());
+        }
         let ok = Command::new("winget")
-            .args([
-                "install",
-                "--id",
-                &id,
-                "--exact",
-                "--source",
-                "winget",
-                "--accept-package-agreements",
-                "--accept-source-agreements",
-                "--silent",
-            ])
+            .args(&args)
             .creation_flags(CREATE_NO_WINDOW)
             .status()
             .map(|s| s.success())
             .unwrap_or(false);
         let msg = if ok {
-            format!("Installed {} successfully!", name)
+            format!("{}ed {} successfully!", verb, name)
         } else {
-            format!("Install finished with notice for {} (may already be installed)", name)
+            format!("{} finished with notice for {}", verb, name)
         };
         let ptr = Box::into_raw(Box::new((ok, msg)));
         let h = hw as HWND;
@@ -365,7 +453,7 @@ unsafe fn run_upgrade_all(hwnd: HWND) {
         let msg = if ok {
             "All apps upgraded!".to_string()
         } else {
-            "Upgrade check complete (no updates pending or elevated prompt needed)".to_string()
+            "Upgrade check complete (no pending updates or elevation needed)".to_string()
         };
         let ptr = Box::into_raw(Box::new((ok, msg)));
         let h = hw as HWND;
@@ -377,20 +465,27 @@ unsafe fn run_upgrade_all(hwnd: HWND) {
     });
 }
 
-fn header_btns(w: i32) -> (RECT, RECT, RECT) {
-    let search_r = RECT { left: w - 294, top: 20, right: w - 206, bottom: 52 };
-    let feat_r = RECT { left: w - 198, top: 20, right: w - 118, bottom: 52 };
-    let upg_r = RECT { left: w - 110, top: 20, right: w - 16, bottom: 52 };
-    (search_r, feat_r, upg_r)
+fn header_btns(w: i32) -> (RECT, RECT) {
+    let search_r = RECT { left: w - 208, top: 18, right: w - 120, bottom: 48 };
+    let upg_r = RECT { left: w - 112, top: 18, right: w - 16, bottom: 48 };
+    (search_r, upg_r)
 }
 
-fn row_install_btn(r: &RECT) -> RECT {
-    RECT {
-        left: r.right - 96,
-        top: r.top + 10,
-        right: r.right - 12,
-        bottom: r.bottom - 10,
-    }
+fn tab_rects() -> [RECT; 3] {
+    [
+        RECT { left: 16, top: HDR_H, right: 92, bottom: HDR_H + 30 },
+        RECT { left: 100, top: HDR_H, right: 182, bottom: HDR_H + 30 },
+        RECT { left: 190, top: HDR_H, right: 278, bottom: HDR_H + 30 },
+    ]
+}
+
+fn cat_rect(i: usize) -> RECT {
+    let left = 304 + i as i32 * 78;
+    RECT { left, top: HDR_H + 2, right: left + 70, bottom: HDR_H + 28 }
+}
+
+fn row_action_btn(r: &RECT) -> RECT {
+    RECT { left: r.right - 102, top: r.top + 10, right: r.right - 12, bottom: r.bottom - 10 }
 }
 
 fn pt_in(r: &RECT, x: i32, y: i32) -> bool {
@@ -398,21 +493,23 @@ fn pt_in(r: &RECT, x: i32, y: i32) -> bool {
 }
 
 fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
-    let (search_r, feat_r, upg_r) = header_btns(w);
+    let (search_r, upg_r) = header_btns(w);
     if pt_in(&search_r, x, y) { return HIT_SEARCH; }
-    if pt_in(&feat_r, x, y) { return HIT_FEATURED; }
     if pt_in(&upg_r, x, y) { return HIT_UPGRADE_ALL; }
-    let list_top = HDR_H + 6;
-    let list_bot = h - FOOTER_H;
-    if y >= list_top && y < list_bot && x >= 16 && x < w - 16 {
-        let (scroll, len) = STATE.with(|s| {
-            let s = s.borrow();
-            (s.scroll, s.items.len() as i32)
-        });
-        let idx = (y - list_top) / ROW_H + scroll;
-        if idx >= 0 && idx < len {
-            return idx;
+    let tabs = tab_rects();
+    if pt_in(&tabs[0], x, y) { return HIT_TAB_STORE; }
+    if pt_in(&tabs[1], x, y) { return HIT_TAB_UPDATES; }
+    if pt_in(&tabs[2], x, y) { return HIT_TAB_INSTALLED; }
+    if STATE.with(|s| s.borrow().tab == Tab::Store) {
+        for i in 0..CATS.len() {
+            if pt_in(&cat_rect(i), x, y) { return HIT_CAT_BASE - i as i32; }
         }
+    }
+    let list_bot = h - FOOTER_H;
+    if y >= LIST_TOP && y < list_bot && x >= 16 && x < w - 16 {
+        let (scroll, len) = STATE.with(|s| (s.borrow().scroll, s.borrow().items.len() as i32));
+        let idx = (y - LIST_TOP) / ROW_H + scroll;
+        if idx >= 0 && idx < len { return idx; }
     }
     HIT_NONE
 }
@@ -475,52 +572,81 @@ unsafe fn paint(hwnd: HWND) {
         FillRect(mem, &rc, bg_br);
         DeleteObject(bg_br as HGDIOBJ);
 
-        draw_txt(
-            mem,
-            "Ferrum Store",
-            &RECT { left: 18, top: 20, right: 150, bottom: 52 },
-            f_title,
-            pal.text,
-            DT_SINGLELINE | DT_VCENTER | DT_LEFT,
-        );
+        draw_txt(mem, "Ferrum Store", &RECT { left: 18, top: 18, right: 150, bottom: 48 }, f_title, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
 
-        let (search_r, feat_r, upg_r) = header_btns(w);
+        let (search_r, upg_r) = header_btns(w);
         round_fill(mem, &search_r, 6, if s.hover == HIT_SEARCH { pal.hov } else { pal.accent }, None);
         draw_txt(mem, "Search", &search_r, f_body, rgb(255, 255, 255), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-
-        round_fill(mem, &feat_r, 6, if s.hover == HIT_FEATURED { pal.hov } else { pal.card }, Some(pal.border));
-        draw_txt(mem, "Popular", &feat_r, f_body, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-
         round_fill(mem, &upg_r, 6, if s.hover == HIT_UPGRADE_ALL { pal.hov } else { pal.card }, Some(pal.border));
         draw_txt(mem, "Upgrade All", &upg_r, f_body, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 
-        let list_top = HDR_H + 6;
+        // Tabs: Store / Updates / Installed
+        let tabs = tab_rects();
+        for (idx, (t, lbl, hit)) in [
+            (Tab::Store, "Store", HIT_TAB_STORE),
+            (Tab::Updates, "Updates", HIT_TAB_UPDATES),
+            (Tab::Installed, "Installed", HIT_TAB_INSTALLED),
+        ].iter().enumerate() {
+            let act = s.tab == *t;
+            let hov = s.hover == *hit;
+            let fill = if act { pal.accent } else if hov { pal.hov } else { pal.card };
+            round_fill(mem, &tabs[idx], 7, fill, Some(if act { pal.accent } else { pal.border }));
+            draw_txt(mem, lbl, &tabs[idx], f_body, if act { rgb(255, 255, 255) } else { pal.text }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        }
+
+        // Category pills on Store tab
+        if s.tab == Tab::Store {
+            for (i, label) in CATS.iter().enumerate() {
+                let cr = cat_rect(i);
+                if cr.right > w - 16 { break; }
+                let act = s.cat == i;
+                let hov = s.hover == HIT_CAT_BASE - i as i32;
+                let fill = if act { pal.hov } else if hov { pal.card } else { pal.bg };
+                round_fill(mem, &cr, 13, fill, Some(if act { pal.accent } else { pal.border }));
+                draw_txt(mem, label, &cr, f_sub, if act { pal.text } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            }
+        }
+
         let list_bot = h - FOOTER_H;
+        let (btn_lbl, btn_col) = match s.tab {
+            Tab::Store => ("Install", pal.accent),
+            Tab::Updates => ("Update", pal.ok),
+            Tab::Installed => ("Uninstall", pal.danger),
+        };
         for (idx, item) in s.items.iter().enumerate().skip(s.scroll.max(0) as usize) {
-            let y = list_top + (idx as i32 - s.scroll) * ROW_H;
+            let y = LIST_TOP + (idx as i32 - s.scroll) * ROW_H;
             if y + ROW_H > list_bot { break; }
             let row = RECT { left: 16, top: y + 2, right: w - 16, bottom: y + ROW_H - 4 };
             let is_hov = s.hover == idx as i32;
-            round_fill(mem, &row, 8, if is_hov { pal.hov } else { pal.card }, Some(if is_hov { pal.accent } else { pal.border }));
+            round_fill(mem, &row, 8, if is_hov { pal.hov } else { pal.card }, Some(if is_hov { btn_col } else { pal.border }));
 
-            draw_txt(mem, &item.name, &RECT { left: row.left + 14, top: row.top + 6, right: row.right - 110, bottom: row.top + 24 }, f_body, pal.text, DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS);
-            draw_txt(mem, &format!("{}  ·  {}", item.id, item.version), &RECT { left: row.left + 14, top: row.top + 24, right: row.right - 110, bottom: row.bottom - 4 }, f_sub, pal.dim, DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS);
+            draw_txt(mem, &item.name, &RECT { left: row.left + 14, top: row.top + 6, right: row.right - 116, bottom: row.top + 24 }, f_body, pal.text, DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS);
+            let sub = if item.cat.is_empty() {
+                format!("{}  ·  {}", item.id, item.version)
+            } else {
+                format!("{}  ·  {}  ·  {}", item.id, item.cat, item.version)
+            };
+            draw_txt(mem, &sub, &RECT { left: row.left + 14, top: row.top + 24, right: row.right - 116, bottom: row.bottom - 4 }, f_sub, pal.dim, DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS);
 
-            let btn = row_install_btn(&row);
-            round_fill(mem, &btn, 6, if is_hov { pal.accent } else { pal.bg }, Some(pal.accent));
-            draw_txt(mem, "Install", &btn, f_body, if is_hov { rgb(255, 255, 255) } else { pal.text }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            let btn = row_action_btn(&row);
+            round_fill(mem, &btn, 6, if is_hov { btn_col } else { pal.bg }, Some(btn_col));
+            draw_txt(mem, btn_lbl, &btn, f_body, if is_hov { rgb(255, 255, 255) } else { pal.text }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
         }
 
         if s.items.is_empty() {
-            draw_txt(mem, "No packages found.", &RECT { left: 16, top: list_top, right: w - 16, bottom: list_bot }, f_body, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            let empty_msg = match s.tab {
+                Tab::Updates => "All installed apps are up to date!",
+                Tab::Installed => "No winget packages found.",
+                Tab::Store => "No packages found.",
+            };
+            draw_txt(mem, empty_msg, &RECT { left: 16, top: LIST_TOP, right: w - 16, bottom: list_bot }, f_body, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
         }
 
         let foot = RECT { left: 0, top: h - FOOTER_H, right: w, bottom: h };
         let fbr = CreateSolidBrush(pal.card);
         FillRect(mem, &foot, fbr);
         DeleteObject(fbr as HGDIOBJ);
-        let st_col = if s.busy { pal.accent } else { pal.dim };
-        draw_txt(mem, &s.status, &RECT { left: 18, top: foot.top, right: w - 18, bottom: foot.bottom }, f_sub, st_col, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+        draw_txt(mem, &s.status, &RECT { left: 18, top: foot.top, right: w - 18, bottom: foot.bottom }, f_sub, if s.busy { pal.accent } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
     });
 
     DeleteObject(f_title as HGDIOBJ);
@@ -544,17 +670,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 wide("EDIT").as_ptr(),
                 wide("").as_ptr(),
                 WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32,
-                156,
-                22,
-                320,
-                28,
-                hwnd,
-                ID_SEARCH_EDIT as HMENU,
-                hinst,
-                null_mut(),
+                156, 19, 320, 28,
+                hwnd, ID_SEARCH_EDIT as HMENU, hinst, null_mut(),
             );
-            let f = make_font(13, 400, "Segoe UI Variable Text");
-            SendMessageW(edit, WM_SETFONT, f as WPARAM, 1);
+            SendMessageW(edit, WM_SETFONT, make_font(13, 400, "Segoe UI Variable Text") as WPARAM, 1);
             STATE.with(|s| s.borrow_mut().edit_hwnd = edit);
             0
         }
@@ -562,8 +681,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let w = (lparam & 0xFFFF) as i32;
             let edit = STATE.with(|s| s.borrow().edit_hwnd);
             if !edit.is_null() {
-                let ew = (w - 156 - 308).max(120);
-                MoveWindow(edit, 156, 22, ew, 28, TRUE);
+                MoveWindow(edit, 156, 19, (w - 156 - 222).max(120), 28, TRUE);
             }
             0
         }
@@ -576,11 +694,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
             let h = hit_test(rc.right, rc.bottom, x, y);
-            let changed = STATE.with(|s| {
-                let mut s = s.borrow_mut();
-                if s.hover != h { s.hover = h; true } else { false }
-            });
-            if changed { InvalidateRect(hwnd, null_mut(), FALSE); }
+            if STATE.with(|s| { let mut s = s.borrow_mut(); if s.hover != h { s.hover = h; true } else { false } }) {
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            }
             let mut tme = TRACKMOUSEEVENT {
                 cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
                 dwFlags: TME_LEAVE,
@@ -612,22 +728,33 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             GetClientRect(hwnd, &mut rc);
             match hit_test(rc.right, rc.bottom, x, y) {
                 HIT_SEARCH => run_search(hwnd),
-                HIT_FEATURED => {
+                HIT_UPGRADE_ALL => run_upgrade_all(hwnd),
+                HIT_TAB_STORE => switch_tab(hwnd, Tab::Store),
+                HIT_TAB_UPDATES => switch_tab(hwnd, Tab::Updates),
+                HIT_TAB_INSTALLED => switch_tab(hwnd, Tab::Installed),
+                h if h <= HIT_CAT_BASE && h > HIT_CAT_BASE - CATS.len() as i32 => {
+                    let ci = (HIT_CAT_BASE - h) as usize;
                     STATE.with(|s| {
                         let mut s = s.borrow_mut();
-                        s.items = featured_apps();
+                        s.cat = ci;
                         s.scroll = 0;
-                        s.status = "Showing popular apps  ·  Type above to search winget".to_string();
+                        s.items = featured_apps(ci);
+                        s.status = format!("Showing popular {} apps", CATS[ci]);
                     });
                     InvalidateRect(hwnd, null_mut(), FALSE);
                 }
-                HIT_UPGRADE_ALL => run_upgrade_all(hwnd),
                 idx if idx >= 0 => {
-                    let pick = STATE.with(|s| {
-                        s.borrow().items.get(idx as usize).map(|it| (it.id.clone(), it.name.clone()))
+                    let info = STATE.with(|s| {
+                        let s = s.borrow();
+                        s.items.get(idx as usize).map(|it| (s.tab, it.id.clone(), it.name.clone()))
                     });
-                    if let Some((id, name)) = pick {
-                        run_install(hwnd, id, name);
+                    if let Some((tab, id, name)) = info {
+                        let verb = match tab {
+                            Tab::Store => "Install",
+                            Tab::Updates => "Upgrade",
+                            Tab::Installed => "Uninstall",
+                        };
+                        run_pkg_action(hwnd, verb, id, name);
                     }
                 }
                 _ => {}
@@ -635,16 +762,21 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_STORE_RESULTS => {
-            let ptr = lparam as *mut (String, Vec<AppItem>);
+            let ptr = lparam as *mut (Tab, Vec<AppItem>);
             if !ptr.is_null() {
-                let (q, items) = *Box::from_raw(ptr);
+                let (tab, items) = *Box::from_raw(ptr);
                 let n = items.len();
                 STATE.with(|s| {
                     let mut s = s.borrow_mut();
                     s.busy = false;
                     s.scroll = 0;
+                    s.tab = tab;
                     s.items = items;
-                    s.status = format!("Found {} package{} for \"{}\"", n, if n == 1 { "" } else { "s" }, q);
+                    s.status = match tab {
+                        Tab::Store => format!("Found {} package{}", n, if n == 1 { "" } else { "s" }),
+                        Tab::Updates => format!("{} update{} available", n, if n == 1 { "" } else { "s" }),
+                        Tab::Installed => format!("{} installed winget package{}", n, if n == 1 { "" } else { "s" }),
+                    };
                 });
                 InvalidateRect(hwnd, null_mut(), FALSE);
             }
@@ -664,9 +796,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_KEYDOWN => {
-            if wparam as u16 == VK_RETURN {
-                run_search(hwnd);
-            }
+            if wparam as u16 == VK_RETURN { run_search(hwnd); }
             0
         }
         WM_DESTROY => { PostQuitMessage(0); 0 }
@@ -700,8 +830,8 @@ fn main() {
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            820,
-            600,
+            880,
+            620,
             null_mut(),
             null_mut(),
             hinst,
