@@ -3929,6 +3929,22 @@ unsafe fn cmd_action(hwnd: HWND, id: i32) {
                     s.focus = FocusMode::Rename;
                     s.input_buf = e.name;
                 });
+            } else if picked.len() > 1 {
+                let seed = picked[0]
+                    .path
+                    .file_stem()
+                    .map(|x| x.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "Item".to_string());
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    s.focus = FocusMode::Rename;
+                    s.input_buf = seed;
+                    s.status_note = format!(
+                        "Batch rename {} items: type prefix and press Enter (Esc to cancel)",
+                        picked.len()
+                    );
+                });
+                InvalidateRect(hwnd, null_mut(), FALSE);
             }
         }
         HIT_CMD_DELETE => {
@@ -5075,28 +5091,60 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
                 FocusMode::Rename => {
                     if ch == 13 {
-                        let info = STATE.with(|s| {
+                        let batch_info = STATE.with(|s| {
                             let s = s.borrow();
                             let t = s.tabs.get(s.active_tab)?;
                             let Location::Dir(ref dir) = t.loc else {
                                 return None;
                             };
-                            let e = single_selected_entry(&s)?;
-                            Some((dir.clone(), e.path, s.input_buf.trim().to_string()))
+                            let sel = selected_entries(&s);
+                            if sel.is_empty() {
+                                None
+                            } else {
+                                Some((dir.clone(), sel, s.input_buf.trim().to_string()))
+                            }
                         });
-                        if let Some((dir, old_p, new_n)) = info {
+                        if let Some((dir, sel, new_n)) = batch_info {
                             if !new_n.is_empty() {
-                                let new_p = dir.join(&new_n);
-                                if new_p != old_p && std::fs::rename(&old_p, &new_p).is_ok() {
-                                    STATE.with(|s| {
-                                        let mut s = s.borrow_mut();
-                                        s.undo.push(UndoOp::Rename {
-                                            from: old_p,
-                                            to: new_p,
+                                if sel.len() == 1 {
+                                    let old_p = sel[0].path.clone();
+                                    let new_p = dir.join(&new_n);
+                                    if new_p != old_p && std::fs::rename(&old_p, &new_p).is_ok() {
+                                        STATE.with(|s| {
+                                            let mut s = s.borrow_mut();
+                                            s.undo.push(UndoOp::Rename {
+                                                from: old_p,
+                                                to: new_p,
+                                            });
+                                            s.status_note = format!("Renamed to {}", new_n);
                                         });
-                                        s.status_note = format!("Renamed to {}", new_n);
-                                    });
-                                    navigate_active(Location::Dir(dir), false);
+                                        navigate_active(Location::Dir(dir), false);
+                                    }
+                                } else {
+                                    let width = if sel.len() >= 100 { 3 } else if sel.len() >= 10 { 2 } else { 1 };
+                                    let mut count = 0usize;
+                                    for (idx, e) in sel.iter().enumerate() {
+                                        let ext = e
+                                            .path
+                                            .extension()
+                                            .map(|x| format!(".{}", x.to_string_lossy()))
+                                            .unwrap_or_default();
+                                        let mut seq = idx + 1;
+                                        let mut candidate = dir.join(format!("{}-{:0w$}{}", new_n, seq, ext, w = width));
+                                        while candidate.exists() && candidate != e.path {
+                                            seq += 1;
+                                            candidate = dir.join(format!("{}-{:0w$}{}", new_n, seq, ext, w = width));
+                                        }
+                                        if candidate != e.path && std::fs::rename(&e.path, &candidate).is_ok() {
+                                            count += 1;
+                                        }
+                                    }
+                                    if count > 0 {
+                                        STATE.with(|s| {
+                                            s.borrow_mut().status_note = format!("Batch renamed {} item(s)", count);
+                                        });
+                                        navigate_active(Location::Dir(dir), false);
+                                    }
                                 }
                             }
                         }
