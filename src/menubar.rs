@@ -28,23 +28,26 @@ const HOV_LOGO: i32 = 1;
 const HOV_CONTROL: i32 = 2;
 const HOV_SPOTLIGHT: i32 = 3;
 const HOV_CLOCK: i32 = 4;
+const HOV_MISSION: i32 = 5;
 const HOV_FILE: i32 = 10;
 const HOV_EDIT: i32 = 11;
 const HOV_VIEW: i32 = 12;
+const HOV_GO: i32 = 15;
 const HOV_WINDOW: i32 = 13;
 const HOV_HELP: i32 = 14;
 
-const MENU_ITEMS: [(i32, &str); 5] = [
+const MENU_ITEMS: [(i32, &str); 6] = [
     (HOV_FILE, "File"),
     (HOV_EDIT, "Edit"),
     (HOV_VIEW, "View"),
+    (HOV_GO, "Go"),
     (HOV_WINDOW, "Window"),
     (HOV_HELP, "Help"),
 ];
 
-fn menu_rects(active_app: &str) -> [(i32, &'static str, RECT); 5] {
+fn menu_rects(active_app: &str) -> [(i32, &'static str, RECT); 6] {
     let mut mx = 48 + (active_app.chars().count() as i32 * 8).clamp(50, 150) + 18;
-    let mut out = [(0, "", RECT { left: 0, top: 0, right: 0, bottom: 0 }); 5];
+    let mut out = [(0, "", RECT { left: 0, top: 0, right: 0, bottom: 0 }); 6];
     for (idx, (id, lbl)) in MENU_ITEMS.iter().enumerate() {
         let mw = lbl.len() as i32 * 8 + 14;
         out[idx] = (*id, *lbl, RECT { left: mx, top: 3, right: mx + mw, bottom: BAR_H - 3 });
@@ -189,12 +192,13 @@ pub fn update_active_app(st: &mut AppState) -> bool {
     }
 }
 
-fn right_rects(w: i32) -> (RECT, RECT, RECT, RECT) {
+fn right_rects(w: i32) -> (RECT, RECT, RECT, RECT, RECT) {
     let clock = RECT { left: w - 154, top: 2, right: w - 8, bottom: BAR_H - 2 };
     let spotlight = RECT { left: w - 186, top: 2, right: w - 158, bottom: BAR_H - 2 };
     let control = RECT { left: w - 218, top: 2, right: w - 190, bottom: BAR_H - 2 };
     let wifi = RECT { left: w - 250, top: 2, right: w - 222, bottom: BAR_H - 2 };
-    (wifi, control, spotlight, clock)
+    let mission = RECT { left: w - 282, top: 2, right: w - 254, bottom: BAR_H - 2 };
+    (mission, wifi, control, spotlight, clock)
 }
 
 fn hit_test(w: i32, active_app: &str, x: i32, y: i32) -> i32 {
@@ -209,7 +213,7 @@ fn hit_test(w: i32, active_app: &str, x: i32, y: i32) -> i32 {
             return id;
         }
     }
-    let (wifi, control, spotlight, clock) = right_rects(w);
+    let (mission, wifi, control, spotlight, clock) = right_rects(w);
     if x >= clock.left && x < clock.right {
         return HOV_CLOCK;
     }
@@ -218,6 +222,9 @@ fn hit_test(w: i32, active_app: &str, x: i32, y: i32) -> i32 {
     }
     if (x >= control.left && x < control.right) || (x >= wifi.left && x < wifi.right) {
         return HOV_CONTROL;
+    }
+    if x >= mission.left && x < mission.right {
+        return HOV_MISSION;
     }
     HOV_NONE
 }
@@ -357,8 +364,12 @@ pub unsafe fn paint(st: &mut AppState) {
         draw_txt(canvas.dc, lbl, &mr, f_ui, th.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     }
 
-    // Right: Wi-Fi, Control Center (sliders), Spotlight, macOS Clock
-    let (wifi, control, spotlight, clock) = right_rects(w);
+    // Right: Mission Control, Wi-Fi, Control Center (sliders), Spotlight, macOS Clock
+    let (mission, wifi, control, spotlight, clock) = right_rects(w);
+    if st.menubar.hover == HOV_MISSION {
+        canvas.blend_round_rect(&mission, 6, hov_fill, hov_a);
+    }
+    draw_txt(canvas.dc, "\u{F0E2}", &mission, f_ic, th.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     draw_txt(canvas.dc, "\u{E701}", &wifi, f_ic, th.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 
     if st.menubar.hover == HOV_CONTROL {
@@ -442,6 +453,14 @@ unsafe fn show_app_menu(owner: HWND, which: i32, _left_x: i32) {
             AppendMenuW(menu, MF_STRING, 303, wide("Open Control Center").as_ptr());
             AppendMenuW(menu, MF_STRING, 304, wide("Open Notification Center").as_ptr());
         }
+        HOV_GO => {
+            AppendMenuW(menu, MF_STRING, 601, wide("Recents / Home").as_ptr());
+            AppendMenuW(menu, MF_STRING, 602, wide("Desktop").as_ptr());
+            AppendMenuW(menu, MF_STRING, 603, wide("Documents").as_ptr());
+            AppendMenuW(menu, MF_STRING, 604, wide("Downloads").as_ptr());
+            AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+            AppendMenuW(menu, MF_STRING, 605, wide("Applications / Store").as_ptr());
+        }
         HOV_WINDOW => {
             AppendMenuW(menu, MF_STRING, 401, wide("Mission Control\tWin+Tab").as_ptr());
             AppendMenuW(menu, MF_STRING, 402, wide("Show Desktop\tWin+D").as_ptr());
@@ -523,6 +542,35 @@ unsafe fn show_app_menu(owner: HWND, which: i32, _left_x: i32) {
             }
         }
         504 => open_settings(Some("about")),
+        601 => crate::launch_winrust_explorer(),
+        602..=604 => {
+            let sub = match cmd {
+                602 => "Desktop",
+                603 => "Documents",
+                _ => "Downloads",
+            };
+            if let Ok(profile) = std::env::var("USERPROFILE") {
+                let target = format!("{}\\{}", profile, sub);
+                if let Some(p) = std::env::current_exe()
+                    .ok()
+                    .and_then(|e| e.parent().map(|d| d.join("winrust-explorer.exe")))
+                    .filter(|p| p.exists())
+                {
+                    let _ = std::process::Command::new(p).arg(target).spawn();
+                } else {
+                    let _ = std::process::Command::new("explorer.exe").arg(target).spawn();
+                }
+            }
+        }
+        605 => {
+            if let Some(p) = std::env::current_exe()
+                .ok()
+                .and_then(|e| e.parent().map(|d| d.join("winrust-store.exe")))
+                .filter(|p| p.exists())
+            {
+                let _ = std::process::Command::new(p).spawn();
+            }
+        }
         _ => {}
     }
 }
@@ -645,8 +693,11 @@ unsafe extern "system" fn wnd_proc(
             }).unwrap_or((HOV_NONE, x));
             match hit {
                 HOV_LOGO => show_ferrum_menu(hwnd),
-                HOV_FILE | HOV_EDIT | HOV_VIEW | HOV_WINDOW | HOV_HELP => {
+                HOV_FILE | HOV_EDIT | HOV_VIEW | HOV_GO | HOV_WINDOW | HOV_HELP => {
                     show_app_menu(hwnd, hit, menu_x);
+                }
+                HOV_MISSION => {
+                    let _ = try_with_state(|st| crate::taskview::toggle(st, 0));
                 }
                 HOV_CONTROL => {
                     let _ = try_with_state(|st| crate::quick::toggle(st, 0));

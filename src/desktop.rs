@@ -80,7 +80,7 @@ const CMD_ALIGN_RIGHT: usize = 43;
 const CMD_MAC_WIDGETS: usize = 44;
 const TIMER_MAC_WIDGETS: usize = 0x77;
 
-static ALIGN_RIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ALIGN_RIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ItemKind {
