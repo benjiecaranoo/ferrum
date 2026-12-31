@@ -20,13 +20,13 @@ use crate::state::{try_with_state, AppState};
 use crate::theme::Theme;
 use crate::util::*;
 
-const PANEL_WIDTH: i32 = 640;
-const PANEL_MAX_HEIGHT: i32 = 560;
+const PANEL_WIDTH: i32 = 600;
+const PANEL_MAX_HEIGHT: i32 = 520;
 const PANEL_MIN_HEIGHT: i32 = 180;
-const HEADER_H: i32 = 62;
+const HEADER_H: i32 = 58;
 const FOOTER_H: i32 = 34;
-const ROW_H: i32 = 46;
-const HEADING_H: i32 = 28;
+const ROW_H: i32 = 44;
+const HEADING_H: i32 = 26;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const MAX_FILES: usize = 8;
 const FILE_BUDGET: usize = 4000;
@@ -73,22 +73,24 @@ const SETTINGS: &[(&str, &str, &str)] = &[
 
 /// Instant Ferrum suite & system commands searchable right from Win+S.
 const COMMANDS: &[(&str, &str, &str, &str)] = &[
-    ("ferrum files", "Ferrum Files", "Open File Explorer", "__FERRUM_FILES__"),
-    ("file explorer", "Ferrum Files", "Open File Explorer", "__FERRUM_FILES__"),
-    ("ferrum tasks", "Ferrum Tasks", "Open Task Manager", "__FERRUM_TASKS__"),
-    ("task manager", "Ferrum Tasks", "Open Task Manager", "__FERRUM_TASKS__"),
-    ("ferrum cleaner", "Ferrum Cleaner", "Clean temp & cache files", "__FERRUM_CLEANER__"),
-    ("disk cleaner", "Ferrum Cleaner", "Clean temp & cache files", "__FERRUM_CLEANER__"),
-    ("screenshot", "Ferrum Snip", "Capture region (Win+Shift+S)", "__FERRUM_SNIP__"),
-    ("snip", "Ferrum Snip", "Capture region (Win+Shift+S)", "__FERRUM_SNIP__"),
-    ("terminal", "Terminal", "Open Windows Terminal", "wt.exe"),
-    ("powershell", "PowerShell", "Open PowerShell", "powershell.exe"),
-    ("cmd", "Command Prompt", "Open cmd.exe", "cmd.exe"),
-    ("control panel", "Control Panel", "Classic Windows settings", "control.exe"),
-    ("recycle bin", "Recycle Bin", "Open deleted items", "shell:RecycleBinFolder"),
-    ("lock", "Lock PC", "Lock Windows session", "__LOCK__"),
-    ("restart", "Restart PC", "Reboot computer", "__RESTART__"),
-    ("shutdown", "Shut down PC", "Power off computer", "__SHUTDOWN__"),
+    ("glass studio", "Glass Studio", "System App", "__GLASS_STUDIO__"),
+    ("settings", "Glass Studio", "System App", "__GLASS_STUDIO__"),
+    ("ferrum files", "Glass Explorer", "System App", "__FERRUM_FILES__"),
+    ("file explorer", "Glass Explorer", "System App", "__FERRUM_FILES__"),
+    ("ferrum tasks", "Ferrum Tasks", "System App", "__FERRUM_TASKS__"),
+    ("task manager", "Ferrum Tasks", "System App", "__FERRUM_TASKS__"),
+    ("ferrum cleaner", "Ferrum Cleaner", "Command", "__FERRUM_CLEANER__"),
+    ("disk cleaner", "Ferrum Cleaner", "Command", "__FERRUM_CLEANER__"),
+    ("screenshot", "Ferrum Snip", "Command", "__FERRUM_SNIP__"),
+    ("snip", "Ferrum Snip", "Command", "__FERRUM_SNIP__"),
+    ("terminal", "Lumina Terminal", "System App", "wt.exe"),
+    ("powershell", "PowerShell", "System App", "powershell.exe"),
+    ("cmd", "Command Prompt", "System App", "cmd.exe"),
+    ("control panel", "Control Panel", "System App", "control.exe"),
+    ("recycle bin", "Recycle Bin", "System App", "shell:RecycleBinFolder"),
+    ("lock", "Lock PC", "Command", "__LOCK__"),
+    ("restart", "Restart PC", "Command", "__RESTART__"),
+    ("shutdown", "Shut down PC", "Command", "__SHUTDOWN__"),
 ];
 
 fn looks_like_url(q: &str) -> Option<String> {
@@ -371,12 +373,12 @@ fn content_rect(width: i32, height: i32, scale: f64) -> RECT {
     }
 }
 
-fn rows_height(rows: &[Row], scale: f64) -> i32 {
+fn rows_height(rows: &[Row], scale: f64, show_headings: bool) -> i32 {
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
     let mut total = px(8) + px(8);
     let mut last = 255u8;
     for row in rows {
-        if row.section != last {
+        if show_headings && row.section != last {
             total += px(HEADING_H);
             last = row.section;
         }
@@ -385,18 +387,18 @@ fn rows_height(rows: &[Row], scale: f64) -> i32 {
     total
 }
 
-fn max_scroll(rows: &[Row], content: &RECT, scale: f64) -> i32 {
-    (rows_height(rows, scale) - (content.bottom - content.top)).max(0)
+fn max_scroll(rows: &[Row], content: &RECT, scale: f64, show_headings: bool) -> i32 {
+    (rows_height(rows, scale, show_headings) - (content.bottom - content.top)).max(0)
 }
 
-fn layout_rows(rows: &[Row], content: &RECT, scroll: i32, scale: f64) -> Vec<RowGeom> {
+fn layout_rows(rows: &[Row], content: &RECT, scroll: i32, scale: f64, show_headings: bool) -> Vec<RowGeom> {
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
     let mut out = Vec::with_capacity(rows.len());
     let mut y = content.top + px(8) - scroll;
     let mut last = 255u8;
     for row in rows {
         let mut heading = None;
-        if row.section != last {
+        if show_headings && row.section != last {
             heading = Some(row.section);
             y += px(HEADING_H);
             last = row.section;
@@ -413,9 +415,9 @@ fn layout_rows(rows: &[Row], content: &RECT, scroll: i32, scale: f64) -> Vec<Row
     out
 }
 
-fn panel_height(rows: &[Row], scale: f64) -> i32 {
+fn panel_height(rows: &[Row], scale: f64, show_headings: bool) -> i32 {
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
-    px(HEADER_H) + rows_height(rows, scale) + px(FOOTER_H)
+    px(HEADER_H) + rows_height(rows, scale, show_headings) + px(FOOTER_H)
 }
 
 /// Size and place the panel above the Search button, growing and shrinking
@@ -433,8 +435,9 @@ unsafe fn apply_geometry(st: &mut AppState) {
     let work = st.bars[bar_index].rc_work;
 
     let width = px(PANEL_WIDTH);
+    let show_headings = !(st.island_mode && st.search.query.trim().is_empty());
     let avail = (bar_rect.top - work.top - px(10)).max(px(PANEL_MIN_HEIGHT));
-    let height = panel_height(&rows, scale)
+    let height = panel_height(&rows, scale, show_headings)
         .max(px(PANEL_MIN_HEIGHT))
         .min(px(PANEL_MAX_HEIGHT))
         .min(avail);
@@ -552,6 +555,23 @@ unsafe fn build_rows(st: &mut AppState) -> Vec<Row> {
     let q = st.search.query.trim().to_lowercase();
     let mut rows: Vec<Row> = Vec::new();
     if q.is_empty() {
+        if st.island_mode {
+            // Compact Lumina 11 Command Palette default actions (matches reference)
+            for (target, label, sub) in [
+                ("__GLASS_STUDIO__", "Glass Studio", "System App"),
+                ("wt.exe", "Lumina Terminal", "System App"),
+                ("__FERRUM_FILES__", "Glass Explorer", "System App"),
+                ("__FERRUM_SNIP__", "Ferrum Snip", "Command"),
+            ] {
+                rows.push(Row {
+                    kind: Kind::Setting(target),
+                    label: label.to_string(),
+                    sub: sub.to_string(),
+                    section: 0,
+                });
+            }
+            return rows;
+        }
         for app_idx in 0..st.start.apps.len().min(6) {
             let app = &st.start.apps[app_idx];
             rows.push(Row {
@@ -750,6 +770,12 @@ unsafe fn activate(st: &mut AppState, row: &Row) -> SearchAction {
             let uri = uri.to_string();
             hide(st);
             match uri.as_str() {
+                "__GLASS_STUDIO__" => std::env::current_exe()
+                    .ok()
+                    .and_then(|e| e.parent().map(|d| d.join("winrust-settings.exe")))
+                    .filter(|e| e.exists())
+                    .map(|p| SearchAction::Launch(p.to_string_lossy().to_string()))
+                    .unwrap_or(SearchAction::Launch("ms-settings:personalization".to_string())),
                 "__FERRUM_SNIP__" => {
                     let ctrl = FindWindowW(wide("TaskbarRustController").as_ptr(), null_mut());
                     if !ctrl.is_null() {
@@ -864,9 +890,10 @@ unsafe fn ensure_selected_visible(st: &mut AppState, rows: &[Row], scale: f64) {
     GetClientRect(hwnd, &mut client);
     let content = content_rect(client.right - client.left, client.bottom - client.top, scale);
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
-    let max = max_scroll(rows, &content, scale);
+    let show_headings = !(st.island_mode && st.search.query.trim().is_empty());
+    let max = max_scroll(rows, &content, scale, show_headings);
     for _ in 0..4 {
-        let geoms = layout_rows(rows, &content, st.search.scroll, scale);
+        let geoms = layout_rows(rows, &content, st.search.scroll, scale, show_headings);
         let Some(g) = geoms.get(st.search.selected.max(0) as usize) else {
             return;
         };
@@ -893,8 +920,9 @@ unsafe fn on_mouse_move(st: &mut AppState, x: i32, y: i32) {
     GetClientRect(hwnd, &mut client);
     let scale = scale_of(st);
     let content = content_rect(client.right, client.bottom, scale);
+    let show_headings = !(st.island_mode && st.search.query.trim().is_empty());
     let rows = build_rows(st);
-    let geoms = layout_rows(&rows, &content, st.search.scroll, scale);
+    let geoms = layout_rows(&rows, &content, st.search.scroll, scale, show_headings);
     let mut hit = -1;
     for (i, g) in geoms.iter().enumerate() {
         if point_in(&g.rect, x, y) {
@@ -920,8 +948,9 @@ unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> SearchAction {
     GetClientRect(hwnd, &mut client);
     let scale = scale_of(st);
     let content = content_rect(client.right, client.bottom, scale);
+    let show_headings = !(st.island_mode && st.search.query.trim().is_empty());
     let rows = build_rows(st);
-    let geoms = layout_rows(&rows, &content, st.search.scroll, scale);
+    let geoms = layout_rows(&rows, &content, st.search.scroll, scale, show_headings);
     for (i, g) in geoms.iter().enumerate() {
         if point_in(&g.rect, x, y) {
             if let Some(row) = rows.get(i) {
@@ -941,8 +970,9 @@ unsafe fn on_wheel(st: &mut AppState, delta: i32) {
     GetClientRect(hwnd, &mut client);
     let scale = scale_of(st);
     let content = content_rect(client.right, client.bottom, scale);
+    let show_headings = !(st.island_mode && st.search.query.trim().is_empty());
     let rows = build_rows(st);
-    let max = max_scroll(&rows, &content, scale);
+    let max = max_scroll(&rows, &content, scale, show_headings);
     let step = (ROW_H as f64 * scale).round().max(1.0) as i32;
     let steps = if delta > 0 {
         (delta + 119) / 120
@@ -1245,10 +1275,11 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
 
     let rows = build_rows(st);
     let q_empty = st.search.query.trim().is_empty();
-    let max = max_scroll(&rows, &content, scale);
+    let show_headings = !(st.island_mode && q_empty);
+    let max = max_scroll(&rows, &content, scale, show_headings);
     let scroll = st.search.scroll.clamp(0, max);
     st.search.scroll = scroll;
-    let geoms = layout_rows(&rows, &content, scroll, scale);
+    let geoms = layout_rows(&rows, &content, scroll, scale, show_headings);
 
     let Some(mut canvas) = Canvas::new(width, height) else {
         EndPaint(hwnd, &ps);
@@ -1266,23 +1297,23 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let is_lumina = st.island_mode;
     let corner_r = if is_lumina { px(16) } else { px(8) };
 
-    // Panel background: Lumina 11 glass_elevated (#181E2C) with specular rim.
+    // Panel background: Lumina 11 refractive translucent glass (#181E2C) with specular rim.
     if is_lumina {
-        let bg = rgb(24, 30, 44);
-        canvas.paint_acrylic_panel(hwnd, &client, corner_r, 0.84, 0.90);
-        canvas.blend_round_rect(&client, corner_r, bg, 0.72);
+        let bg = rgb(22, 28, 42);
+        canvas.paint_acrylic_panel(hwnd, &client, corner_r, 0.56, 0.68);
+        canvas.blend_round_rect(&client, corner_r, bg, 0.24);
         // Subtle luminous top rim highlight
         canvas.blend_hline(
             corner_r,
             width - corner_r,
             px(1),
             rgb(255, 255, 255),
-            0.30,
+            0.34,
         );
         // Soft top-edge cyan tint sheen
         let top_glow = RECT { left: px(2), top: px(1), right: width - px(2), bottom: px(3) };
-        canvas.blend_round_rect(&top_glow, px(2), rgb(96, 165, 250), 0.16);
-        canvas.stroke_round_rect_aa(&client, corner_r, rgb(255, 255, 255), 0.20);
+        canvas.blend_round_rect(&top_glow, px(2), rgb(96, 165, 250), 0.18);
+        canvas.stroke_round_rect_aa(&client, corner_r, rgb(255, 255, 255), 0.22);
         // Subtle divider below header
         canvas.blend_hline(px(14), width - px(14), px(HEADER_H) - px(1), rgb(255, 255, 255), 0.10);
     } else {
@@ -1337,6 +1368,18 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         bottom: field.bottom,
     };
     if st.search.query.is_empty() {
+        if is_lumina {
+            let caret_brush = CreateSolidBrush(rgb(96, 165, 250));
+            let caret = RECT {
+                left: text_left,
+                top: field.top + px(9),
+                right: text_left + px(2).max(1),
+                bottom: field.bottom - px(9),
+            };
+            FillRect(dc, &caret, caret_brush);
+            DeleteObject(caret_brush as HGDIOBJ);
+            tr.left += px(5);
+        }
         draw_text_flags(
             dc,
             if is_lumina {

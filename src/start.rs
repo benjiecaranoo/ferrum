@@ -34,12 +34,12 @@ use crate::util::*;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
-const PANEL_WIDTH: i32 = 780;
-const PANEL_MAX_HEIGHT: i32 = 720;
+const PANEL_WIDTH: i32 = 580;
+const PANEL_MAX_HEIGHT: i32 = 556;
 
 /// Top of the Recommended grid, and the height of one of its rows.
-const REC_TOP: i32 = 390;
-const REC_ROW_H: i32 = 53;
+const REC_TOP: i32 = 342;
+const REC_ROW_H: i32 = 52;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -394,22 +394,17 @@ fn rec_row_count() -> i32 {
     }
 }
 
-/// The Recommended grid contents, three columns wide. The first row holds
-/// recently added apps, the second recently opened documents, and the extra
-/// rows shown when the section is expanded hold further apps.
+/// The Recommended grid contents, two columns wide (matches Lumina 11 spec).
 fn rec_items(st: &AppState, rows: i32) -> Vec<Option<RecItem>> {
-    let mut out: Vec<Option<RecItem>> = Vec::with_capacity((rows * 3) as usize);
-    for slot in 0..(rows * 3) as usize {
-        // The second row holds the recently opened documents; every other
-        // row holds apps that follow the pinned ones.
-        if (3..6).contains(&slot) {
-            let col = slot - 3;
-            if recent_file_at(col).is_some() {
-                out.push(Some(RecItem::Recent(col)));
+    let mut out: Vec<Option<RecItem>> = Vec::with_capacity((rows * 2) as usize);
+    for slot in 0..(rows * 2) as usize {
+        if slot < 3 {
+            if recent_file_at(slot).is_some() {
+                out.push(Some(RecItem::Recent(slot)));
                 continue;
             }
         }
-        let idx = 18 + slot;
+        let idx = 12 + slot;
         if idx < st.start.apps.len() {
             out.push(Some(RecItem::App(idx)));
         } else {
@@ -464,25 +459,25 @@ fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
         right: margin + px(28),
         bottom: px(58),
     };
-    let pad = px(8);
+    let pad = px(6);
     let grid_cols = 6;
     let content = RECT {
-        left: px(24),
+        left: px(22),
         top: px(102),
-        right: width - px(24),
-        bottom: px(352),
+        right: width - px(22),
+        bottom: px(296),
     };
     let rec_heading = RECT {
         left: margin,
-        top: px(360),
+        top: px(312),
         right: width - margin,
-        bottom: px(384),
+        bottom: px(336),
     };
     let rec_more_btn = RECT {
         left: width - margin - px(92),
-        top: px(358),
+        top: px(310),
         right: width - margin,
-        bottom: px(386),
+        bottom: px(338),
     };
     // The Recommended grid grows from two rows to four when "More >" is
     // clicked, so its height follows the row count; on a short panel the
@@ -776,19 +771,19 @@ fn hit(lay: &Layout, st: &AppState, x: i32, y: i32) -> i32 {
     let count = match_count(st);
     match view_mode(st) {
         ViewMode::Grid => {
-            let pinned_count = count.min(18);
+            let pinned_count = count.min(12);
             if let Some(pos) = item_at(lay, st, x, y, pinned_count) {
                 return pos as i32;
             }
-            // Recommended grid: three columns of apps and recent documents.
+            // Recommended grid: two columns of apps and recent documents.
             if point_in(&lay.rec_content, x, y) {
-                let rec_w = (lay.rec_content.right - lay.rec_content.left) / 3;
+                let rec_w = (lay.rec_content.right - lay.rec_content.left) / 2;
                 let rec_h = (lay.rec_content.bottom - lay.rec_content.top) / lay.rec_rows.max(1);
                 if rec_w > 0 && rec_h > 0 {
                     let col = (x - lay.rec_content.left) / rec_w;
                     let row = (y - lay.rec_content.top) / rec_h;
-                    if (0..3).contains(&col) && (0..lay.rec_rows).contains(&row) {
-                        let slot = (row * 3 + col) as usize;
+                    if (0..2).contains(&col) && (0..lay.rec_rows).contains(&row) {
+                        let slot = (row * 2 + col) as usize;
                         let items = rec_items(st, lay.rec_rows);
                         match items.get(slot).copied().flatten() {
                             Some(RecItem::App(idx)) => return HOVER_REC_BASE + idx as i32,
@@ -1944,18 +1939,18 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let is_lumina = st.island_mode;
     let panel_r = if is_lumina { px(18) } else { px(10) };
 
-    // Frosted-glass backdrop: Lumina 11 glass_elevated (#181E2C) with specular rim.
+    // Frosted-glass backdrop: Lumina 11 refractive translucent glass (#181E2C) with specular rim.
     if is_lumina {
-        canvas.paint_acrylic_panel(hwnd, &client, panel_r, 0.80, 0.86);
-        canvas.blend_round_rect(&client, panel_r, rgb(24, 30, 44), 0.72);
+        canvas.paint_acrylic_panel(hwnd, &client, panel_r, 0.56, 0.68);
+        canvas.blend_round_rect(&client, panel_r, rgb(22, 28, 42), 0.24);
         canvas.blend_hline(
             panel_r,
             width - panel_r,
             px(1),
             rgb(255, 255, 255),
-            0.28,
+            0.32,
         );
-        canvas.stroke_round_rect_aa(&client, panel_r, rgb(255, 255, 255), 0.18);
+        canvas.stroke_round_rect_aa(&client, panel_r, rgb(255, 255, 255), 0.20);
     } else {
         canvas.paint_acrylic_panel(hwnd, &client, panel_r, 0.72, 0.80);
     }
@@ -2153,7 +2148,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         );
         match mode {
             ViewMode::Grid => {
-                let pinned_count = st.start.apps.len().min(18);
+                let pinned_count = st.start.apps.len().min(12);
                 let rows = (pinned_count as i32 + lay.grid_cols - 1) / lay.grid_cols;
                 for row in 0..rows {
                     for col in 0..lay.grid_cols {
@@ -2456,9 +2451,9 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         RestoreDC(dc, saved);
     }
 
-    // Recommended section: a 3-column grid of apps and recent documents,
+    // Recommended section: a 2-column grid of apps and recent documents,
     // with a "More >" / "Less <" toggle in its header.
-    if mode == ViewMode::Grid && (st.start.apps.len() > 18 || recent_file_at(0).is_some()) {
+    if mode == ViewMode::Grid && (st.start.apps.len() > 12 || recent_file_at(0).is_some()) {
         let mut rh = lay.rec_heading;
         draw_text_flags(
             dc,
@@ -2495,15 +2490,15 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             if expanded { 2 } else { 1 },
         );
 
-        let rec_w = (lay.rec_content.right - lay.rec_content.left) / 3;
+        let rec_w = (lay.rec_content.right - lay.rec_content.left) / 2;
         let rec_h = (lay.rec_content.bottom - lay.rec_content.top) / lay.rec_rows.max(1);
         let items = rec_items(st, lay.rec_rows);
         for (slot, item) in items.iter().enumerate() {
             let Some(item) = *item else {
                 continue;
             };
-            let col_i = (slot % 3) as i32;
-            let row_i = (slot / 3) as i32;
+            let col_i = (slot % 2) as i32;
+            let row_i = (slot / 2) as i32;
             let cell = RECT {
                 left: lay.rec_content.left + col_i * rec_w,
                 top: lay.rec_content.top + row_i * rec_h + px(2),
