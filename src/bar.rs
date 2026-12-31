@@ -1549,18 +1549,11 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 continue;
             }
             canvas.blend_round_rect(isl, rad, bg_col, if is_h { 0.72 } else { 0.62 });
-            canvas.blend_hline(
-                isl.left + rad,
-                isl.right - rad,
-                isl.top + px(1),
-                rgb(255, 255, 255),
-                if is_h { 0.32 } else { 0.24 },
-            );
             canvas.stroke_round_rect_aa(
                 isl,
                 rad,
                 rgb(255, 255, 255),
-                if is_h { 0.28 } else { 0.18 },
+                if is_h { 0.30 } else { 0.20 },
             );
         }
         // Subtle 1px vertical divider between Task View and App Icons

@@ -1944,13 +1944,6 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     if is_lumina {
         canvas.paint_acrylic_panel(hwnd, &client, panel_r, 0.56, 0.68);
         canvas.blend_round_rect(&client, 0, rgb(22, 28, 42), 0.24);
-        canvas.blend_hline(
-            panel_r,
-            width - panel_r,
-            px(1),
-            rgb(255, 255, 255),
-            0.28,
-        );
     } else {
         canvas.paint_acrylic_panel(hwnd, &client, panel_r, 0.72, 0.80);
     }

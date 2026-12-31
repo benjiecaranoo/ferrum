@@ -1321,14 +1321,6 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         let bg = rgb(22, 28, 42);
         canvas.paint_acrylic_panel(hwnd, &client, corner_r, 0.56, 0.68);
         canvas.blend_round_rect(&client, 0, bg, 0.24);
-        // Subtle luminous top rim highlight (inset past 8px DWM corners)
-        canvas.blend_hline(
-            corner_r,
-            width - corner_r,
-            px(1),
-            rgb(255, 255, 255),
-            0.30,
-        );
         // Subtle divider below header
         canvas.blend_hline(px(14), width - px(14), px(HEADER_H) - px(1), rgb(255, 255, 255), 0.10);
     } else {
@@ -1463,22 +1455,8 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         let is_selected = i as i32 == st.search.selected;
         let is_hover = i as i32 == st.search.hover;
         if is_selected && is_lumina {
-            // Luminous glowing sky-blue / cyan selection pill + crisp border
-            canvas.blend_round_rect(&g.rect, px(10), rgb(56, 189, 248), 0.16);
-            let inner = RECT {
-                left: g.rect.left + px(1),
-                top: g.rect.top + px(1),
-                right: g.rect.right - px(1),
-                bottom: g.rect.bottom - px(1),
-            };
-            canvas.blend_round_rect(&inner, px(9), rgb(96, 165, 250), 0.10);
-            canvas.blend_hline(
-                g.rect.left + px(14),
-                g.rect.right - px(14),
-                g.rect.top + px(1),
-                rgb(186, 230, 253),
-                0.35,
-            );
+            // Luminous glowing sky-blue / cyan selection pill + single crisp border
+            canvas.blend_round_rect(&g.rect, px(10), rgb(56, 189, 248), 0.18);
             canvas.stroke_round_rect_aa(&g.rect, px(10), rgb(96, 165, 250), 0.72);
         } else if is_selected || is_hover {
             if is_lumina {
