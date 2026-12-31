@@ -34,6 +34,7 @@ mod taskview;
 mod theme;
 mod tray;
 mod util;
+mod menubar;
 mod widgets;
 mod winkey;
 
@@ -1456,9 +1457,14 @@ fn main() {
         let tray_hwnd = null_mut();
         let taskview_hwnd = taskview::create(hinstance);
         let widgets_hwnd = widgets::create(hinstance);
+        let menubar_hwnd = menubar::create(hinstance);
         let search_hwnd = search::create(hinstance);
         let _osd_hwnd = osd::create(hinstance);
         with_state(|st| {
+            st.menubar.hwnd = menubar_hwnd;
+            if st.menubar_mode {
+                menubar::set_visible(st, true);
+            }
             bar::sync_work_area(st);
             if let Some(primary) = st.bars.first() {
                 extern "system" {

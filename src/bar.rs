@@ -51,6 +51,7 @@ const MENU_RIM_RUST: u32 = 17;
 const MENU_RIM_ICE: u32 = 18;
 const MENU_RIM_GOLD: u32 = 19;
 const MENU_RIM_EMERALD: u32 = 20;
+const MENU_MAC_MODE: u32 = 21;
 
 // Start button (Win+X) Power User menu IDs.
 const WX_TERMINAL: u32 = 101;
@@ -714,8 +715,11 @@ pub unsafe fn sync_work_area(st: &AppState) {
     };
     let h = (bar.rc_shown.bottom - bar.rc_shown.top).max(0);
     let mut wa = bar.rc_monitor;
+    if st.menubar_mode {
+        wa.top = bar.rc_monitor.top + crate::menubar::BAR_H;
+    }
     if !st.autohide {
-        wa.bottom = (bar.rc_monitor.bottom - h).max(bar.rc_monitor.top + 100);
+        wa.bottom = (bar.rc_monitor.bottom - h).max(wa.top + 100);
     }
     let mut cur: RECT = std::mem::zeroed();
     if SystemParametersInfoW(
@@ -1101,23 +1105,31 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
     );
 
     let island_mode = crate::state::try_with_state(|st| st.island_mode).unwrap_or(false);
+    let menubar_mode = crate::state::try_with_state(|st| st.menubar_mode).unwrap_or(false);
     let theme_menu = CreatePopupMenu();
     if !theme_menu.is_null() {
-        let classic_flags = MF_STRING | if !island_mode && !dock_mode { MF_CHECKED } else { 0 };
+        let classic_flags = MF_STRING | if !island_mode && !dock_mode && !menubar_mode { MF_CHECKED } else { 0 };
         AppendMenuW(
             theme_menu,
             classic_flags,
             MENU_CLASSIC_MODE as usize,
             wide("Classic Windows 11").as_ptr(),
         );
-        let dock_flags = MF_STRING | if dock_mode && !island_mode { MF_CHECKED } else { 0 };
+        let dock_flags = MF_STRING | if dock_mode && !island_mode && !menubar_mode { MF_CHECKED } else { 0 };
         AppendMenuW(
             theme_menu,
             dock_flags,
             MENU_DOCK_MODE as usize,
             wide("macOS Floating Dock").as_ptr(),
         );
-        let island_flags = MF_STRING | if island_mode { MF_CHECKED } else { 0 };
+        let mac_flags = MF_STRING | if menubar_mode { MF_CHECKED } else { 0 };
+        AppendMenuW(
+            theme_menu,
+            mac_flags,
+            MENU_MAC_MODE as usize,
+            wide("macOS Mode (Top Bar + Dock)").as_ptr(),
+        );
+        let island_flags = MF_STRING | if island_mode && !menubar_mode { MF_CHECKED } else { 0 };
         AppendMenuW(
             theme_menu,
             island_flags,
@@ -1179,6 +1191,9 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
             crate::state::with_state(|st| {
                 st.island_mode = false;
                 st.dock_mode = false;
+                st.menubar_mode = false;
+                crate::menubar::set_visible(st, false);
+                sync_work_area(st);
                 st.save_settings();
             });
             true
@@ -1187,6 +1202,9 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
             crate::state::with_state(|st| {
                 st.island_mode = true;
                 st.dock_mode = false;
+                st.menubar_mode = false;
+                crate::menubar::set_visible(st, false);
+                sync_work_area(st);
                 st.save_settings();
             });
             true
@@ -1195,6 +1213,20 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
             crate::state::with_state(|st| {
                 st.island_mode = false;
                 st.dock_mode = true;
+                st.menubar_mode = false;
+                crate::menubar::set_visible(st, false);
+                sync_work_area(st);
+                st.save_settings();
+            });
+            true
+        }
+        MENU_MAC_MODE => {
+            crate::state::with_state(|st| {
+                st.island_mode = false;
+                st.dock_mode = true;
+                st.menubar_mode = true;
+                crate::menubar::set_visible(st, true);
+                sync_work_area(st);
                 st.save_settings();
             });
             true
@@ -1667,12 +1699,15 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             let cx = (rect.left + rect.right) / 2;
             if island_mode {
                 let dot_y = dock_pill.bottom - px(5);
-                let (dot_w, dot_col) = if entry.focused {
+                let (dot_w, dot_col) = if st.menubar_mode {
+                    // Authentic macOS glowing circular dot beneath running apps.
+                    (px(4).max(4), if entry.focused { th.accent_highlight } else { th.indicator_dim })
+                } else if entry.focused {
                     (px(18), th.accent_highlight)
                 } else {
                     (px(6), th.indicator_dim)
                 };
-                let dot_h = px(3).max(2);
+                let dot_h = if st.menubar_mode { dot_w } else { px(3).max(2) };
                 if entry.focused {
                     // Soft ambient glow halo behind the active pill
                     canvas.blend_round_rect(

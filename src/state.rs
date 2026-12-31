@@ -382,6 +382,7 @@ pub struct AppState {
     pub start: StartMenu,
     pub search: SearchPanel,
     pub widgets: WidgetsPanel,
+    pub menubar: crate::menubar::MenuBarState,
     pub quick: Quick,
     pub jump: Jump,
     pub tray: TrayFlyout,
@@ -420,6 +421,7 @@ pub struct AppState {
     pub dock_mode: bool,
     /// Ferrum Triple-Island floating glass bar (overrides dock_mode when true).
     pub island_mode: bool,
+    pub menubar_mode: bool,
     /// Bitmask of the bar-anchored panels that were open on the last tick, so
     /// the bar repaints its active-button highlights when one opens or closes.
     pub panel_mask: u32,
@@ -565,6 +567,16 @@ thread_local! {
             return_to: std::ptr::null_mut(),
             backdrop: None,
         },
+        menubar: crate::menubar::MenuBarState {
+            hwnd: std::ptr::null_mut(),
+            visible: false,
+            hover: 0,
+            active_app: String::new(),
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: crate::menubar::BAR_H,
+        },
         taskview_activate: None,
         tray_toggle: None,
         inline_tray: Vec::new(),
@@ -580,6 +592,7 @@ thread_local! {
         show_widgets: false,
         dock_mode: true,
         island_mode: true,
+        menubar_mode: false,
         panel_mask: 0,
     });
 }
@@ -676,6 +689,9 @@ impl AppState {
                 if let Some(v) = line.strip_prefix("island=") {
                     self.island_mode = v.trim() != "0";
                 }
+                if let Some(v) = line.strip_prefix("menubar=") {
+                    self.menubar_mode = v.trim() == "1";
+                }
             }
         }
     }
@@ -705,7 +721,7 @@ impl AppState {
         let _ = std::fs::write(
             self.settings_path(),
             format!(
-                "dnd={}\nautohide={}\nalign={}\nsearch={}\ntaskview={}\nwidgets={}\ndock={}\nisland={}\nrim={}\n",
+                "dnd={}\nautohide={}\nalign={}\nsearch={}\ntaskview={}\nwidgets={}\ndock={}\nisland={}\nmenubar={}\nrim={}\n",
                 if self.flyout.dnd { 1 } else { 0 },
                 if self.autohide { 1 } else { 0 },
                 if self.align_left {
@@ -720,6 +736,7 @@ impl AppState {
                 if self.show_widgets { 1 } else { 0 },
                 if self.dock_mode { 1 } else { 0 },
                 if self.island_mode { 1 } else { 0 },
+                if self.menubar_mode { 1 } else { 0 },
                 rim,
             ),
         );

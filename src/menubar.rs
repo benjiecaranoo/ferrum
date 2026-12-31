@@ -1,0 +1,477 @@
+//! macOS-style Top Menu Bar (`28px` translucent frosted glass strip across the
+//! top of the primary monitor):
+//!   Left:  Ferrum menu (`About`, `Settings`, `Store`, `Sleep`, `Restart`, `Shut Down`, `Lock`),
+//!          live bold Active App Name, subtle `File  Edit  View  Window  Help`
+//!   Right: Control Center toggle (Quick Settings), Spotlight toggle (Search),
+//!          live macOS-format date & clock (`Thu Dec 31  11:26 AM`).
+
+use std::ptr::null_mut;
+
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use crate::canvas::Canvas;
+use crate::state::{try_with_state, AppState};
+use crate::util::*;
+
+pub const BAR_H: i32 = 28;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const TIMER_TICK: usize = 0x99;
+
+const HOV_NONE: i32 = 0;
+const HOV_LOGO: i32 = 1;
+const HOV_CONTROL: i32 = 2;
+const HOV_SPOTLIGHT: i32 = 3;
+const HOV_CLOCK: i32 = 4;
+
+pub struct MenuBarState {
+    pub hwnd: HWND,
+    pub visible: bool,
+    pub hover: i32,
+    pub active_app: String,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Default for MenuBarState {
+    fn default() -> Self {
+        Self {
+            hwnd: null_mut(),
+            visible: false,
+            hover: HOV_NONE,
+            active_app: "Finder".to_string(),
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: BAR_H,
+        }
+    }
+}
+
+pub unsafe fn create(hinstance: HINSTANCE) -> HWND {
+    let cls = wide("FerrumMacMenuBar");
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(wnd_proc),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: hinstance,
+        hIcon: null_mut(),
+        hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+        hbrBackground: null_mut(),
+        lpszMenuName: null_mut(),
+        lpszClassName: cls.as_ptr(),
+        hIconSm: null_mut(),
+    };
+    RegisterClassExW(&wc);
+
+    let sx = GetSystemMetrics(SM_CXSCREEN).max(640);
+    let hwnd = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE,
+        cls.as_ptr(),
+        wide("Ferrum Menu Bar").as_ptr(),
+        WS_POPUP,
+        0,
+        0,
+        sx,
+        BAR_H,
+        null_mut(),
+        null_mut(),
+        hinstance,
+        null_mut(),
+    );
+    if !hwnd.is_null() {
+        SetTimer(hwnd, TIMER_TICK, 1000, None);
+    }
+    hwnd
+}
+
+pub fn set_visible(st: &mut AppState, show: bool) {
+    let hwnd = st.menubar.hwnd;
+    if hwnd.is_null() {
+        return;
+    }
+    st.menubar.visible = show;
+    unsafe {
+        if show {
+            let sx = GetSystemMetrics(SM_CXSCREEN).max(640);
+            st.menubar.x = 0;
+            st.menubar.y = 0;
+            st.menubar.w = sx;
+            st.menubar.h = BAR_H;
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                sx,
+                BAR_H,
+                SWP_SHOWWINDOW | SWP_NOACTIVATE,
+            );
+            paint(st);
+        } else {
+            ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+pub fn update_active_app(st: &mut AppState) -> bool {
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_null() {
+        return false;
+    }
+    let next = st
+        .tasks
+        .iter()
+        .find(|t| t.hwnd == fg)
+        .and_then(|t| {
+            std::path::Path::new(&t.path)
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+        })
+        .map(|s| match s.to_ascii_lowercase().as_str() {
+            "winrust-explorer" | "explorer" => "Finder".to_string(),
+            "winrust-settings" => "System Settings".to_string(),
+            "winrust-store" => "App Store".to_string(),
+            "winrust-taskmgr" => "Activity Monitor".to_string(),
+            "winrust-notepad" => "Notes".to_string(),
+            "winrust-viewer" => "Photos".to_string(),
+            "winrust-calc" => "Calculator".to_string(),
+            "winrust-clock" => "Clock".to_string(),
+            "winrust-cleaner" => "Cleaner".to_string(),
+            "msedge" => "Microsoft Edge".to_string(),
+            "chrome" => "Chrome".to_string(),
+            "brave" => "Brave".to_string(),
+            _ => s,
+        })
+        .unwrap_or_else(|| "Finder".to_string());
+    if st.menubar.active_app != next {
+        st.menubar.active_app = next;
+        true
+    } else {
+        false
+    }
+}
+
+fn right_rects(w: i32) -> (RECT, RECT, RECT) {
+    let clock = RECT { left: w - 156, top: 2, right: w - 8, bottom: BAR_H - 2 };
+    let spotlight = RECT { left: w - 190, top: 2, right: w - 160, bottom: BAR_H - 2 };
+    let control = RECT { left: w - 224, top: 2, right: w - 194, bottom: BAR_H - 2 };
+    (control, spotlight, clock)
+}
+
+fn hit_test(w: i32, x: i32, y: i32) -> i32 {
+    if y < 0 || y >= BAR_H {
+        return HOV_NONE;
+    }
+    if x >= 6 && x < 42 {
+        return HOV_LOGO;
+    }
+    let (control, spotlight, clock) = right_rects(w);
+    if x >= clock.left && x < clock.right {
+        return HOV_CLOCK;
+    }
+    if x >= spotlight.left && x < spotlight.right {
+        return HOV_SPOTLIGHT;
+    }
+    if x >= control.left && x < control.right {
+        return HOV_CONTROL;
+    }
+    HOV_NONE
+}
+
+fn format_mac_clock() -> String {
+    unsafe {
+        let mut now: SYSTEMTIME = std::mem::zeroed();
+        GetLocalTime(&mut now);
+        let wd = match now.wDayOfWeek {
+            0 => "Sun",
+            1 => "Mon",
+            2 => "Tue",
+            3 => "Wed",
+            4 => "Thu",
+            5 => "Fri",
+            _ => "Sat",
+        };
+        let mo = match now.wMonth {
+            1 => "Jan",
+            2 => "Feb",
+            3 => "Mar",
+            4 => "Apr",
+            5 => "May",
+            6 => "Jun",
+            7 => "Jul",
+            8 => "Aug",
+            9 => "Sep",
+            10 => "Oct",
+            11 => "Nov",
+            _ => "Dec",
+        };
+        let h24 = now.wHour;
+        let ampm = if h24 >= 12 { "PM" } else { "AM" };
+        let h12 = match h24 % 12 {
+            0 => 12,
+            h => h,
+        };
+        format!("{} {} {}  {}:{:02} {}", wd, mo, now.wDay, h12, now.wMinute, ampm)
+    }
+}
+
+unsafe fn make_font(px: i32, weight: i32, face: &str) -> HFONT {
+    CreateFontW(
+        -px,
+        0,
+        0,
+        0,
+        weight,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET as u32,
+        OUT_DEFAULT_PRECIS as u32,
+        CLIP_DEFAULT_PRECIS as u32,
+        6, // CLEARTYPE_NATURAL_QUALITY
+        DEFAULT_PITCH as u32,
+        wide(face).as_ptr(),
+    )
+}
+
+unsafe fn draw_txt(dc: HDC, text: &str, r: &RECT, font: HFONT, col: u32, flags: u32) {
+    let of = SelectObject(dc, font as HGDIOBJ);
+    SetTextColor(dc, col);
+    SetBkMode(dc, TRANSPARENT as i32);
+    let w = wide(text);
+    let mut rr = *r;
+    DrawTextW(dc, w.as_ptr(), w.len() as i32 - 1, &mut rr, flags | DT_NOPREFIX);
+    SelectObject(dc, of);
+}
+
+pub unsafe fn paint(st: &AppState) {
+    let hwnd = st.menubar.hwnd;
+    if hwnd.is_null() || !st.menubar.visible {
+        return;
+    }
+    let w = st.menubar.w.max(640);
+    let h = st.menubar.h.max(BAR_H);
+    let Some(mut canvas) = Canvas::new(w, h) else {
+        return;
+    };
+    let th = crate::theme::current();
+    let rc_pal = crate::theme::rim_colors();
+
+    // Translucent frosted glass background
+    let bg_tint = if th.light {
+        (244u8, 246u8, 250u8)
+    } else {
+        (20u8, 22u8, 28u8)
+    };
+    let alpha = if th.light { 0.80 } else { 0.72 };
+    if let Some(blurred) = crate::canvas::capture_blurred(0, 0, w, h, 14) {
+        canvas.blit_tinted(&blurred, bg_tint, alpha);
+    } else {
+        fill_panel(
+            canvas.dc,
+            &RECT { left: 0, top: 0, right: w, bottom: h },
+            rgb(bg_tint.0, bg_tint.1, bg_tint.2),
+        );
+    }
+    canvas.blend_hline(0, w, h - 1, rc_pal.rim, if th.light { 0.30 } else { 0.24 });
+
+    let f_logo = make_font(14, 700, "Segoe UI Variable Display");
+    let f_bold = make_font(13, 700, "Segoe UI Variable Text");
+    let f_ui = make_font(13, 400, "Segoe UI Variable Text");
+    let f_ic = make_font(13, 400, "Segoe Fluent Icons");
+
+    let hov_fill = if th.light { rgb(0, 0, 0) } else { rgb(255, 255, 255) };
+    let hov_a = if th.light { 0.08 } else { 0.14 };
+
+    // Left: Ferrum logo button
+    let logo_r = RECT { left: 8, top: 3, right: 40, bottom: h - 3 };
+    if st.menubar.hover == HOV_LOGO {
+        canvas.blend_round_rect(&logo_r, 5, hov_fill, hov_a);
+    }
+    draw_txt(canvas.dc, "F", &logo_r, f_logo, rc_pal.rim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+
+    // Active app name (bold) + subtle macOS menu hints
+    let app_r = RECT { left: 48, top: 0, right: 200, bottom: h };
+    draw_txt(
+        canvas.dc,
+        &st.menubar.active_app,
+        &app_r,
+        f_bold,
+        th.text,
+        DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+    );
+    let mut mx = 48 + (st.menubar.active_app.chars().count() as i32 * 8).clamp(50, 150) + 18;
+    for lbl in ["File", "Edit", "View", "Window", "Help"] {
+        let mw = lbl.len() as i32 * 8 + 14;
+        let mr = RECT { left: mx, top: 0, right: mx + mw, bottom: h };
+        draw_txt(canvas.dc, lbl, &mr, f_ui, th.text_secondary, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        mx += mw + 4;
+    }
+
+    // Right: Control Center, Spotlight, macOS Clock
+    let (control, spotlight, clock) = right_rects(w);
+    if st.menubar.hover == HOV_CONTROL {
+        canvas.blend_round_rect(&control, 5, hov_fill, hov_a);
+    }
+    draw_txt(canvas.dc, "\u{E713}", &control, f_ic, th.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+
+    if st.menubar.hover == HOV_SPOTLIGHT {
+        canvas.blend_round_rect(&spotlight, 5, hov_fill, hov_a);
+    }
+    draw_txt(canvas.dc, "\u{E721}", &spotlight, f_ic, th.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+
+    if st.menubar.hover == HOV_CLOCK {
+        canvas.blend_round_rect(&clock, 5, hov_fill, hov_a);
+    }
+    let clk = format_mac_clock();
+    draw_txt(canvas.dc, &clk, &clock, f_ui, th.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+
+    DeleteObject(f_logo as HGDIOBJ);
+    DeleteObject(f_bold as HGDIOBJ);
+    DeleteObject(f_ui as HGDIOBJ);
+    DeleteObject(f_ic as HGDIOBJ);
+
+    canvas.apply_shape(0, 240);
+    canvas.present(hwnd, 0, 0, 255);
+}
+
+unsafe fn show_ferrum_menu(owner: HWND) {
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+    AppendMenuW(menu, MF_STRING, 1, wide("About This PC").as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+    AppendMenuW(menu, MF_STRING, 2, wide("System Settings…").as_ptr());
+    AppendMenuW(menu, MF_STRING, 3, wide("Ferrum Store").as_ptr());
+    AppendMenuW(menu, MF_STRING, 4, wide("Activity Monitor").as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+    AppendMenuW(menu, MF_STRING, 5, wide("Sleep").as_ptr());
+    AppendMenuW(menu, MF_STRING, 6, wide("Restart…").as_ptr());
+    AppendMenuW(menu, MF_STRING, 7, wide("Shut Down…").as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+    AppendMenuW(menu, MF_STRING, 8, wide("Lock Screen").as_ptr());
+
+    let cmd = crate::menu::track_popup_menu(owner, menu, false);
+    match cmd {
+        1 => open_settings(Some("about")),
+        2 => open_settings(Some("ferrum")),
+        3 => {
+            if let Some(p) = std::env::current_exe()
+                .ok()
+                .and_then(|e| e.parent().map(|d| d.join("winrust-store.exe")))
+                .filter(|p| p.exists())
+            {
+                let _ = std::process::Command::new(p).spawn();
+            }
+        }
+        4 => {
+            if let Some(p) = std::env::current_exe()
+                .ok()
+                .and_then(|e| e.parent().map(|d| d.join("winrust-taskmgr.exe")))
+                .filter(|p| p.exists())
+            {
+                let _ = std::process::Command::new(p).spawn();
+            }
+        }
+        5 => {
+            let _ = std::process::Command::new("rundll32.exe")
+                .args(["powrprof.dll,SetSuspendState", "0,1,0"])
+                .spawn();
+        }
+        6 => {
+            let _ = std::process::Command::new("shutdown.exe").args(["/r", "/t", "0"]).spawn();
+        }
+        7 => {
+            let _ = std::process::Command::new("shutdown.exe").args(["/s", "/t", "0"]).spawn();
+        }
+        8 => {
+            let _ = windows_sys::Win32::System::Shutdown::LockWorkStation();
+        }
+        _ => {}
+    }
+}
+
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_ERASEBKGND => 1,
+        WM_TIMER => {
+            if wparam == TIMER_TICK {
+                let _ = try_with_state(|st| {
+                    if st.menubar.visible {
+                        let _ = update_active_app(st);
+                        paint(st);
+                    }
+                });
+            }
+            0
+        }
+        WM_MOUSEMOVE => {
+            let x = (lparam & 0xFFFF) as i16 as i32;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            let _ = try_with_state(|st| {
+                let h = hit_test(st.menubar.w, x, y);
+                if st.menubar.hover != h {
+                    st.menubar.hover = h;
+                    paint(st);
+                }
+            });
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            TrackMouseEvent(&mut tme);
+            0
+        }
+        WM_MOUSELEAVE => {
+            let _ = try_with_state(|st| {
+                if st.menubar.hover != HOV_NONE {
+                    st.menubar.hover = HOV_NONE;
+                    paint(st);
+                }
+            });
+            0
+        }
+        WM_LBUTTONDOWN => {
+            let x = (lparam & 0xFFFF) as i16 as i32;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            let hit = try_with_state(|st| hit_test(st.menubar.w, x, y)).unwrap_or(HOV_NONE);
+            match hit {
+                HOV_LOGO => show_ferrum_menu(hwnd),
+                HOV_CONTROL => {
+                    let _ = try_with_state(|st| crate::quick::toggle(st, 0));
+                }
+                HOV_SPOTLIGHT => {
+                    let _ = try_with_state(|st| crate::search::toggle(st, 0));
+                }
+                HOV_CLOCK => {
+                    let _ = try_with_state(|st| crate::flyout::toggle_flyout(st, 0));
+                }
+                _ => {}
+            }
+            0
+        }
+        WM_DESTROY => {
+            KillTimer(hwnd, TIMER_TICK);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
