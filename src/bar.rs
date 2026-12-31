@@ -1738,21 +1738,17 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             paint_tile(&mut canvas, &rect, box_h, lift);
         }
 
+        // Only magnify & lift the exact hovered icon (snappy, zero neighbor jitter).
         let wave = if menubar_mode {
             match bar.hover {
-                Hover::Entry(hi) => match (i as i32 - hi as i32).abs() {
-                    0 => alpha.max(0.85),
-                    1 => 0.46,
-                    2 => 0.18,
-                    _ => 0.0,
-                },
+                Hover::Entry(hi) if i == hi => alpha,
                 _ => 0.0,
             }
         } else {
             0.0
         };
         let s = if menubar_mode {
-            if pressed { px(26) } else { (px(30) as f32 + wave * px(10) as f32).round() as i32 }
+            if pressed { px(26) } else { (px(30) as f32 + wave * px(8) as f32).round() as i32 }
         } else if pressed {
             px(22)
         } else {
