@@ -1,60 +1,129 @@
-//! Authentic macOS Tahoe / Sequoia / Sonoma Liquid Glass Desktop Widgets
-//! laid out per the Desktop Layout Blueprint:
-//!   Top-Left Widgets Zone (`left: 20px, top: 48px`):
-//!     Row 1: [ Clock (156x156) ]  [ Weather (156x156) ]
-//!     Row 2: [ Calendar Wide (326x118) with mini 7-column month grid ]
-//! Drawn directly onto the desktop double-buffered DC so they always sit cleanly
-//! behind all app windows with zero extra HWND overhead or z-order flicker.
+//! AetherOS Unique Desktop Design — Material Engine & Bento Widgets.
+//! 3 live material themes (Obsidian Glass / Nordic Frost / Cyber Slate) shared
+//! across the Tri-Island Floating Top Bar, Bento Desktop Widgets, and Dock.
+//!
+//! Layout (Top-Left Bento Zone, `left: 16px, top: 60px`):
+//!   Row 1: [ Hybrid Time & Weather Glass Card (310x96) ]
+//!   Row 2: [ Telemetry Ring (149x144) ]  [ Quick Tasks (149x144) ]
 
 use std::sync::{Mutex, OnceLock};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
 use crate::util::wide;
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
 static BLUEPRINT_MODE: AtomicBool = AtomicBool::new(false);
 static WEATHER_STARTED: AtomicBool = AtomicBool::new(false);
+/// 0 = Obsidian (smoked slate + amber), 1 = Nordic Frost (light + cobalt), 2 = Cyber Slate (midnight + emerald)
+static MATERIAL: AtomicU8 = AtomicU8::new(0);
 
-pub fn is_blueprint() -> bool {
-    BLUEPRINT_MODE.load(Ordering::Relaxed)
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Material {
+    Obsidian,
+    Frost,
+    Cyber,
 }
 
-pub fn toggle_blueprint() -> bool {
-    let next = !is_blueprint();
-    BLUEPRINT_MODE.store(next, Ordering::Relaxed);
+#[derive(Clone, Copy)]
+pub struct MaterialTokens {
+    pub name: &'static str,
+    pub light: bool,
+    pub island_rgb: (u8, u8, u8),
+    pub island_alpha: f32,
+    pub border_rgb: (u8, u8, u8),
+    pub border_alpha: f32,
+    pub accent_rgb: (u8, u8, u8),
+    pub text_1: u32, // BGR
+    pub text_2: u32, // BGR
+    pub text_3: u32, // BGR
+    pub accent_bgr: u32,
+}
+
+pub fn material() -> Material {
+    match MATERIAL.load(Ordering::Relaxed) {
+        1 => Material::Frost,
+        2 => Material::Cyber,
+        _ => Material::Obsidian,
+    }
+}
+
+pub fn set_material(m: Material) {
+    let v = match m {
+        Material::Obsidian => 0,
+        Material::Frost => 1,
+        Material::Cyber => 2,
+    };
+    MATERIAL.store(v, Ordering::Relaxed);
+}
+
+pub fn cycle_material() -> Material {
+    let next = match material() {
+        Material::Obsidian => Material::Frost,
+        Material::Frost => Material::Cyber,
+        Material::Cyber => Material::Obsidian,
+    };
+    set_material(next);
     next
 }
 
-unsafe fn draw_dashed_rect(dc: HDC, r: &RECT, col: u32) {
-    let pen = CreatePen(PS_DASH, 1, col);
-    let op = SelectObject(dc, pen as HGDIOBJ);
-    let ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
-    Rectangle(dc, r.left, r.top, r.right, r.bottom);
-    SelectObject(dc, ob);
-    SelectObject(dc, op);
-    DeleteObject(pen as HGDIOBJ);
+pub fn tokens() -> MaterialTokens {
+    match material() {
+        Material::Obsidian => MaterialTokens {
+            name: "Obsidian Glass",
+            light: false,
+            island_rgb: (18, 20, 27),
+            island_alpha: 0.78,
+            border_rgb: (255, 255, 255),
+            border_alpha: 0.16,
+            accent_rgb: (245, 158, 11),
+            text_1: 0x00F7F5F4,
+            text_2: 0x00B3A7A1,
+            text_3: 0x007F7068,
+            accent_bgr: 0x000B9EF5, // #F59E0B in BGR
+        },
+        Material::Frost => MaterialTokens {
+            name: "Nordic Frost",
+            light: true,
+            island_rgb: (248, 250, 254),
+            island_alpha: 0.80,
+            border_rgb: (255, 255, 255),
+            border_alpha: 0.82,
+            accent_rgb: (37, 99, 235),
+            text_1: 0x002A170F,
+            text_2: 0x00695547,
+            text_3: 0x00A79183,
+            accent_bgr: 0x00EB6325, // #2563EB in BGR
+        },
+        Material::Cyber => MaterialTokens {
+            name: "Cyber Slate",
+            light: false,
+            island_rgb: (9, 20, 32),
+            island_alpha: 0.80,
+            border_rgb: (52, 211, 153),
+            border_alpha: 0.24,
+            accent_rgb: (16, 185, 129),
+            text_1: 0x00F5FDEC,
+            text_2: 0x00B8A394,
+            text_3: 0x008B7464,
+            accent_bgr: 0x0081B910, // #10B981 in BGR
+        },
+    }
 }
 
-unsafe fn draw_bp_tag(dc: HDC, x: i32, y: i32, text: &str, bg_col: u32) {
-    let f = make_font(9, 700, "Consolas");
-    let old = SelectObject(dc, f as HGDIOBJ);
-    let ws = wide(text);
-    let mut sz = SIZE { cx: 0, cy: 0 };
-    GetTextExtentPoint32W(dc, ws.as_ptr(), (ws.len() - 1) as i32, &mut sz);
-    let tr = RECT { left: x, top: y, right: x + sz.cx + 10, bottom: y + 16 };
-    let br = CreateSolidBrush(bg_col);
-    FillRect(dc, &tr, br);
-    DeleteObject(br as HGDIOBJ);
-    SetTextColor(dc, 0x00FFFFFF);
-    SetBkMode(dc, TRANSPARENT as i32);
-    let mut rr = tr;
-    DrawTextW(dc, ws.as_ptr(), (ws.len() - 1) as i32, &mut rr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    SelectObject(dc, old);
-    DeleteObject(f as HGDIOBJ);
+pub fn live_ram_percent() -> u32 {
+    unsafe {
+        let mut ms: MEMORYSTATUSEX = std::mem::zeroed();
+        ms.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        if GlobalMemoryStatusEx(&mut ms) != 0 {
+            ms.dwMemoryLoad
+        } else {
+            28
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -62,17 +131,15 @@ struct WeatherData {
     temp_c: String,
     cond: String,
     city: String,
-    hi_lo: String,
 }
 
 fn weather_store() -> &'static Mutex<WeatherData> {
     static STORE: OnceLock<Mutex<WeatherData>> = OnceLock::new();
     STORE.get_or_init(|| {
         Mutex::new(WeatherData {
-            temp_c: "--°".to_string(),
-            cond: "Fetching…".to_string(),
-            city: "Local Weather".to_string(),
-            hi_lo: "".to_string(),
+            temp_c: "—°".to_string(),
+            cond: "Clear".to_string(),
+            city: "Local".to_string(),
         })
     })
 }
@@ -87,18 +154,23 @@ pub fn toggle() -> bool {
     next
 }
 
+pub fn is_blueprint() -> bool {
+    BLUEPRINT_MODE.load(Ordering::Relaxed)
+}
+
+pub fn toggle_blueprint() -> bool {
+    let next = !is_blueprint();
+    BLUEPRINT_MODE.store(next, Ordering::Relaxed);
+    next
+}
+
 pub fn ensure_weather_fetch(hwnd_raw: isize) {
     if WEATHER_STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
     std::thread::spawn(move || {
         let out = std::process::Command::new("curl.exe")
-            .args([
-                "-s",
-                "--max-time",
-                "6",
-                "https://wttr.in/?format=%l|%t|%C|%h",
-            ])
+            .args(["-s", "--max-time", "6", "https://wttr.in/?format=%l|%t|%C"])
             .output();
         if let Ok(o) = out {
             if o.status.success() {
@@ -108,15 +180,12 @@ pub fn ensure_weather_fetch(hwnd_raw: isize) {
                     let mut w = weather_store().lock().unwrap();
                     let city = parts[0].trim();
                     w.city = if city.is_empty() {
-                        "Local Weather".to_string()
+                        "Local".to_string()
                     } else {
                         city.split(',').next().unwrap_or(city).trim().to_string()
                     };
                     w.temp_c = parts[1].trim().trim_start_matches('+').to_string();
                     w.cond = parts[2].trim().to_string();
-                    if parts.len() >= 4 {
-                        w.hi_lo = format!("Humidity {}", parts[3].trim());
-                    }
                     drop(w);
                     unsafe {
                         let hwnd = hwnd_raw as HWND;
@@ -159,10 +228,9 @@ unsafe fn draw_txt(dc: HDC, text: &str, r: &RECT, font: HFONT, col: u32, flags: 
     SelectObject(dc, of);
 }
 
-unsafe fn draw_glass_card(dc: HDC, r: &RECT, rad: i32, r_rgb: u8, g_rgb: u8, b_rgb: u8, alpha: u8, border_col: u32) {
+unsafe fn draw_glass_card(dc: HDC, r: &RECT, rad: i32, rgb_fill: (u8, u8, u8), alpha: f32, border_rgb: (u8, u8, u8), border_a: f32) {
     let w = (r.right - r.left).max(1);
     let h = (r.bottom - r.top).max(1);
-
     let tmp_dc = CreateCompatibleDC(dc);
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -182,9 +250,6 @@ unsafe fn draw_glass_card(dc: HDC, r: &RECT, rad: i32, r_rgb: u8, g_rgb: u8, b_r
         let old = SelectObject(tmp_dc, dib as HGDIOBJ);
         let px_slice = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
         let rad_f = rad as f32;
-        let br = (border_col & 0xFF) as f32;
-        let bg = ((border_col >> 8) & 0xFF) as f32;
-        let bb = ((border_col >> 16) & 0xFF) as f32;
         for y in 0..h {
             let cy = if y < rad {
                 rad_f - 0.5 - y as f32
@@ -193,7 +258,7 @@ unsafe fn draw_glass_card(dc: HDC, r: &RECT, rad: i32, r_rgb: u8, g_rgb: u8, b_r
             } else {
                 0.0
             };
-            let sheen = (1.0 - y as f32 / h as f32) * 0.09;
+            let sheen = (1.0 - y as f32 / h as f32) * 0.07;
             for x in 0..w {
                 let cx = if x < rad {
                     rad_f - 0.5 - x as f32
@@ -208,15 +273,17 @@ unsafe fn draw_glass_card(dc: HDC, r: &RECT, rad: i32, r_rgb: u8, g_rgb: u8, b_r
                     px_slice[(y * w + x) as usize] = 0;
                     continue;
                 }
-                let is_border = dist > (rad_f - 1.15)
-                    || x == 0
-                    || x == w - 1
-                    || y == 0
-                    || y == h - 1;
-                let a_f = (alpha as f32 / 255.0 + if is_border { 0.14 } else { sheen }).clamp(0.0, 1.0) * cov;
-                let cr = if is_border { br } else { r_rgb as f32 + sheen * 255.0 }.clamp(0.0, 255.0);
-                let cg = if is_border { bg } else { g_rgb as f32 + sheen * 255.0 }.clamp(0.0, 255.0);
-                let cb = if is_border { bb } else { b_rgb as f32 + sheen * 255.0 }.clamp(0.0, 255.0);
+                let is_border = dist > (rad_f - 1.15) || x == 0 || x == w - 1 || y == 0 || y == h - 1;
+                let a_f = (if is_border { border_a.max(alpha) } else { alpha + sheen }).clamp(0.0, 1.0) * cov;
+                let (cr, cg, cb) = if is_border {
+                    (border_rgb.0 as f32, border_rgb.1 as f32, border_rgb.2 as f32)
+                } else {
+                    (
+                        (rgb_fill.0 as f32 + sheen * 255.0).min(255.0),
+                        (rgb_fill.1 as f32 + sheen * 255.0).min(255.0),
+                        (rgb_fill.2 as f32 + sheen * 255.0).min(255.0),
+                    )
+                };
                 let pa = (a_f * 255.0) as u32;
                 let pr = (cr * a_f) as u32;
                 let pg = (cg * a_f) as u32;
@@ -237,10 +304,13 @@ unsafe fn draw_glass_card(dc: HDC, r: &RECT, rad: i32, r_rgb: u8, g_rgb: u8, b_r
     DeleteDC(tmp_dc);
 }
 
-unsafe fn draw_circle(dc: HDC, cx: i32, cy: i32, r: i32, col: u32) {
-    // True anti-aliased SDF circle via AlphaBlend (zero jagged GDI Ellipse edges)
-    let pad = 2;
-    let d = (r + pad) * 2;
+unsafe fn draw_card_shadow(dc: HDC, r: &RECT, rad: i32) {
+    let sr = RECT { left: r.left - 2, top: r.top + 6, right: r.right + 2, bottom: r.bottom + 8 };
+    draw_glass_card(dc, &sr, rad + 2, (0, 0, 0), 0.22, (0, 0, 0), 0.0);
+}
+
+unsafe fn draw_ring_aa(dc: HDC, cx: i32, cy: i32, radius: f32, thickness: f32, pct: f32, track_rgb: (u8, u8, u8), fill_rgb: (u8, u8, u8)) {
+    let d = ((radius + thickness + 3.0) * 2.0).ceil() as i32;
     let tmp_dc = CreateCompatibleDC(dc);
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -259,26 +329,38 @@ unsafe fn draw_circle(dc: HDC, cx: i32, cy: i32, r: i32, col: u32) {
     if !dib.is_null() && !bits.is_null() {
         let old = SelectObject(tmp_dc, dib as HGDIOBJ);
         let px = std::slice::from_raw_parts_mut(bits as *mut u32, (d * d) as usize);
-        let cr = (col & 0xFF) as f32;
-        let cg = ((col >> 8) & 0xFF) as f32;
-        let cb = ((col >> 16) & 0xFF) as f32;
-        let center = d as f32 * 0.5;
-        let rf = r as f32;
+        let half = d as f32 * 0.5;
+        let inner = radius - thickness * 0.5;
+        let outer = radius + thickness * 0.5;
+        let max_ang = pct.clamp(0.0, 1.0) * std::f32::consts::TAU;
         for y in 0..d {
-            let dy = y as f32 + 0.5 - center;
+            let dy = y as f32 + 0.5 - half;
             for x in 0..d {
-                let dx = x as f32 + 0.5 - center;
+                let dx = x as f32 + 0.5 - half;
                 let dist = (dx * dx + dy * dy).sqrt();
-                let a = (rf + 0.6 - dist).clamp(0.0, 1.0);
-                if a <= 0.0 {
+                let cov_in = (dist - inner + 0.6).clamp(0.0, 1.0);
+                let cov_out = (outer - dist + 0.6).clamp(0.0, 1.0);
+                let cov = cov_in.min(cov_out);
+                if cov <= 0.0 {
                     px[(y * d + x) as usize] = 0;
-                } else {
-                    let pa = (a * 255.0) as u32;
-                    let pr = (cr * a) as u32;
-                    let pg = (cg * a) as u32;
-                    let pb = (cb * a) as u32;
-                    px[(y * d + x) as usize] = (pa << 24) | (pr << 16) | (pg << 8) | pb;
+                    continue;
                 }
+                // Angle clockwise from 12 o'clock
+                let mut ang = dy.atan2(dx) + std::f32::consts::FRAC_PI_2;
+                if ang < 0.0 {
+                    ang += std::f32::consts::TAU;
+                }
+                let is_fill = ang <= max_ang;
+                let (cr, cg, cb, base_a) = if is_fill {
+                    (fill_rgb.0 as f32, fill_rgb.1 as f32, fill_rgb.2 as f32, 0.96)
+                } else {
+                    (track_rgb.0 as f32, track_rgb.1 as f32, track_rgb.2 as f32, 0.22)
+                };
+                let a = cov * base_a;
+                px[(y * d + x) as usize] = ((a * 255.0) as u32) << 24
+                    | ((cr * a) as u32) << 16
+                    | ((cg * a) as u32) << 8
+                    | (cb * a) as u32;
             }
         }
         let bf = BLENDFUNCTION {
@@ -287,161 +369,105 @@ unsafe fn draw_circle(dc: HDC, cx: i32, cy: i32, r: i32, col: u32) {
             SourceConstantAlpha: 255,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
-        AlphaBlend(dc, cx - r - pad, cy - r - pad, d, d, tmp_dc, 0, 0, d, d, bf);
+        AlphaBlend(dc, cx - d / 2, cy - d / 2, d, d, tmp_dc, 0, 0, d, d, bf);
         SelectObject(tmp_dc, old);
         DeleteObject(dib as HGDIOBJ);
     }
     DeleteDC(tmp_dc);
 }
 
-unsafe fn draw_card_shadow(dc: HDC, r: &RECT, rad: i32) {
-    let sr = RECT {
-        left: r.left - 2,
-        top: r.top + 6,
-        right: r.right + 2,
-        bottom: r.bottom + 8,
-    };
-    draw_glass_card(dc, &sr, rad + 2, 0, 0, 0, 48, 0x00000000);
+unsafe fn draw_dashed_rect(dc: HDC, r: &RECT, col: u32) {
+    let pen = CreatePen(PS_DASH, 1, col);
+    let op = SelectObject(dc, pen as HGDIOBJ);
+    let ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    Rectangle(dc, r.left, r.top, r.right, r.bottom);
+    SelectObject(dc, ob);
+    SelectObject(dc, op);
+    DeleteObject(pen as HGDIOBJ);
 }
 
-fn weekday_full(wd: u16) -> &'static str {
-    match wd {
-        0 => "SUNDAY",
-        1 => "MONDAY",
-        2 => "TUESDAY",
-        3 => "WEDNESDAY",
-        4 => "THURSDAY",
-        5 => "FRIDAY",
-        _ => "SATURDAY",
-    }
+unsafe fn draw_bp_tag(dc: HDC, x: i32, y: i32, text: &str, bg_col: u32, fg_col: u32) {
+    let f = make_font(9, 700, "Consolas");
+    let old = SelectObject(dc, f as HGDIOBJ);
+    let ws = wide(text);
+    let mut sz = SIZE { cx: 0, cy: 0 };
+    GetTextExtentPoint32W(dc, ws.as_ptr(), (ws.len() - 1) as i32, &mut sz);
+    let tr = RECT { left: x, top: y, right: x + sz.cx + 10, bottom: y + 16 };
+    let br = CreateSolidBrush(bg_col);
+    FillRect(dc, &tr, br);
+    DeleteObject(br as HGDIOBJ);
+    SetTextColor(dc, fg_col);
+    SetBkMode(dc, TRANSPARENT as i32);
+    let mut rr = tr;
+    DrawTextW(dc, ws.as_ptr(), (ws.len() - 1) as i32, &mut rr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(dc, old);
+    DeleteObject(f as HGDIOBJ);
 }
 
-fn month_full(m: u16) -> &'static str {
-    match m {
-        1 => "January",
-        2 => "February",
-        3 => "March",
-        4 => "April",
-        5 => "May",
-        6 => "June",
-        7 => "July",
-        8 => "August",
-        9 => "September",
-        10 => "October",
-        11 => "November",
-        _ => "December",
-    }
+fn wd_short(wd: u16) -> &'static str {
+    match wd { 0 => "Sun", 1 => "Mon", 2 => "Tue", 3 => "Wed", 4 => "Thu", 5 => "Fri", _ => "Sat" }
 }
-
-fn days_in_month(y: i32, m: u16) -> i32 {
-    match m {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 {
-                29
-            } else {
-                28
-            }
-        }
-        _ => 30,
-    }
-}
-
-fn first_weekday_of_month(mut y: i32, mut m: i32) -> i32 {
-    let d = 1;
-    if m < 3 {
-        m += 12;
-        y -= 1;
-    }
-    let k = y % 100;
-    let j = y / 100;
-    let h = (d + (13 * (m + 1)) / 5 + k + k / 4 + j / 4 + 5 * j) % 7;
-    (h + 6) % 7
+fn mo_short(m: u16) -> &'static str {
+    match m { 1 => "Jan", 2 => "Feb", 3 => "Mar", 4 => "Apr", 5 => "May", 6 => "Jun", 7 => "Jul", 8 => "Aug", 9 => "Sep", 10 => "Oct", 11 => "Nov", _ => "Dec" }
 }
 
 pub unsafe fn paint_desktop(dc: HDC, scr_w: i32, scr_h: i32) {
     if !is_enabled() || scr_w < 700 || scr_h < 420 {
         return;
     }
-
+    let tk = tokens();
     let mut now: SYSTEMTIME = std::mem::zeroed();
     GetLocalTime(&mut now);
 
-    // Blueprint exact layout: top-left Widgets Zone (below 28px Top Menu Bar)
-    let gap = 14;
-    let left_x = 20;
-    let top_y = 48;
-    let sq = 156;
-    let wide_w = sq * 2 + gap; // 326px
+    // AetherOS Bento Widgets Zone (top-left, below 46px floating Tri-Island bar)
+    let left_x = 18;
+    let top_y = 62;
+    let wide_w = 310;
+    let gap = 12;
+    let half_w = (wide_w - gap) / 2;
 
-    let clock_r = RECT { left: left_x, top: top_y, right: left_x + sq, bottom: top_y + sq };
-    let wx_r = RECT { left: left_x + sq + gap, top: top_y, right: left_x + wide_w, bottom: top_y + sq };
-    let cal_r = RECT {
-        left: left_x,
-        top: top_y + sq + gap,
-        right: left_x + wide_w,
-        bottom: top_y + sq + gap + 124,
-    };
+    let hero_r = RECT { left: left_x, top: top_y, right: left_x + wide_w, bottom: top_y + 98 };
+    let ring_r = RECT { left: left_x, top: hero_r.bottom + gap, right: left_x + half_w, bottom: hero_r.bottom + gap + 146 };
+    let task_r = RECT { left: left_x + half_w + gap, top: hero_r.bottom + gap, right: left_x + wide_w, bottom: hero_r.bottom + gap + 146 };
 
-    // ─── 1. Clock Widget (Blueprint 156x156 Liquid Glass card) ───────────────
-    draw_card_shadow(dc, &clock_r, 22);
-    draw_glass_card(dc, &clock_r, 22, 34, 34, 42, 180, 0x00FFFFFF);
-    let f_loc = make_font(11, 600, "Segoe UI Variable Text");
-    let f_time = make_font(38, 600, "Segoe UI Variable Display");
-    let f_sub = make_font(11, 400, "Segoe UI Variable Text");
+    // ─── 1. Hybrid Time & Weather Glass Card ────────────────────────────────
+    draw_card_shadow(dc, &hero_r, 18);
+    draw_glass_card(dc, &hero_r, 18, tk.island_rgb, tk.island_alpha, tk.border_rgb, tk.border_alpha);
 
-    draw_txt(
-        dc,
-        "LOCAL TIME",
-        &RECT { left: clock_r.left + 16, top: clock_r.top + 16, right: clock_r.right - 28, bottom: clock_r.top + 32 },
-        f_loc,
-        0x00B8BDC8,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-    );
-    draw_circle(dc, clock_r.right - 20, clock_r.top + 24, 4, 0x000B9EF5); // amber dot (BGR)
-
-    let h24 = now.wHour;
-    let ampm = if h24 >= 12 { "PM" } else { "AM" };
-    let h12 = match h24 % 12 { 0 => 12, h => h };
-    draw_txt(
-        dc,
-        &format!("{}:{:02}", h12, now.wMinute),
-        &RECT { left: clock_r.left + 16, top: clock_r.bottom - 72, right: clock_r.right - 12, bottom: clock_r.bottom - 32 },
-        f_time,
-        0x00FFFFFF,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-    );
-    draw_txt(
-        dc,
-        &format!("Today, {}  ·  {}", ampm, month_full(now.wMonth)),
-        &RECT { left: clock_r.left + 16, top: clock_r.bottom - 30, right: clock_r.right - 12, bottom: clock_r.bottom - 14 },
-        f_sub,
-        0x00C0C4D0,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-    );
-    DeleteObject(f_loc as HGDIOBJ);
-    DeleteObject(f_time as HGDIOBJ);
-    DeleteObject(f_sub as HGDIOBJ);
-
-    // ─── 2. Weather Widget (Blueprint 156x156 Liquid Glass card) ─────────────
-    draw_card_shadow(dc, &wx_r, 22);
-    draw_glass_card(dc, &wx_r, 22, 32, 74, 134, 186, 0x00FFFFFF);
     let wdata = weather_store().lock().unwrap().clone();
-    let f_city = make_font(12, 600, "Segoe UI Variable Text");
-    let f_temp = make_font(38, 300, "Segoe UI Variable Display");
-    let f_cond = make_font(12, 500, "Segoe UI Variable Text");
-    let f_hilo = make_font(11, 400, "Segoe UI Variable Text");
+    let f_meta = make_font(10, 600, "Consolas");
+    let f_time = make_font(34, 700, "Segoe UI Variable Display");
+    let f_sub = make_font(11, 500, "Segoe UI Variable Text");
     let f_ic = make_font(22, 400, "Segoe Fluent Icons");
 
     draw_txt(
         dc,
-        &wdata.city,
-        &RECT { left: wx_r.left + 16, top: wx_r.top + 16, right: wx_r.right - 40, bottom: wx_r.top + 34 },
-        f_city,
-        0x00FFFFFF,
+        &format!("{} · {}", wdata.city.to_uppercase(), wdata.cond.to_uppercase()),
+        &RECT { left: hero_r.left + 16, top: hero_r.top + 14, right: hero_r.right - 72, bottom: hero_r.top + 28 },
+        f_meta,
+        tk.text_3,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
+    draw_txt(
+        dc,
+        &format!("{:02}:{:02}", now.wHour, now.wMinute),
+        &RECT { left: hero_r.left + 16, top: hero_r.top + 28, right: hero_r.right - 72, bottom: hero_r.top + 68 },
+        f_time,
+        tk.text_1,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+    );
+    draw_txt(
+        dc,
+        &format!("{}, {} {} · {}", wd_short(now.wDayOfWeek), mo_short(now.wMonth), now.wDay, wdata.temp_c),
+        &RECT { left: hero_r.left + 16, top: hero_r.bottom - 28, right: hero_r.right - 72, bottom: hero_r.bottom - 12 },
+        f_sub,
+        tk.text_2,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+    );
+
+    // Accent icon badge on right side of hero card
+    let badge_r = RECT { left: hero_r.right - 64, top: hero_r.top + 25, right: hero_r.right - 16, bottom: hero_r.top + 73 };
+    draw_glass_card(dc, &badge_r, 14, tk.accent_rgb, 0.20, tk.accent_rgb, 0.42);
     let glyph = if wdata.cond.to_ascii_lowercase().contains("rain") {
         "\u{E9C0}"
     } else if wdata.cond.to_ascii_lowercase().contains("cloud") {
@@ -449,147 +475,86 @@ pub unsafe fn paint_desktop(dc: HDC, scr_w: i32, scr_h: i32) {
     } else {
         "\u{E706}"
     };
-    draw_txt(
-        dc,
-        glyph,
-        &RECT { left: wx_r.right - 44, top: wx_r.top + 12, right: wx_r.right - 12, bottom: wx_r.top + 42 },
-        f_ic,
-        0x00A8E0FF,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-    );
-    draw_txt(
-        dc,
-        &wdata.temp_c,
-        &RECT { left: wx_r.left + 16, top: wx_r.top + 38, right: wx_r.right - 12, bottom: wx_r.top + 88 },
-        f_temp,
-        0x00FFFFFF,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-    );
-    draw_txt(
-        dc,
-        &wdata.cond,
-        &RECT { left: wx_r.left + 16, top: wx_r.bottom - 48, right: wx_r.right - 12, bottom: wx_r.bottom - 30 },
-        f_cond,
-        0x00FFFFFF,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-    );
-    if !wdata.hi_lo.is_empty() {
-        draw_txt(
-            dc,
-            &wdata.hi_lo,
-            &RECT { left: wx_r.left + 16, top: wx_r.bottom - 30, right: wx_r.right - 12, bottom: wx_r.bottom - 14 },
-            f_hilo,
-            0x00DCE6FA,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-        );
-    }
-    DeleteObject(f_city as HGDIOBJ);
-    DeleteObject(f_temp as HGDIOBJ);
-    DeleteObject(f_cond as HGDIOBJ);
-    DeleteObject(f_hilo as HGDIOBJ);
+    draw_txt(dc, glyph, &badge_r, f_ic, tk.accent_bgr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    DeleteObject(f_meta as HGDIOBJ);
+    DeleteObject(f_time as HGDIOBJ);
+    DeleteObject(f_sub as HGDIOBJ);
     DeleteObject(f_ic as HGDIOBJ);
 
-    // ─── 3. Calendar Widget (Blueprint Wide 326px Liquid Glass card) ─────────
-    draw_card_shadow(dc, &cal_r, 22);
-    draw_glass_card(dc, &cal_r, 22, 34, 34, 42, 180, 0x00FFFFFF);
-    let f_wd = make_font(11, 700, "Segoe UI Variable Text");
-    let f_day_big = make_font(40, 600, "Segoe UI Variable Display");
-    let f_mo = make_font(11, 500, "Segoe UI Variable Text");
-    let f_grid = make_font(9, 500, "Segoe UI Variable Text");
+    // ─── 2. System Telemetry Ring Card ──────────────────────────────────────
+    draw_card_shadow(dc, &ring_r, 18);
+    draw_glass_card(dc, &ring_r, 18, tk.island_rgb, tk.island_alpha, tk.border_rgb, tk.border_alpha);
 
-    draw_txt(
-        dc,
-        weekday_full(now.wDayOfWeek),
-        &RECT { left: cal_r.left + 18, top: cal_r.top + 16, right: cal_r.left + 132, bottom: cal_r.top + 32 },
-        f_wd,
-        0x004444EF, // #EF4444 coral red (BGR)
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-    );
-    draw_txt(
-        dc,
-        &now.wDay.to_string(),
-        &RECT { left: cal_r.left + 18, top: cal_r.top + 30, right: cal_r.left + 120, bottom: cal_r.top + 84 },
-        f_day_big,
-        0x00FFFFFF,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-    );
-    draw_txt(
-        dc,
-        &format!("{} {}", month_full(now.wMonth), now.wYear),
-        &RECT { left: cal_r.left + 18, top: cal_r.bottom - 30, right: cal_r.left + 138, bottom: cal_r.bottom - 14 },
-        f_mo,
-        0x00C0C4D0,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-    );
+    let ram = live_ram_percent();
+    let rcx = (ring_r.left + ring_r.right) / 2;
+    let rcy = ring_r.top + 56;
+    let track_rgb = if tk.light { (15, 23, 42) } else { (160, 170, 190) };
+    draw_ring_aa(dc, rcx, rcy, 31.0, 6.0, ram as f32 / 100.0, track_rgb, tk.accent_rgb);
 
-    // Subtle vertical divider between Date summary and mini month grid
-    let div_pen = CreatePen(PS_SOLID, 1, 0x0052525C);
-    let old_p = SelectObject(dc, div_pen as HGDIOBJ);
-    MoveToEx(dc, cal_r.left + 138, cal_r.top + 16, std::ptr::null_mut());
-    LineTo(dc, cal_r.left + 138, cal_r.bottom - 16);
-    SelectObject(dc, old_p);
-    DeleteObject(div_pen as HGDIOBJ);
+    let f_pct = make_font(15, 700, "Consolas");
+    let f_lbl = make_font(12, 600, "Segoe UI Variable Text");
+    let f_tiny = make_font(10, 500, "Consolas");
+    draw_txt(dc, &format!("{}%", ram), &RECT { left: rcx - 32, top: rcy - 14, right: rcx + 32, bottom: rcy + 14 }, f_pct, tk.text_1, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    draw_txt(dc, "System RAM", &RECT { left: ring_r.left + 8, top: ring_r.bottom - 44, right: ring_r.right - 8, bottom: ring_r.bottom - 26 }, f_lbl, tk.text_1, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    draw_txt(dc, "FERRUM · DWM", &RECT { left: ring_r.left + 8, top: ring_r.bottom - 26, right: ring_r.right - 8, bottom: ring_r.bottom - 12 }, f_tiny, tk.text_3, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-    // Right side: live 7-column mini calendar grid
-    let gx0 = cal_r.left + 152;
-    let gy0 = cal_r.top + 14;
-    let cw = 23;
-    let ch = 15;
-    let dow_labels = ["S", "M", "T", "W", "T", "F", "S"];
-    for (i, d) in dow_labels.iter().enumerate() {
+    DeleteObject(f_pct as HGDIOBJ);
+    DeleteObject(f_lbl as HGDIOBJ);
+    DeleteObject(f_tiny as HGDIOBJ);
+
+    // ─── 3. Quick Tasks Card ────────────────────────────────────────────────
+    draw_card_shadow(dc, &task_r, 18);
+    draw_glass_card(dc, &task_r, 18, tk.island_rgb, tk.island_alpha, tk.border_rgb, tk.border_alpha);
+
+    let f_hdr = make_font(10, 700, "Consolas");
+    let f_item = make_font(11, 500, "Segoe UI Variable Text");
+    draw_txt(dc, "QUICK TASKS", &RECT { left: task_r.left + 14, top: task_r.top + 14, right: task_r.right - 14, bottom: task_r.top + 28 }, f_hdr, tk.text_3, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+    let tasks = [
+        (true, "Tri-Island Bar"),
+        (true, "Bento Widgets"),
+        (false, "Dock Physics"),
+        (false, "Push Commits"),
+    ];
+    for (i, (done, label)) in tasks.iter().enumerate() {
+        let ty = task_r.top + 38 + i as i32 * 24;
+        let box_r = RECT { left: task_r.left + 14, top: ty + 2, right: task_r.left + 26, bottom: ty + 14 };
+        draw_glass_card(
+            dc,
+            &box_r,
+            4,
+            if *done { tk.accent_rgb } else { tk.island_rgb },
+            if *done { 0.90 } else { 0.25 },
+            if *done { tk.accent_rgb } else { tk.border_rgb },
+            if *done { 0.95 } else { 0.35 },
+        );
         draw_txt(
             dc,
-            d,
-            &RECT { left: gx0 + i as i32 * cw, top: gy0, right: gx0 + (i as i32 + 1) * cw, bottom: gy0 + ch },
-            f_grid,
-            0x009AA0B0,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            label,
+            &RECT { left: task_r.left + 34, top: ty - 1, right: task_r.right - 10, bottom: ty + 17 },
+            f_item,
+            if *done { tk.text_3 } else { tk.text_1 },
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
     }
-    let first = first_weekday_of_month(now.wYear as i32, now.wMonth as i32);
-    let dim = days_in_month(now.wYear as i32, now.wMonth);
-    for day in 1..=dim {
-        let cell = first + day - 1;
-        let c = cell % 7;
-        let rr = cell / 7;
-        let dx = gx0 + c * cw;
-        let dy = gy0 + ch + rr * ch;
-        let is_today = day == now.wDay as i32;
-        if is_today {
-            draw_circle(dc, dx + cw / 2, dy + ch / 2, 7, 0x004444EF);
-        }
-        draw_txt(
-            dc,
-            &day.to_string(),
-            &RECT { left: dx, top: dy, right: dx + cw, bottom: dy + ch },
-            f_grid,
-            if is_today { 0x00FFFFFF } else { 0x00E6E8EF },
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-        );
-    }
+    DeleteObject(f_hdr as HGDIOBJ);
+    DeleteObject(f_item as HGDIOBJ);
 
-    DeleteObject(f_wd as HGDIOBJ);
-    DeleteObject(f_day_big as HGDIOBJ);
-    DeleteObject(f_mo as HGDIOBJ);
-    DeleteObject(f_grid as HGDIOBJ);
-
-    // ─── Architectural Blueprint Wireframe Overlay (toggleable) ─────────────
+    // ─── Architectural Blueprint Overlay (toggleable) ───────────────────────
     if is_blueprint() {
-        let red = 0x004444EF;  // #EF4444 in BGR
-        let blue = 0x00EB6325; // #2563EB in BGR
-        let safe_r = RECT { left: 2, top: 30, right: scr_w - 2, bottom: scr_h - 68 };
-        draw_dashed_rect(dc, &safe_r, blue);
-        draw_bp_tag(dc, 12, scr_h - 90, "DESKTOP SAFE AREA · TOP: 28px · BOTTOM: 68px · Z: 10", blue);
+        let amber = 0x000B9EF5; // #F59E0B in BGR
+        let cyan = 0x00D4B606;  // #06B6D4 in BGR
+        let safe_r = RECT { left: 2, top: 52, right: scr_w - 2, bottom: scr_h - 68 };
+        draw_dashed_rect(dc, &safe_r, cyan);
+        draw_bp_tag(dc, 14, scr_h - 90, "DESKTOP CANVAS · SAFE TOP: 52px · SAFE BOTTOM: 68px · Z: 10", cyan, 0x00161004);
 
-        let zone_r = RECT { left: left_x - 4, top: top_y - 4, right: left_x + wide_w + 4, bottom: cal_r.bottom + 4 };
-        draw_dashed_rect(dc, &zone_r, red);
-        draw_bp_tag(dc, left_x, top_y - 20, "WIDGETS ZONE · LEFT: 20px · TOP: 48px · Z: 100", red);
-        draw_bp_tag(dc, clock_r.left + 8, clock_r.top + 6, "CLOCK 156x156", blue);
-        draw_bp_tag(dc, wx_r.left + 8, wx_r.top + 6, "WEATHER 156x156", blue);
-        draw_bp_tag(dc, cal_r.left + 8, cal_r.top - 8, "CALENDAR 326x124 · R: 22px", blue);
+        let zone_r = RECT { left: left_x - 4, top: top_y - 4, right: left_x + wide_w + 4, bottom: ring_r.bottom + 4 };
+        draw_dashed_rect(dc, &zone_r, amber);
+        draw_bp_tag(dc, left_x, top_y - 20, &format!("BENTO WIDGETS · {} · Z: 100", tk.name.to_uppercase()), amber, 0x000E0A09);
 
-        let icon_zone = RECT { left: scr_w - 110, top: 38, right: scr_w - 8, bottom: scr_h - 78 };
-        draw_dashed_rect(dc, &icon_zone, red);
-        draw_bp_tag(dc, scr_w - 170, 32, "ICON GRID · RIGHT · Z: 100", red);
+        let icon_zone = RECT { left: scr_w - 110, top: 56, right: scr_w - 8, bottom: scr_h - 78 };
+        draw_dashed_rect(dc, &icon_zone, amber);
+        draw_bp_tag(dc, scr_w - 172, 50, "ICON GRID · RIGHT · Z: 100", amber, 0x000E0A09);
     }
 }

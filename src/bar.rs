@@ -1533,21 +1533,25 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             canvas.stroke_round_rect_aa(isl, px(20), if is_h { rc_pal.rim_hover } else { rc_pal.rim }, if is_h { hov_rim_a } else { base_rim_a });
         }
     } else if dock_mode && menubar_mode {
-        // Authentic macOS Big Sur / Sonoma Dock: translucent frosted glass
-        // capsule with dual-layer optical rim and crisp inner top highlight.
-        let tint = if th.light { rgb(245, 247, 255) } else { rgb(36, 38, 46) };
-        let sheen_a = if th.light { 0.56 } else { 0.54 };
-        canvas.blend_round_rect(&dock_pill, px(20), tint, sheen_a);
-        // Subtle inner white top specular glow
+        // AetherOS Floating Dock: synced to active material theme
+        // (Obsidian Glass / Nordic Frost / Cyber Slate) with dual-layer optical rim.
+        let tk = crate::macwidgets::tokens();
+        let tint = rgb(tk.island_rgb.0, tk.island_rgb.1, tk.island_rgb.2);
+        let bcol = if crate::macwidgets::is_blueprint() {
+            rgb(245, 158, 11)
+        } else {
+            rgb(tk.border_rgb.0, tk.border_rgb.1, tk.border_rgb.2)
+        };
+        let b_alpha = if crate::macwidgets::is_blueprint() { 0.90 } else { tk.border_alpha };
+        canvas.blend_round_rect(&dock_pill, px(20), tint, tk.island_alpha);
         canvas.blend_hline(
             dock_pill.left + px(20),
             dock_pill.right - px(20),
             dock_pill.top + px(1),
             rgb(255, 255, 255),
-            if th.light { 0.72 } else { 0.24 },
+            if tk.light { 0.72 } else { 0.22 },
         );
-        let rim_a = if th.light { 0.60 } else { 0.28 };
-        canvas.stroke_round_rect_aa(&dock_pill, px(20), rgb(255, 255, 255), rim_a);
+        canvas.stroke_round_rect_aa(&dock_pill, px(20), bcol, b_alpha);
         // Subtle vertical divider after Launchpad / Start button.
         let div_x = st.bars[index].start_rect.right + px(2);
         if div_x > dock_pill.left + px(12) && div_x < dock_pill.right - px(12) {
@@ -1555,8 +1559,8 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 div_x,
                 dock_pill.top + px(10),
                 dock_pill.bottom - px(10),
-                if th.light { rgb(0, 0, 0) } else { rgb(255, 255, 255) },
-                if th.light { 0.14 } else { 0.20 },
+                if tk.light { rgb(15, 23, 42) } else { rgb(255, 255, 255) },
+                if tk.light { 0.14 } else { 0.18 },
             );
         }
     } else if dock_mode {
@@ -1845,27 +1849,42 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                     1.0,
                 );
             } else if dock_mode {
-                let dot_d = if menubar_mode { px(4).max(4) } else if entry.focused { px(6) } else { px(4) };
-                let dot_y = dock_pill.bottom - px(5);
-                let dot_col = if menubar_mode {
-                    if th.light { rgb(40, 40, 46) } else { rgb(235, 238, 245) }
-                } else if entry.focused {
-                    th.accent_highlight
+                if menubar_mode {
+                    // AetherOS active accent bar (16x3px) vs subtle dim pill
+                    let tk = crate::macwidgets::tokens();
+                    let bar_w = if entry.focused { px(16) } else { px(6) };
+                    let bar_h = px(3).max(3);
+                    let bar_y = dock_pill.bottom - px(5);
+                    let accent_c = rgb(tk.accent_rgb.0, tk.accent_rgb.1, tk.accent_rgb.2);
+                    let bar_col = if entry.focused { accent_c } else { if tk.light { rgb(71, 85, 105) } else { rgb(180, 186, 200) } };
+                    let bar_a = if entry.focused { 1.0 } else { 0.55 };
+                    canvas.blend_round_rect(
+                        &RECT {
+                            left: cx - bar_w / 2,
+                            top: bar_y - bar_h / 2,
+                            right: cx + bar_w / 2,
+                            bottom: bar_y + bar_h / 2,
+                        },
+                        bar_h,
+                        bar_col,
+                        bar_a,
+                    );
                 } else {
-                    th.indicator_dim
-                };
-                let dot_a = if menubar_mode && !entry.focused { 0.62 } else { 1.0 };
-                canvas.blend_round_rect(
-                    &RECT {
-                        left: cx - dot_d / 2,
-                        top: dot_y - dot_d / 2,
-                        right: cx + dot_d / 2,
-                        bottom: dot_y + dot_d / 2,
-                    },
-                    dot_d,
-                    dot_col,
-                    dot_a,
-                );
+                    let dot_d = if entry.focused { px(6) } else { px(4) };
+                    let dot_y = dock_pill.bottom - px(5);
+                    let dot_col = if entry.focused { th.accent_highlight } else { th.indicator_dim };
+                    canvas.blend_round_rect(
+                        &RECT {
+                            left: cx - dot_d / 2,
+                            top: dot_y - dot_d / 2,
+                            right: cx + dot_d / 2,
+                            bottom: dot_y + dot_d / 2,
+                        },
+                        dot_d,
+                        dot_col,
+                        1.0,
+                    );
+                }
             } else {
                 let (w, color) = if entry.focused {
                     (px(16), th.accent_highlight)
