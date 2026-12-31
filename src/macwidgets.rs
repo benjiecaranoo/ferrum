@@ -387,7 +387,7 @@ unsafe fn draw_dashed_rect(dc: HDC, r: &RECT, col: u32) {
 }
 
 unsafe fn draw_bp_tag(dc: HDC, x: i32, y: i32, text: &str, bg_col: u32, fg_col: u32) {
-    let f = make_font(9, 700, "Consolas");
+    let f = make_font(9, 700, "Cascadia Mono");
     let old = SelectObject(dc, f as HGDIOBJ);
     let ws = wide(text);
     let mut sz = SIZE { cx: 0, cy: 0 };
@@ -435,8 +435,8 @@ pub unsafe fn paint_desktop(dc: HDC, scr_w: i32, scr_h: i32) {
     draw_glass_card(dc, &hero_r, 18, tk.island_rgb, tk.island_alpha, tk.border_rgb, tk.border_alpha);
 
     let wdata = weather_store().lock().unwrap().clone();
-    let f_meta = make_font(10, 600, "Consolas");
-    let f_time = make_font(34, 700, "Segoe UI Variable Display");
+    let f_meta = make_font(10, 600, "Segoe UI Variable Small Semibold");
+    let f_time = make_font(36, 700, "Segoe UI Variable Display");
     let f_sub = make_font(11, 500, "Segoe UI Variable Text");
     let f_ic = make_font(22, 400, "Segoe Fluent Icons");
 
@@ -492,9 +492,9 @@ pub unsafe fn paint_desktop(dc: HDC, scr_w: i32, scr_h: i32) {
     let track_rgb = if tk.light { (15, 23, 42) } else { (160, 170, 190) };
     draw_ring_aa(dc, rcx, rcy, 31.0, 6.0, ram as f32 / 100.0, track_rgb, tk.accent_rgb);
 
-    let f_pct = make_font(15, 700, "Consolas");
+    let f_pct = make_font(15, 700, "Segoe UI Variable Display");
     let f_lbl = make_font(12, 600, "Segoe UI Variable Text");
-    let f_tiny = make_font(10, 500, "Consolas");
+    let f_tiny = make_font(10, 500, "Segoe UI Variable Small");
     draw_txt(dc, &format!("{}%", ram), &RECT { left: rcx - 32, top: rcy - 14, right: rcx + 32, bottom: rcy + 14 }, f_pct, tk.text_1, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     draw_txt(dc, "System RAM", &RECT { left: ring_r.left + 8, top: ring_r.bottom - 44, right: ring_r.right - 8, bottom: ring_r.bottom - 26 }, f_lbl, tk.text_1, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     draw_txt(dc, "FERRUM · DWM", &RECT { left: ring_r.left + 8, top: ring_r.bottom - 26, right: ring_r.right - 8, bottom: ring_r.bottom - 12 }, f_tiny, tk.text_3, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -507,7 +507,7 @@ pub unsafe fn paint_desktop(dc: HDC, scr_w: i32, scr_h: i32) {
     draw_card_shadow(dc, &task_r, 18);
     draw_glass_card(dc, &task_r, 18, tk.island_rgb, tk.island_alpha, tk.border_rgb, tk.border_alpha);
 
-    let f_hdr = make_font(10, 700, "Consolas");
+    let f_hdr = make_font(10, 700, "Segoe UI Variable Small Semibold");
     let f_item = make_font(11, 500, "Segoe UI Variable Text");
     draw_txt(dc, "QUICK TASKS", &RECT { left: task_r.left + 14, top: task_r.top + 14, right: task_r.right - 14, bottom: task_r.top + 28 }, f_hdr, tk.text_3, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 

@@ -2187,7 +2187,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             let f_ws = CreateFontW(
                 -px(10), 0, 0, 0, 700, 0, 0, 0,
                 DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, 6,
-                DEFAULT_PITCH as u32, wide("Consolas").as_ptr(),
+                DEFAULT_PITCH as u32, wide("Segoe UI Variable Text Semibold").as_ptr(),
             );
             let of = SelectObject(canvas.dc, f_ws as HGDIOBJ);
             SetBkMode(canvas.dc, TRANSPARENT as i32);

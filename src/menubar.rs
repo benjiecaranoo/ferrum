@@ -102,10 +102,61 @@ unsafe fn make_font(px: i32, weight: i32, face: &str) -> HFONT {
     )
 }
 
+fn pick_font(candidates: &[&str]) -> &'static str {
+    use std::sync::OnceLock;
+    static FOUND: OnceLock<std::sync::Mutex<std::collections::HashMap<String, &'static str>>> = OnceLock::new();
+    let key = candidates.join("|");
+    let map = FOUND.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Some(&hit) = map.lock().unwrap().get(&key) {
+        return hit;
+    }
+    let chosen: &'static str = unsafe {
+        let dc = GetDC(null_mut());
+        let mut out = "Segoe UI Variable Text";
+        for &name in candidates {
+            let f = CreateFontW(
+                -13, 0, 0, 0, 400, 0, 0, 0,
+                DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, 6,
+                DEFAULT_PITCH as u32, wide(name).as_ptr(),
+            );
+            if !f.is_null() {
+                let old = SelectObject(dc, f as HGDIOBJ);
+                let mut buf = [0u16; 64];
+                let n = GetTextFaceW(dc, buf.len() as i32, buf.as_mut_ptr());
+                SelectObject(dc, old);
+                DeleteObject(f as HGDIOBJ);
+                if n > 0 {
+                    let actual = String::from_utf16_lossy(&buf[..n as usize]).trim_end_matches('\0').to_string();
+                    if actual.eq_ignore_ascii_case(name) {
+                        out = Box::leak(name.to_string().into_boxed_str());
+                        break;
+                    }
+                }
+            }
+        }
+        ReleaseDC(null_mut(), dc);
+        out
+    };
+    map.lock().unwrap().insert(key, chosen);
+    chosen
+}
+
+fn ui_font() -> &'static str {
+    pick_font(&["SF Pro Text", "Inter", "Segoe UI Variable Text", "Segoe UI"])
+}
+
+fn display_font() -> &'static str {
+    pick_font(&["SF Pro Display", "Inter", "Segoe UI Variable Display", "Segoe UI"])
+}
+
+fn mono_font() -> &'static str {
+    pick_font(&["SF Mono", "JetBrains Mono", "Cascadia Mono", "Consolas"])
+}
+
 fn measure_text_px(text: &str, bold: bool) -> i32 {
     unsafe {
         let dc = GetDC(null_mut());
-        let font = make_font(13, if bold { 700 } else { 400 }, "Segoe UI Variable Text");
+        let font = make_font(13, if bold { 700 } else { 400 }, ui_font());
         let old = SelectObject(dc, font as HGDIOBJ);
         let ws = wide(text);
         let mut sz = SIZE { cx: 0, cy: 0 };
@@ -338,9 +389,10 @@ pub unsafe fn paint(st: &mut AppState) {
         canvas.stroke_round_rect_aa(&isl, PILL_H / 2, isl_border, isl_border_a);
     }
 
-    let f_bold = make_font(13, 700, "Segoe UI Variable Text");
-    let f_ui = make_font(13, 400, "Segoe UI Variable Text");
-    let f_mono = make_font(11, 600, "Consolas");
+    let f_bold = make_font(13, 600, display_font());
+    let f_ui = make_font(13, 400, ui_font());
+    let f_mono = make_font(11, 600, mono_font());
+    let f_clk = make_font(12, 500, ui_font());
     let f_ic = make_font(13, 400, "Segoe Fluent Icons");
 
     // ─── Left Island: True Hexagon Aether Logo + App Name + Menus ───────────
@@ -458,11 +510,12 @@ pub unsafe fn paint(st: &mut AppState) {
 
     if st.menubar.hover == HOV_CLOCK { canvas.blend_round_rect(&clock, 12, hov_fill, hov_a); }
     let clk = format_mac_clock();
-    draw_txt(canvas.dc, &clk, &clock, f_mono, tk.text_1, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+    draw_txt(canvas.dc, &clk, &clock, f_clk, tk.text_1, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 
     DeleteObject(f_bold as HGDIOBJ);
     DeleteObject(f_ui as HGDIOBJ);
     DeleteObject(f_mono as HGDIOBJ);
+    DeleteObject(f_clk as HGDIOBJ);
     DeleteObject(f_ic as HGDIOBJ);
 
     // Mask the window cleanly to just the 3 floating rounded glass islands!
