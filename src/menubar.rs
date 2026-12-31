@@ -62,6 +62,8 @@ pub struct MenuBarState {
     pub y: i32,
     pub w: i32,
     pub h: i32,
+    pub backdrop: Option<Vec<u8>>,
+    pub backdrop_age: u32,
 }
 
 impl Default for MenuBarState {
@@ -75,6 +77,8 @@ impl Default for MenuBarState {
             y: 0,
             w: 1920,
             h: BAR_H,
+            backdrop: None,
+            backdrop_age: 0,
         }
     }
 }
@@ -284,7 +288,7 @@ unsafe fn draw_txt(dc: HDC, text: &str, r: &RECT, font: HFONT, col: u32, flags: 
     SelectObject(dc, of);
 }
 
-pub unsafe fn paint(st: &AppState) {
+pub unsafe fn paint(st: &mut AppState) {
     let hwnd = st.menubar.hwnd;
     if hwnd.is_null() || !st.menubar.visible {
         return;
@@ -304,8 +308,13 @@ pub unsafe fn paint(st: &AppState) {
         (20u8, 22u8, 28u8)
     };
     let alpha = if th.light { 0.80 } else { 0.72 };
-    if let Some(blurred) = crate::canvas::capture_blurred(0, 0, w, h, 14) {
-        canvas.blit_tinted(&blurred, bg_tint, alpha);
+    st.menubar.backdrop_age = st.menubar.backdrop_age.saturating_add(1);
+    if st.menubar.backdrop.is_none() || st.menubar.backdrop_age > 30 {
+        st.menubar.backdrop = crate::canvas::capture_blurred(0, 0, w, h, 14);
+        st.menubar.backdrop_age = 0;
+    }
+    if let Some(blurred) = &st.menubar.backdrop {
+        canvas.blit_tinted(blurred, bg_tint, alpha);
     } else {
         fill_panel(
             canvas.dc,

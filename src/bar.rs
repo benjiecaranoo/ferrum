@@ -1440,9 +1440,9 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     let th = crate::theme::current();
 
     // Frosted glass: blur whatever is behind the bar and tint it. The capture
-    // is cached, because grabbing the screen every frame is wasteful.
+    // is cached generously so hover animations and clicks never stall.
     st.bars[index].backdrop_age += 1;
-    if st.bars[index].backdrop.is_none() || st.bars[index].backdrop_age > 45 {
+    if st.bars[index].backdrop.is_none() || st.bars[index].backdrop_age > 120 {
         st.bars[index].backdrop = crate::canvas::capture_smeared(
             window_rect.left,
             window_rect.top,
@@ -2229,29 +2229,20 @@ pub unsafe fn activate_entry(st: &mut AppState, bar_index: usize, slot: usize) -
         let fg = GetForegroundWindow();
         let is_fg = fg == hwnd || entry.focused;
         if is_min {
+            // Non-blocking restore & focus: avoid synchronous cross-process
+            // SetWindowPos(TOPMOST/NOTOPMOST) and AttachThreadInput stalls.
             ShowWindowAsync(hwnd, SW_RESTORE);
-            let cur_tid = windows_sys::Win32::System::Threading::GetCurrentThreadId();
-            let fg_tid = if !fg.is_null() {
-                GetWindowThreadProcessId(fg, null_mut())
-            } else {
-                0
-            };
-            let target_tid = GetWindowThreadProcessId(hwnd, null_mut());
-            if fg_tid != 0 && fg_tid != cur_tid {
-                windows_sys::Win32::System::Threading::AttachThreadInput(cur_tid, fg_tid, 1);
-            }
-            if target_tid != 0 && target_tid != cur_tid && target_tid != fg_tid {
-                windows_sys::Win32::System::Threading::AttachThreadInput(cur_tid, target_tid, 1);
-            }
-            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-            let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-            let _ = BringWindowToTop(hwnd);
-            let _ = SetForegroundWindow(hwnd);
-            if fg_tid != 0 && fg_tid != cur_tid {
-                windows_sys::Win32::System::Threading::AttachThreadInput(cur_tid, fg_tid, 0);
-            }
-            if target_tid != 0 && target_tid != cur_tid && target_tid != fg_tid {
-                windows_sys::Win32::System::Threading::AttachThreadInput(cur_tid, target_tid, 0);
+            if SetForegroundWindow(hwnd) == 0 {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS,
+                );
+                let _ = SetForegroundWindow(hwnd);
             }
             if let Some(e) = st.bars[bar_index].entries.get_mut(slot) {
                 e.focused = true;
@@ -2262,21 +2253,17 @@ pub unsafe fn activate_entry(st: &mut AppState, bar_index: usize, slot: usize) -
                 e.focused = false;
             }
         } else {
-            let cur_tid = windows_sys::Win32::System::Threading::GetCurrentThreadId();
-            let fg_tid = if !fg.is_null() {
-                GetWindowThreadProcessId(fg, null_mut())
-            } else {
-                0
-            };
-            if fg_tid != 0 && fg_tid != cur_tid {
-                windows_sys::Win32::System::Threading::AttachThreadInput(cur_tid, fg_tid, 1);
-            }
-            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-            let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-            let _ = BringWindowToTop(hwnd);
-            let _ = SetForegroundWindow(hwnd);
-            if fg_tid != 0 && fg_tid != cur_tid {
-                windows_sys::Win32::System::Threading::AttachThreadInput(cur_tid, fg_tid, 0);
+            if SetForegroundWindow(hwnd) == 0 {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS,
+                );
+                let _ = SetForegroundWindow(hwnd);
             }
             if let Some(e) = st.bars[bar_index].entries.get_mut(slot) {
                 e.focused = true;

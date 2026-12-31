@@ -576,6 +576,8 @@ thread_local! {
             y: 0,
             w: 1920,
             h: crate::menubar::BAR_H,
+            backdrop: None,
+            backdrop_age: 0,
         },
         taskview_activate: None,
         tray_toggle: None,
