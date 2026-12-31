@@ -13,6 +13,7 @@
 
 mod menu;
 mod ole_drag;
+#[allow(dead_code)]
 #[path = "../../rim.rs"]
 mod rim;
 
@@ -236,15 +237,16 @@ const CF_UNICODETEXT: u32 = 13;
 const DROPEFFECT_COPY: u32 = 1;
 const DROPEFFECT_MOVE: u32 = 2;
 
-const TAB_BAR_H: i32 = 38;
-const NAV_BAR_H: i32 = 44;
-const CMD_BAR_H: i32 = 42;
-const SIDEBAR_W: i32 = 192;
+const TITLE_H: i32 = 52;
+const TAB_BAR_H: i32 = 36;
+const NAV_BAR_H: i32 = 42;
+const CMD_BAR_H: i32 = 40;
+const SIDEBAR_W: i32 = 212;
 const COL_HDR_H: i32 = 30;
 const ROW_H: i32 = 30;
-const GRID_CELL_W: i32 = 112;
-const GRID_CELL_H: i32 = 104;
+const GRID_CELL_H: i32 = 74;
 const STATUS_H: i32 = 28;
+const TIMER_SNAP_OPEN: usize = 9101;
 
 const HIT_NONE: i32 = -1;
 const HIT_BACK: i32 = -2;
@@ -269,12 +271,17 @@ const HIT_CMD_TERM: i32 = -30;
 const HIT_CMD_COPYPATH: i32 = -31;
 
 const HIT_COL_BASE: i32 = -40; // -40..-43
+const HIT_WIN_MIN: i32 = -60;
+const HIT_WIN_MAX: i32 = -61;
+const HIT_WIN_CLOSE: i32 = -62;
+const HIT_TITLE_SEARCH: i32 = -63;
 const HIT_TAB_BASE: i32 = -100; // -100 - idx
 const HIT_TAB_CLOSE_BASE: i32 = -200; // -200 - idx
 const HIT_SIDE_BASE: i32 = -300; // -300 - idx
 const HIT_CRUMB_BASE: i32 = -400; // -400 - idx
 const HIT_HOME_QA_BASE: i32 = -500; // -500 - idx
 const HIT_HOME_DRV_BASE: i32 = -600; // -600 - idx
+const HIT_SNAP_BASE: i32 = -700; // -700..-710
 
 const CMD_OPEN: usize = 1;
 const CMD_NEW_TAB: usize = 2;
@@ -546,6 +553,9 @@ struct ExState {
     lasso_start: POINT,
     lasso_cur: POINT,
     lasso_base: BTreeSet<usize>,
+
+    // Maximize-button Snap Layouts hover popover
+    snap_open: bool,
 }
 
 thread_local! {
@@ -558,7 +568,7 @@ thread_local! {
         home_drives: Vec::new(),
         sort_col: SortCol::Name,
         sort_desc: false,
-        view: ViewMode::Details,
+        view: ViewMode::Icons,
         show_hidden: false,
         focus: FocusMode::List,
         input_buf: String::new(),
@@ -579,6 +589,7 @@ thread_local! {
         lasso_start: POINT { x: 0, y: 0 },
         lasso_cur: POINT { x: 0, y: 0 },
         lasso_base: BTreeSet::new(),
+        snap_open: false,
     });
 }
 
@@ -1466,6 +1477,13 @@ unsafe fn apply_theme(hwnd: HWND) {
         &border_col as *const u32 as *const core::ffi::c_void,
         4,
     );
+    let corner_pref: i32 = 2; // DWMWCP_ROUND (16px Windows 11 rounded corners)
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        33, // DWMWA_WINDOW_CORNER_PREFERENCE
+        &corner_pref as *const i32 as *const core::ffi::c_void,
+        4,
+    );
 }
 
 unsafe fn copy_text_to_clipboard(text: &str) {
@@ -1570,9 +1588,121 @@ fn norm_rect(a: POINT, b: POINT) -> RECT {
     }
 }
 
+fn title_btn_rects(w: i32) -> (RECT, RECT, RECT, RECT) {
+    let bw = 40;
+    let bh = 32;
+    let gap = 4;
+    let top = (TITLE_H - bh) / 2;
+    let close_r = RECT {
+        left: w - 12 - bw,
+        top,
+        right: w - 12,
+        bottom: top + bh,
+    };
+    let max_r = RECT {
+        left: close_r.left - gap - bw,
+        top,
+        right: close_r.left - gap,
+        bottom: top + bh,
+    };
+    let min_r = RECT {
+        left: max_r.left - gap - bw,
+        top,
+        right: max_r.left - gap,
+        bottom: top + bh,
+    };
+    let sw = 280.min((w - 420).max(160));
+    let sl = ((w - sw) / 2).max(240).min(min_r.left - sw - 16);
+    let search_r = RECT {
+        left: sl,
+        top: (TITLE_H - 34) / 2,
+        right: (sl + sw).min(min_r.left - 12),
+        bottom: (TITLE_H + 34) / 2,
+    };
+    (search_r, min_r, max_r, close_r)
+}
+
+fn snap_popover_rect(w: i32) -> RECT {
+    let pop_w = 252;
+    let pop_h = 154;
+    let right = (w - 10).max(pop_w + 10);
+    RECT {
+        left: right - pop_w,
+        top: TITLE_H - 2,
+        right,
+        bottom: TITLE_H - 2 + pop_h,
+    }
+}
+
+/// Returns `(rect, label, fx0, fy0, fx1, fy1)` for all 11 Snap Layout zones.
+fn snap_zone_rects(w: i32) -> Vec<(RECT, &'static str, f64, f64, f64, f64)> {
+    let p = snap_popover_rect(w);
+    let pad = 12;
+    let gap = 10;
+    let inner_g = 4;
+    let gw = (p.right - p.left - pad * 2 - gap) / 2;
+    let gh = (p.bottom - p.top - pad * 2 - gap) / 2;
+
+    let gx0 = p.left + pad;
+    let gx1 = gx0 + gw + gap;
+    let gy0 = p.top + pad;
+    let gy1 = gy0 + gh + gap;
+
+    let mut out = Vec::with_capacity(11);
+    // Group 0: [50 | 50]
+    let w50 = (gw - inner_g) / 2;
+    out.push((RECT { left: gx0, top: gy0, right: gx0 + w50, bottom: gy0 + gh }, "50", 0.0, 0.0, 0.5, 1.0));
+    out.push((RECT { left: gx0 + w50 + inner_g, top: gy0, right: gx0 + gw, bottom: gy0 + gh }, "50", 0.5, 0.0, 1.0, 1.0));
+
+    // Group 1: [65 | 35]
+    let w65 = ((gw - inner_g) * 65) / 100;
+    out.push((RECT { left: gx1, top: gy0, right: gx1 + w65, bottom: gy0 + gh }, "65", 0.0, 0.0, 0.65, 1.0));
+    out.push((RECT { left: gx1 + w65 + inner_g, top: gy0, right: gx1 + gw, bottom: gy0 + gh }, "35", 0.65, 0.0, 1.0, 1.0));
+
+    // Group 2: [33 | 33 | 33]
+    let w33 = (gw - inner_g * 2) / 3;
+    out.push((RECT { left: gx0, top: gy1, right: gx0 + w33, bottom: gy1 + gh }, "33", 0.0, 0.0, 1.0 / 3.0, 1.0));
+    out.push((RECT { left: gx0 + w33 + inner_g, top: gy1, right: gx0 + w33 * 2 + inner_g, bottom: gy1 + gh }, "33", 1.0 / 3.0, 0.0, 2.0 / 3.0, 1.0));
+    out.push((RECT { left: gx0 + (w33 + inner_g) * 2, top: gy1, right: gx0 + gw, bottom: gy1 + gh }, "33", 2.0 / 3.0, 0.0, 1.0, 1.0));
+
+    // Group 3: [2x2 grid]
+    let qw = (gw - inner_g) / 2;
+    let qh = (gh - inner_g) / 2;
+    out.push((RECT { left: gx1, top: gy1, right: gx1 + qw, bottom: gy1 + qh }, "", 0.0, 0.0, 0.5, 0.5));
+    out.push((RECT { left: gx1 + qw + inner_g, top: gy1, right: gx1 + gw, bottom: gy1 + qh }, "", 0.5, 0.0, 1.0, 0.5));
+    out.push((RECT { left: gx1, top: gy1 + qh + inner_g, right: gx1 + qw, bottom: gy1 + gh }, "", 0.0, 0.5, 0.5, 1.0));
+    out.push((RECT { left: gx1 + qw + inner_g, top: gy1 + qh + inner_g, right: gx1 + gw, bottom: gy1 + gh }, "", 0.5, 0.5, 1.0, 1.0));
+    out
+}
+
+unsafe fn apply_snap_zone(hwnd: HWND, zone_idx: usize) {
+    let zones = snap_zone_rects(1000);
+    let Some(&(_, _, fx0, fy0, fx1, fy1)) = zones.get(zone_idx) else {
+        return;
+    };
+    let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    let mut mi: MONITORINFO = std::mem::zeroed();
+    mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    if GetMonitorInfoW(mon, &mut mi) == 0 {
+        return;
+    }
+    let margin = 12;
+    let wa = mi.rcWork;
+    let aw = (wa.right - wa.left - margin * 2).max(400);
+    let ah = (wa.bottom - wa.top - margin * 2).max(300);
+    let x = wa.left + margin + (aw as f64 * fx0).round() as i32;
+    let y = wa.top + margin + (ah as f64 * fy0).round() as i32;
+    let rw = ((aw as f64 * (fx1 - fx0)).round() as i32).max(320);
+    let rh = ((ah as f64 * (fy1 - fy0)).round() as i32).max(240);
+    if IsZoomed(hwnd) != 0 {
+        ShowWindow(hwnd, SW_RESTORE);
+    }
+    SetWindowPos(hwnd, null_mut(), x, y, rw, rh, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 fn nav_rects(w: i32) -> (RECT, RECT, RECT, RECT, RECT, RECT) {
-    let t = TAB_BAR_H + 6;
-    let b = TAB_BAR_H + NAV_BAR_H - 6;
+    let t = TITLE_H + TAB_BAR_H + 6;
+    let b = TITLE_H + TAB_BAR_H + NAV_BAR_H - 6;
     let search_w = 220.min((w / 4).max(140));
     let r_search = RECT {
         left: w - search_w - 10,
@@ -1621,11 +1751,11 @@ fn get_thumb_cached(path: &Path, icon_key: &str) -> Option<ThumbEntry> {
 }
 
 fn cmd_rects(w: i32, view: ViewMode, show_hidden: bool) -> Vec<(RECT, String, i32)> {
-    let t = TAB_BAR_H + NAV_BAR_H + 6;
-    let b = TAB_BAR_H + NAV_BAR_H + CMD_BAR_H - 6;
+    let t = TITLE_H + TAB_BAR_H + NAV_BAR_H + 6;
+    let b = TITLE_H + TAB_BAR_H + NAV_BAR_H + CMD_BAR_H - 6;
     let mut x = 12;
     let view_lbl = if view == ViewMode::Details {
-        "Icons"
+        "Cards"
     } else {
         "Details"
     };
@@ -1725,15 +1855,15 @@ fn tab_rects(w: i32, count: usize) -> (Vec<(RECT, RECT)>, RECT) {
         out.push((
             RECT {
                 left: l,
-                top: 6,
+                top: TITLE_H + 4,
                 right: r,
-                bottom: TAB_BAR_H,
+                bottom: TITLE_H + TAB_BAR_H,
             },
             RECT {
                 left: r - 24,
-                top: 11,
+                top: TITLE_H + 9,
                 right: r - 6,
-                bottom: TAB_BAR_H - 7,
+                bottom: TITLE_H + TAB_BAR_H - 6,
             },
         ));
     }
@@ -1742,20 +1872,20 @@ fn tab_rects(w: i32, count: usize) -> (Vec<(RECT, RECT)>, RECT) {
         out,
         RECT {
             left: pl,
-            top: 8,
+            top: TITLE_H + 6,
             right: pl + 28,
-            bottom: TAB_BAR_H - 5,
+            bottom: TITLE_H + TAB_BAR_H - 4,
         },
     )
 }
 
 fn side_rect(i: usize) -> RECT {
-    let top = TAB_BAR_H + NAV_BAR_H + CMD_BAR_H + 8 + i as i32 * 28;
+    let top = TITLE_H + TAB_BAR_H + NAV_BAR_H + CMD_BAR_H + 10 + i as i32 * 30;
     RECT {
-        left: 8,
+        left: 10,
         top,
-        right: SIDEBAR_W - 8,
-        bottom: top + 26,
+        right: SIDEBAR_W - 10,
+        bottom: top + 28,
     }
 }
 
@@ -1766,21 +1896,28 @@ fn col_bounds(w: i32) -> (i32, i32, i32) {
 
 fn grid_cols(w: i32) -> usize {
     let cw = content_right(w);
-    (((cw - SIDEBAR_W - 28) / GRID_CELL_W).max(1)) as usize
+    let avail = (cw - SIDEBAR_W - 32).max(200);
+    if avail >= 920 {
+        3
+    } else if avail >= 480 {
+        2
+    } else {
+        1
+    }
 }
 
 fn list_area(w: i32, h: i32, view: ViewMode) -> RECT {
     let cw = content_right(w);
-    let top_y = TAB_BAR_H + NAV_BAR_H + CMD_BAR_H;
+    let top_y = TITLE_H + TAB_BAR_H + NAV_BAR_H + CMD_BAR_H;
     let list_top = if view == ViewMode::Details {
         top_y + COL_HDR_H
     } else {
-        top_y + 8
+        top_y + 12
     };
     RECT {
-        left: SIDEBAR_W + 6,
+        left: SIDEBAR_W + 14,
         top: list_top,
-        right: cw - 14,
+        right: cw - 16,
         bottom: h - STATUS_H,
     }
 }
@@ -1790,7 +1927,7 @@ fn visible_capacity(w: i32, h: i32, view: ViewMode) -> usize {
     let ah = (area.bottom - area.top).max(1);
     match view {
         ViewMode::Details => (ah / ROW_H).max(1) as usize,
-        ViewMode::Icons => ((ah / GRID_CELL_H).max(1) as usize) * grid_cols(w),
+        ViewMode::Icons => ((ah / (GRID_CELL_H + 10)).max(1) as usize) * grid_cols(w),
     }
 }
 
@@ -1817,18 +1954,20 @@ fn item_rect(w: i32, h: i32, view: ViewMode, scroll: i32, fidx: usize) -> Option
         }
         ViewMode::Icons => {
             let cols = grid_cols(w);
+            let gap = 12;
+            let card_w = ((area.right - area.left - gap * (cols as i32 - 1)) / cols as i32).max(160);
             let row = (rel / cols) as i32;
             let col = (rel % cols) as i32;
-            let left = area.left + 8 + col * GRID_CELL_W;
-            let top = area.top + 4 + row * GRID_CELL_H;
+            let left = area.left + col * (card_w + gap);
+            let top = area.top + row * (GRID_CELL_H + 10);
             if top >= area.bottom {
                 return None;
             }
             Some(RECT {
                 left,
                 top,
-                right: left + GRID_CELL_W - 8,
-                bottom: top + GRID_CELL_H - 6,
+                right: left + card_w,
+                bottom: top + GRID_CELL_H,
             })
         }
     }
@@ -1840,7 +1979,7 @@ fn home_qa_rect(w: i32, idx: usize) -> RECT {
     let gap = 12;
     let r = (idx / cols as usize) as i32;
     let c = (idx % cols as usize) as i32;
-    let top = TAB_BAR_H + NAV_BAR_H + CMD_BAR_H + 46 + r * 72;
+    let top = TITLE_H + TAB_BAR_H + NAV_BAR_H + CMD_BAR_H + 46 + r * 72;
     let left = SIDEBAR_W + 20 + c * (cw + gap);
     RECT {
         left,
@@ -1852,7 +1991,7 @@ fn home_qa_rect(w: i32, idx: usize) -> RECT {
 
 fn home_drv_rect(w: i32, qa_count: usize, idx: usize) -> RECT {
     let qa_rows = ((qa_count + 2) / 3) as i32;
-    let base_y = TAB_BAR_H + NAV_BAR_H + CMD_BAR_H + 46 + qa_rows * 72 + 42;
+    let base_y = TITLE_H + TAB_BAR_H + NAV_BAR_H + CMD_BAR_H + 46 + qa_rows * 72 + 42;
     let cols = 2;
     let cw = ((w - SIDEBAR_W - 52) / cols).clamp(190, 330);
     let gap = 14;
@@ -1869,7 +2008,7 @@ fn home_drv_rect(w: i32, qa_count: usize, idx: usize) -> RECT {
 }
 
 fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
-    let (tab_count, side_count, qa_count, drv_count, scroll, flen, focus, loc, view, show_hidden) =
+    let (tab_count, side_count, qa_count, drv_count, scroll, flen, focus, loc, view, show_hidden, snap_open) =
         STATE.with(|s| {
             let s = s.borrow();
             let (sc, fl, lc) = s
@@ -1888,10 +2027,39 @@ fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
                 lc,
                 s.view,
                 s.show_hidden,
+                s.snap_open,
             )
         });
 
-    if y < TAB_BAR_H {
+    if snap_open {
+        let pop = snap_popover_rect(w);
+        if pt_in(&pop, x, y) {
+            for (i, (zr, _, _, _, _, _)) in snap_zone_rects(w).iter().enumerate() {
+                if pt_in(zr, x, y) {
+                    return HIT_SNAP_BASE - i as i32;
+                }
+            }
+            return HIT_WIN_MAX; // keep popover open inside padding
+        }
+    }
+
+    if y < TITLE_H {
+        let (r_search, r_min, r_max, r_close) = title_btn_rects(w);
+        if pt_in(&r_close, x, y) {
+            return HIT_WIN_CLOSE;
+        }
+        if pt_in(&r_max, x, y) {
+            return HIT_WIN_MAX;
+        }
+        if pt_in(&r_min, x, y) {
+            return HIT_WIN_MIN;
+        }
+        if pt_in(&r_search, x, y) {
+            return HIT_TITLE_SEARCH;
+        }
+        return HIT_NONE;
+    }
+    if y < TITLE_H + TAB_BAR_H {
         let (trs, plus_r) = tab_rects(w, tab_count);
         if pt_in(&plus_r, x, y) {
             return HIT_NEW_TAB;
@@ -1906,7 +2074,7 @@ fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
         }
         return HIT_NONE;
     }
-    if y < TAB_BAR_H + NAV_BAR_H {
+    if y < TITLE_H + TAB_BAR_H + NAV_BAR_H {
         let (rb, rf, ru, rr, rp, rs) = nav_rects(w);
         if pt_in(&rb, x, y) {
             return HIT_BACK;
@@ -1935,7 +2103,7 @@ fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
         }
         return HIT_NONE;
     }
-    if y < TAB_BAR_H + NAV_BAR_H + CMD_BAR_H {
+    if y < TITLE_H + TAB_BAR_H + NAV_BAR_H + CMD_BAR_H {
         for (r, _, id) in cmd_rects(w, view, show_hidden) {
             if pt_in(&r, x, y) {
                 return id;
@@ -1964,7 +2132,7 @@ fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
         }
         return HIT_NONE;
     }
-    let hdr_y = TAB_BAR_H + NAV_BAR_H + CMD_BAR_H;
+    let hdr_y = TITLE_H + TAB_BAR_H + NAV_BAR_H + CMD_BAR_H;
     if view == ViewMode::Details && y >= hdr_y && y < hdr_y + COL_HDR_H {
         let (date_x, type_x, size_x) = col_bounds(w);
         if x < date_x {
@@ -2308,15 +2476,163 @@ unsafe fn paint(hwnd: HWND) {
         FillRect(mem, &rc, bg);
         DeleteObject(bg as HGDIOBJ);
 
-        // Chrome backgrounds
-        let cbr = CreateSolidBrush(pal.chrome);
+        // Lumina 11 Glass Explorer custom titlebar (y = 0..TITLE_H)
+        let tbr = CreateSolidBrush(pal.surface);
         FillRect(
             mem,
             &RECT {
                 left: 0,
                 top: 0,
                 right: w,
-                bottom: TAB_BAR_H,
+                bottom: TITLE_H,
+            },
+            tbr,
+        );
+        DeleteObject(tbr as HGDIOBJ);
+        // Subtle specular top rim highlight
+        let rim_p = CreatePen(PS_SOLID, 1, pal.border);
+        let old_rp = SelectObject(mem, rim_p as HGDIOBJ);
+        MoveToEx(mem, 0, TITLE_H - 1, null_mut());
+        LineTo(mem, w, TITLE_H - 1);
+        SelectObject(mem, old_rp);
+        DeleteObject(rim_p as HGDIOBJ);
+
+        // Titlebar left: Folder icon + "Glass Explorer" + breadcrumb subtitle
+        if !dir_icon.is_null() {
+            DrawIconEx(mem, 16, (TITLE_H - 22) / 2, dir_icon, 22, 22, 0, null_mut(), DI_NORMAL);
+        }
+        let sub_path = s
+            .tabs
+            .get(s.active_tab)
+            .map(|t| match &t.loc {
+                Location::Home => "Home  >  Quick Access".to_string(),
+                Location::Dir(p) => {
+                    let parts: Vec<String> = breadcrumbs(p).into_iter().map(|(l, _)| l).collect();
+                    if parts.is_empty() {
+                        "Home".to_string()
+                    } else {
+                        format!("Home  >  {}", parts.join("  >  "))
+                    }
+                }
+                Location::ShellUri(u) => u.clone(),
+            })
+            .unwrap_or_else(|| "Home".to_string());
+        let (r_tsearch, r_min, r_max, r_close) = title_btn_rects(w);
+        draw_text(
+            mem,
+            "Glass Explorer",
+            &RECT {
+                left: 46,
+                top: 7,
+                right: (r_tsearch.left - 12).max(160),
+                bottom: 27,
+            },
+            f_hdr,
+            pal.text,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+        );
+        draw_text(
+            mem,
+            &sub_path,
+            &RECT {
+                left: 46,
+                top: 26,
+                right: (r_tsearch.left - 12).max(160),
+                bottom: 45,
+            },
+            f_small,
+            pal.dim,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+        );
+
+        // Titlebar center: frosted "Search files..." pill
+        if r_tsearch.right > r_tsearch.left + 80 {
+            let search_val = s
+                .tabs
+                .get(s.active_tab)
+                .map(|t| t.search.as_str())
+                .unwrap_or("");
+            let t_focused = s.focus == FocusMode::Search;
+            let t_hov = s.hover == HIT_TITLE_SEARCH;
+            round_rect_fill(
+                mem,
+                &r_tsearch,
+                9,
+                if t_focused || t_hov { pal.row_hov } else { pal.cmdbar },
+                Some(if t_focused { pal.accent } else { pal.border }),
+            );
+            draw_text(
+                mem,
+                "\u{E721}",
+                &RECT {
+                    left: r_tsearch.left + 10,
+                    top: r_tsearch.top,
+                    right: r_tsearch.left + 28,
+                    bottom: r_tsearch.bottom,
+                },
+                f_icon,
+                pal.dim,
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+            );
+            let ts_owned;
+            let ts_txt = if t_focused {
+                ts_owned = format!("{}|", search_val);
+                &ts_owned
+            } else if search_val.is_empty() {
+                "Search files..."
+            } else {
+                search_val
+            };
+            draw_text(
+                mem,
+                ts_txt,
+                &RECT {
+                    left: r_tsearch.left + 32,
+                    top: r_tsearch.top,
+                    right: r_tsearch.right - 12,
+                    bottom: r_tsearch.bottom,
+                },
+                f_ui,
+                if search_val.is_empty() && !t_focused { pal.dim } else { pal.text },
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+            );
+        }
+
+        // Titlebar right: Minimize, Maximize (Snap Layouts), Close
+        for (r, glyph, hid, is_close) in [
+            (&r_min, "\u{E921}", HIT_WIN_MIN, false),
+            (&r_max, if IsZoomed(hwnd) != 0 { "\u{E923}" } else { "\u{E922}" }, HIT_WIN_MAX, false),
+            (&r_close, "\u{E8BB}", HIT_WIN_CLOSE, true),
+        ] {
+            let hov = s.hover == hid || (hid == HIT_WIN_MAX && s.snap_open);
+            if hov {
+                round_rect_fill(
+                    mem,
+                    r,
+                    8,
+                    if is_close { pal.danger } else { pal.row_hov },
+                    if !is_close { Some(pal.border) } else { None },
+                );
+            }
+            draw_text(
+                mem,
+                glyph,
+                r,
+                f_chev,
+                if hov && is_close { rgb(255, 255, 255) } else { pal.text },
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+            );
+        }
+
+        // Chrome backgrounds below titlebar
+        let cbr = CreateSolidBrush(pal.chrome);
+        FillRect(
+            mem,
+            &RECT {
+                left: 0,
+                top: TITLE_H,
+                right: w,
+                bottom: TITLE_H + TAB_BAR_H,
             },
             cbr,
         );
@@ -2327,9 +2643,9 @@ unsafe fn paint(hwnd: HWND) {
             mem,
             &RECT {
                 left: 0,
-                top: TAB_BAR_H,
+                top: TITLE_H + TAB_BAR_H,
                 right: w,
-                bottom: TAB_BAR_H + NAV_BAR_H,
+                bottom: TITLE_H + TAB_BAR_H + NAV_BAR_H,
             },
             nbr,
         );
@@ -2340,13 +2656,27 @@ unsafe fn paint(hwnd: HWND) {
             mem,
             &RECT {
                 left: 0,
-                top: TAB_BAR_H + NAV_BAR_H,
+                top: TITLE_H + TAB_BAR_H + NAV_BAR_H,
                 right: w,
-                bottom: TAB_BAR_H + NAV_BAR_H + CMD_BAR_H,
+                bottom: TITLE_H + TAB_BAR_H + NAV_BAR_H + CMD_BAR_H,
             },
             cmbr,
         );
         DeleteObject(cmbr as HGDIOBJ);
+
+        // Inset darker translucent sidebar background
+        let sbr = CreateSolidBrush(pal.chrome);
+        FillRect(
+            mem,
+            &RECT {
+                left: 0,
+                top: TITLE_H + TAB_BAR_H + NAV_BAR_H + CMD_BAR_H,
+                right: SIDEBAR_W,
+                bottom: h - STATUS_H,
+            },
+            sbr,
+        );
+        DeleteObject(sbr as HGDIOBJ);
 
         // Tabs
         let (trs, plus_r) = tab_rects(w, s.tabs.len());
@@ -2696,11 +3026,11 @@ unsafe fn paint(hwnd: HWND) {
         }
 
         // Dividers
-        let top_y = TAB_BAR_H + NAV_BAR_H + CMD_BAR_H;
+        let top_y = TITLE_H + TAB_BAR_H + NAV_BAR_H + CMD_BAR_H;
         let dp = CreatePen(PS_SOLID, 1, pal.border);
         let op = SelectObject(mem, dp as HGDIOBJ);
-        MoveToEx(mem, 0, TAB_BAR_H + NAV_BAR_H, null_mut());
-        LineTo(mem, w, TAB_BAR_H + NAV_BAR_H);
+        MoveToEx(mem, 0, TITLE_H + TAB_BAR_H + NAV_BAR_H, null_mut());
+        LineTo(mem, w, TITLE_H + TAB_BAR_H + NAV_BAR_H);
         MoveToEx(mem, 0, top_y, null_mut());
         LineTo(mem, w, top_y);
         MoveToEx(mem, SIDEBAR_W, top_y, null_mut());
@@ -3220,7 +3550,7 @@ unsafe fn paint(hwnd: HWND) {
                         );
                     }
                 } else {
-                    // Icons grid view
+                    // Lumina 11 2-Column Frosted Glass Cards view
                     for (fidx, &eidx) in tab
                         .filtered
                         .iter()
@@ -3238,23 +3568,26 @@ unsafe fn paint(hwnd: HWND) {
                         let is_drop = s.dragging && e.is_dir && s.drop_hit == fidx as i32;
                         let is_cut = cut_set.map(|cs| cs.contains(&e.path)).unwrap_or(false);
 
-                        if is_drop {
-                            round_rect_fill(mem, &rr, 7, pal.accent_bg, Some(pal.accent));
+                        let (fill_c, border_c) = if is_drop {
+                            (pal.accent_bg, pal.accent)
                         } else if sel {
-                            round_rect_fill(mem, &rr, 7, pal.row_sel, Some(pal.accent));
+                            (pal.row_sel, pal.accent)
                         } else if hov {
-                            round_rect_fill(mem, &rr, 7, pal.row_hov, None);
-                        }
+                            (pal.row_hov, pal.border)
+                        } else {
+                            (pal.surface, pal.border)
+                        };
+                        round_rect_fill(mem, &rr, 12, fill_c, Some(border_c));
 
+                        let icon_box = RECT {
+                            left: rr.left + 14,
+                            top: rr.top + (GRID_CELL_H - 36) / 2,
+                            right: rr.left + 50,
+                            bottom: rr.top + (GRID_CELL_H + 36) / 2,
+                        };
                         let drawn_thumb = if is_image_ext(&e.icon_key) {
                             if let Some(th) = s.thumbs.get(&e.path).and_then(|o| *o) {
-                                let tr = RECT {
-                                    left: rr.left + 8,
-                                    top: rr.top + 6,
-                                    right: rr.right - 8,
-                                    bottom: rr.top + 56,
-                                };
-                                draw_thumb_fit(mem, th, &tr, Some(pal.border));
+                                draw_thumb_fit(mem, th, &icon_box, Some(pal.border));
                                 true
                             } else {
                                 false
@@ -3271,8 +3604,8 @@ unsafe fn paint(hwnd: HWND) {
                             {
                                 DrawIconEx(
                                     mem,
-                                    (rr.left + rr.right - 32) / 2,
-                                    rr.top + 14,
+                                    icon_box.left + 2,
+                                    icon_box.top + 2,
                                     ic,
                                     32,
                                     32,
@@ -3281,16 +3614,15 @@ unsafe fn paint(hwnd: HWND) {
                                     DI_NORMAL,
                                 );
                             } else {
-                                let cx = (rr.left + rr.right) / 2;
                                 round_rect_fill(
                                     mem,
                                     &RECT {
-                                        left: cx - 16,
-                                        top: rr.top + 16,
-                                        right: cx + 16,
-                                        bottom: rr.top + 44,
+                                        left: icon_box.left + 2,
+                                        top: icon_box.top + 4,
+                                        right: icon_box.right - 2,
+                                        bottom: icon_box.bottom - 4,
                                     },
-                                    4,
+                                    6,
                                     if e.is_dir { pal.folder } else { pal.accent },
                                     None,
                                 );
@@ -3304,22 +3636,43 @@ unsafe fn paint(hwnd: HWND) {
                         } else {
                             &e.name
                         };
+                        let cy = (rr.top + rr.bottom) / 2;
                         draw_text(
                             mem,
                             display,
                             &RECT {
-                                left: rr.left + 4,
-                                top: rr.top + 60,
-                                right: rr.right - 4,
-                                bottom: rr.bottom - 4,
+                                left: icon_box.right + 12,
+                                top: cy - 20,
+                                right: rr.right - 12,
+                                bottom: cy + 2,
                             },
-                            if sel { f_semi } else { f_small },
-                            if is_cut || e.is_hidden {
-                                pal.dim
+                            f_semi,
+                            if is_cut || e.is_hidden { pal.dim } else { pal.text },
+                            DT_SINGLELINE | DT_BOTTOM | DT_LEFT | DT_END_ELLIPSIS,
+                        );
+                        let meta_line = if e.is_dir {
+                            if e.mtime.is_empty() {
+                                "Folder".to_string()
                             } else {
-                                pal.text
+                                format!("Folder  ·  Modified {}", e.mtime)
+                            }
+                        } else if e.mtime.is_empty() {
+                            fmt_size(e.size)
+                        } else {
+                            format!("{}  ·  Modified {}", fmt_size(e.size), e.mtime)
+                        };
+                        draw_text(
+                            mem,
+                            &meta_line,
+                            &RECT {
+                                left: icon_box.right + 12,
+                                top: cy + 3,
+                                right: rr.right - 12,
+                                bottom: cy + 22,
                             },
-                            DT_WORDBREAK | DT_CENTER | DT_END_ELLIPSIS,
+                            f_small,
+                            pal.dim,
+                            DT_SINGLELINE | DT_TOP | DT_LEFT | DT_END_ELLIPSIS,
                         );
                     }
                 }
@@ -3592,6 +3945,31 @@ unsafe fn paint(hwnd: HWND) {
                 pal.dim,
                 DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
             );
+        }
+        // Maximize Hover Snap Layouts Popover (drawn on top of all content)
+        if s.snap_open {
+            let pop = snap_popover_rect(w);
+            round_rect_fill(mem, &pop, 14, pal.surface, Some(rgb(96, 120, 160)));
+            let zones = snap_zone_rects(w);
+            for (i, (zr, lbl, _, _, _, _)) in zones.iter().enumerate() {
+                let z_hov = s.hover == HIT_SNAP_BASE - i as i32;
+                let (zf, zb, zt) = if z_hov {
+                    (rgb(125, 211, 252), rgb(186, 230, 253), rgb(15, 23, 42))
+                } else {
+                    (pal.row_hov, pal.border, pal.text)
+                };
+                round_rect_fill(mem, zr, 6, zf, Some(zb));
+                if !lbl.is_empty() {
+                    draw_text(
+                        mem,
+                        lbl,
+                        zr,
+                        f_semi,
+                        zt,
+                        DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+                    );
+                }
+            }
         }
     });
 
@@ -4015,7 +4393,7 @@ unsafe fn cmd_action(hwnd: HWND, id: i32) {
         HIT_CMD_NEW => {
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
-            show_new_menu(hwnd, 12, TAB_BAR_H + NAV_BAR_H + CMD_BAR_H - 4);
+            show_new_menu(hwnd, 12, TITLE_H + TAB_BAR_H + NAV_BAR_H + CMD_BAR_H - 4);
             return;
         }
         HIT_CMD_CUT => {
@@ -4100,7 +4478,7 @@ unsafe fn cmd_action(hwnd: HWND, id: i32) {
                     .map(|(r, _, _)| r.left)
                     .unwrap_or(400)
             });
-            show_sort_menu(hwnd, x, TAB_BAR_H + NAV_BAR_H + CMD_BAR_H - 4);
+            show_sort_menu(hwnd, x, TITLE_H + TAB_BAR_H + NAV_BAR_H + CMD_BAR_H - 4);
             return;
         }
         HIT_CMD_VIEW => {
@@ -4244,6 +4622,71 @@ unsafe fn ensure_visible(hwnd: HWND, fidx: i32) {
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        WM_NCCALCSIZE => {
+            if wparam != 0 {
+                // Keep native borderless DWM rounded corners + shadow, adjust maximized inset.
+                if IsZoomed(hwnd) != 0 {
+                    let params = lparam as *mut NCCALCSIZE_PARAMS;
+                    if !params.is_null() {
+                        let pad = GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                        (*params).rgrc[0].left += pad;
+                        (*params).rgrc[0].top += pad;
+                        (*params).rgrc[0].right -= pad;
+                        (*params).rgrc[0].bottom -= pad;
+                    }
+                }
+                0
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        WM_NCHITTEST => {
+            let mut wr: RECT = std::mem::zeroed();
+            GetWindowRect(hwnd, &mut wr);
+            let sx = (lparam & 0xFFFF) as i16 as i32;
+            let sy = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            let lx = sx - wr.left;
+            let ly = sy - wr.top;
+            let w = wr.right - wr.left;
+            let h = wr.bottom - wr.top;
+            let b = 6;
+            if IsZoomed(hwnd) == 0 {
+                let left = lx < b;
+                let right = lx >= w - b;
+                let top = ly < b;
+                let bot = ly >= h - b;
+                if top && left { return HTTOPLEFT as LRESULT; }
+                if top && right { return HTTOPRIGHT as LRESULT; }
+                if bot && left { return HTBOTTOMLEFT as LRESULT; }
+                if bot && right { return HTBOTTOMRIGHT as LRESULT; }
+                if left { return HTLEFT as LRESULT; }
+                if right { return HTRIGHT as LRESULT; }
+                if top { return HTTOP as LRESULT; }
+                if bot { return HTBOTTOM as LRESULT; }
+            }
+            if ly >= 0 && ly < TITLE_H {
+                let (r_search, r_min, r_max, r_close) = title_btn_rects(w);
+                if !pt_in(&r_search, lx, ly)
+                    && !pt_in(&r_min, lx, ly)
+                    && !pt_in(&r_max, lx, ly)
+                    && !pt_in(&r_close, lx, ly)
+                {
+                    return HTCAPTION as LRESULT;
+                }
+            }
+            HTCLIENT as LRESULT
+        }
+        WM_TIMER => {
+            if wparam == TIMER_SNAP_OPEN {
+                KillTimer(hwnd, TIMER_SNAP_OPEN);
+                let should_open = STATE.with(|s| s.borrow().hover == HIT_WIN_MAX);
+                if should_open {
+                    STATE.with(|s| s.borrow_mut().snap_open = true);
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                }
+            }
+            0
+        }
         WM_CREATE => {
             apply_theme(hwnd);
             DragAcceptFiles(hwnd, TRUE);
@@ -4480,13 +4923,26 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
 
             let changed = STATE.with(|s| {
                 let mut s = s.borrow_mut();
+                let mut dirty = false;
                 if s.hover != h {
                     s.hover = h;
-                    true
-                } else {
-                    false
+                    dirty = true;
                 }
+                let in_snap = h == HIT_WIN_MAX || (h <= HIT_SNAP_BASE && h > HIT_SNAP_BASE - 16);
+                if !in_snap && s.snap_open {
+                    s.snap_open = false;
+                    dirty = true;
+                }
+                dirty
             });
+            if h == HIT_WIN_MAX {
+                let already_open = STATE.with(|s| s.borrow().snap_open);
+                if !already_open {
+                    SetTimer(hwnd, TIMER_SNAP_OPEN, 220, None);
+                }
+            } else {
+                KillTimer(hwnd, TIMER_SNAP_OPEN);
+            }
             if changed {
                 InvalidateRect(hwnd, null_mut(), FALSE);
             }
@@ -4498,7 +4954,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_MOUSELEAVE => {
-            STATE.with(|s| s.borrow_mut().hover = HIT_NONE);
+            KillTimer(hwnd, TIMER_SNAP_OPEN);
+            STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                s.hover = HIT_NONE;
+                s.snap_open = false;
+            });
             InvalidateRect(hwnd, null_mut(), FALSE);
             0
         }
@@ -4509,6 +4970,42 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             GetClientRect(hwnd, &mut rc);
             let h = hit_test(rc.right, rc.bottom, x, y);
             match h {
+                c if c <= HIT_SNAP_BASE && c > HIT_SNAP_BASE - 16 => {
+                    let zone = (HIT_SNAP_BASE - c) as usize;
+                    STATE.with(|s| s.borrow_mut().snap_open = false);
+                    apply_snap_zone(hwnd, zone);
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                    return 0;
+                }
+                HIT_WIN_MIN => {
+                    STATE.with(|s| s.borrow_mut().snap_open = false);
+                    ShowWindow(hwnd, SW_MINIMIZE);
+                    return 0;
+                }
+                HIT_WIN_MAX => {
+                    KillTimer(hwnd, TIMER_SNAP_OPEN);
+                    STATE.with(|s| s.borrow_mut().snap_open = false);
+                    if IsZoomed(hwnd) != 0 {
+                        ShowWindow(hwnd, SW_RESTORE);
+                    } else {
+                        ShowWindow(hwnd, SW_MAXIMIZE);
+                    }
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                    return 0;
+                }
+                HIT_WIN_CLOSE => {
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    return 0;
+                }
+                HIT_TITLE_SEARCH => {
+                    STATE.with(|s| {
+                        let mut s = s.borrow_mut();
+                        s.snap_open = false;
+                        s.focus = FocusMode::Search;
+                    });
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                    return 0;
+                }
                 c if c <= HIT_CMD_NEW && c >= HIT_CMD_PREVIEW => {
                     cmd_action(hwnd, c);
                     return 0;
@@ -4887,7 +5384,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 });
                 InvalidateRect(hwnd, null_mut(), FALSE);
                 show_context_menu(hwnd);
-            } else if y > TAB_BAR_H + NAV_BAR_H + CMD_BAR_H && x > SIDEBAR_W {
+            } else if y > TITLE_H + TAB_BAR_H + NAV_BAR_H + CMD_BAR_H && x > SIDEBAR_W {
                 STATE.with(|s| {
                     let mut s = s.borrow_mut();
                     let ai = s.active_tab;
