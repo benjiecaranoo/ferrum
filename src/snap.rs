@@ -30,13 +30,14 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::canvas::Canvas;
-use crate::util::{mix, wide};
+use crate::util::{mix, rgb, wide};
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const GAP: i32 = 4;
-const POPUP_W: i32 = 516;
-const POPUP_H: i32 = 198;
-const CORNER_R: i32 = 12;
+const POPUP_W: i32 = 540;
+const POPUP_H: i32 = 216;
+/// Matches DWM's `DWMWCP_ROUND` hardware corner so the border never double-curves.
+const CORNER_R: i32 = 8;
 
 /// Fractional rectangle inside the monitor work area `(x0, y0, x1, y1)` in `[0.0, 1.0]`.
 #[derive(Clone, Copy)]
@@ -308,11 +309,11 @@ fn zone_caption(li: usize, zi: usize) -> &'static str {
 
 /// Compute the 5 layout preview cards (3 on row 1, 2 on row 2) inside the popup.
 fn layout_cards(w: i32, h: i32) -> Vec<(RECT, usize)> {
-    let pad = 16;
-    let gap_x = 12;
-    let gap_y = 10;
-    let top = 40;
-    let footer = 28;
+    let pad = 18;
+    let gap_x = 14;
+    let gap_y = 12;
+    let top = 46;
+    let footer = 30;
     let card_w = (w - pad * 2 - gap_x * 2) / 3;
     let card_h = (h - top - footer - gap_y) / 2;
     let mut out = Vec::with_capacity(LAYOUTS.len());
@@ -349,10 +350,11 @@ fn layout_cards(w: i32, h: i32) -> Vec<(RECT, usize)> {
 }
 
 fn zone_preview_rect(card: &RECT, z: FracZone) -> RECT {
-    let cw = ((card.right - card.left) - 10) as f32;
-    let ch = ((card.bottom - card.top) - 10) as f32;
-    let ox = card.left + 5;
-    let oy = card.top + 5;
+    let inset = 7;
+    let cw = ((card.right - card.left) - inset * 2) as f32;
+    let ch = ((card.bottom - card.top) - inset * 2) as f32;
+    let ox = card.left + inset;
+    let oy = card.top + inset;
     let pad = 2;
     RECT {
         left: ox + (z.x0 * cw).round() as i32 + pad,
@@ -394,7 +396,18 @@ unsafe fn paint(hwnd: HWND) {
         return;
     };
     let th = crate::theme::current();
-    canvas.paint_mica_panel(&rc, CORNER_R);
+    let lumina = crate::theme::is_aether_active();
+    if lumina {
+        // Lumina 11 refractive glass: translucent acrylic + obsidian tint.
+        canvas.paint_acrylic_panel(hwnd, &rc, CORNER_R, 0.56, 0.68);
+        canvas.blend_round_rect(&rc, 0, rgb(22, 28, 42), 0.24);
+    } else {
+        canvas.paint_mica_panel(&rc, CORNER_R);
+    }
+    let c_text = if lumina { rgb(248, 250, 252) } else { th.text };
+    let c_dim = if lumina { rgb(148, 163, 184) } else { th.text_dim };
+    let c_acc = if lumina { rgb(96, 165, 250) } else { th.accent };
+    let c_acc_txt = if lumina { rgb(125, 211, 252) } else { th.accent };
 
     let font = CreateFontW(
         -13,
@@ -431,14 +444,14 @@ unsafe fn paint(hwnd: HWND) {
 
     // Header row: title + subtle "Win + Z" keycap badge.
     let old_f = SelectObject(canvas.dc, font as HGDIOBJ);
-    SetTextColor(canvas.dc, th.text);
+    SetTextColor(canvas.dc, c_text);
     SetBkMode(canvas.dc, TRANSPARENT as i32);
     let title = wide("Snap layouts");
     let mut tr = RECT {
-        left: 18,
-        top: 10,
-        right: w - 86,
-        bottom: 32,
+        left: 20,
+        top: 12,
+        right: w - 96,
+        bottom: 36,
     };
     DrawTextW(
         canvas.dc,
@@ -449,15 +462,15 @@ unsafe fn paint(hwnd: HWND) {
     );
 
     let badge = RECT {
-        left: w - 74,
-        top: 12,
-        right: w - 16,
-        bottom: 30,
+        left: w - 82,
+        top: 14,
+        right: w - 18,
+        bottom: 34,
     };
-    canvas.blend_round_rect(&badge, 5, th.bar_hover, if th.light { 0.10 } else { 0.09 });
-    canvas.stroke_round_rect_aa(&badge, 5, th.bar_top_border, if th.light { 0.16 } else { 0.20 });
+    canvas.blend_round_rect(&badge, 6, if lumina { rgb(255, 255, 255) } else { th.bar_hover }, if lumina { 0.07 } else if th.light { 0.10 } else { 0.09 });
+    canvas.stroke_round_rect_aa(&badge, 6, if lumina { rgb(255, 255, 255) } else { th.bar_top_border }, if lumina { 0.16 } else if th.light { 0.16 } else { 0.20 });
     SelectObject(canvas.dc, font_sm as HGDIOBJ);
-    SetTextColor(canvas.dc, th.text_dim);
+    SetTextColor(canvas.dc, c_dim);
     let mut br = badge;
     let bw = wide("Win + Z");
     DrawTextW(
@@ -482,18 +495,48 @@ unsafe fn paint(hwnd: HWND) {
 
     for (card, li) in layout_cards(w, h) {
         let layout_hovered = matches!(hover, Some((hli, _)) if hli == li);
-        // Subtle outer well grouping each layout diagram.
-        canvas.blend_round_rect(&card, 7, well_bg, if layout_hovered { 0.85 } else { 0.55 });
-        canvas.stroke_round_rect_aa(
-            &card,
-            7,
-            if layout_hovered { th.accent } else { th.bar_top_border },
-            if layout_hovered { 0.42 } else { 0.14 },
-        );
+        if lumina {
+            // Frosted glass well per layout; glows sky-blue when that layout is hovered.
+            canvas.blend_round_rect(&card, 10, rgb(255, 255, 255), if layout_hovered { 0.09 } else { 0.05 });
+            canvas.stroke_round_rect_aa(
+                &card,
+                10,
+                if layout_hovered { c_acc } else { rgb(255, 255, 255) },
+                if layout_hovered { 0.55 } else { 0.12 },
+            );
+        } else {
+            canvas.blend_round_rect(&card, 7, well_bg, if layout_hovered { 0.85 } else { 0.55 });
+            canvas.stroke_round_rect_aa(
+                &card,
+                7,
+                if layout_hovered { th.accent } else { th.bar_top_border },
+                if layout_hovered { 0.42 } else { 0.14 },
+            );
+        }
 
         for (zi, &z) in LAYOUTS[li].iter().enumerate() {
             let zr = zone_preview_rect(&card, z);
             let is_hov = hover == Some((li, zi));
+            if lumina {
+                if is_hov {
+                    // Soft outer glow ring, solid sky-blue zone, top sheen, crisp rim.
+                    let glow = RECT { left: zr.left - 2, top: zr.top - 2, right: zr.right + 2, bottom: zr.bottom + 2 };
+                    canvas.blend_round_rect(&glow, 7, c_acc, 0.26);
+                    canvas.blend_round_rect(&zr, 5, c_acc, 0.95);
+                    let sheen = RECT {
+                        left: zr.left + 2,
+                        top: zr.top + 1,
+                        right: zr.right - 2,
+                        bottom: zr.top + ((zr.bottom - zr.top) / 3).max(4),
+                    };
+                    canvas.blend_round_rect(&sheen, 4, 0xFFFFFF, 0.20);
+                    canvas.stroke_round_rect_aa(&zr, 5, 0xFFFFFF, 0.45);
+                } else {
+                    canvas.blend_round_rect(&zr, 5, rgb(255, 255, 255), if layout_hovered { 0.20 } else { 0.13 });
+                    canvas.stroke_round_rect_aa(&zr, 5, rgb(255, 255, 255), if layout_hovered { 0.34 } else { 0.20 });
+                }
+                continue;
+            }
             if is_hov {
                 canvas.blend_round_rect(&zr, 4, th.accent, 0.94);
                 // Crisp top inner highlight sheen.
@@ -522,13 +565,13 @@ unsafe fn paint(hwnd: HWND) {
     };
     SetTextColor(
         canvas.dc,
-        if hover.is_some() { th.accent } else { th.text_dim },
+        if hover.is_some() { c_acc_txt } else { c_dim },
     );
     let mut fr = RECT {
         left: 16,
-        top: h - 25,
+        top: h - 27,
         right: w - 16,
-        bottom: h - 6,
+        bottom: h - 7,
     };
     let cw = wide(caption);
     DrawTextW(
@@ -542,6 +585,11 @@ unsafe fn paint(hwnd: HWND) {
     SelectObject(canvas.dc, old_f);
     DeleteObject(font as HGDIOBJ);
     DeleteObject(font_sm as HGDIOBJ);
+
+    // Single crisp 1px specular border, drawn last so nothing overwrites the corners.
+    if lumina {
+        canvas.stroke_round_rect_aa(&rc, CORNER_R, rgb(255, 255, 255), 0.20);
+    }
 
     BitBlt(hdc, 0, 0, w, h, canvas.dc, 0, 0, SRCCOPY);
     drop(canvas);
@@ -1196,7 +1244,19 @@ unsafe fn assist_paint(hwnd: HWND) {
         return;
     };
     let th = crate::theme::current();
-    canvas.paint_mica_panel(&rc, CORNER_R);
+    let lumina = crate::theme::is_aether_active();
+    if lumina {
+        // Lumina 11 refractive glass: translucent acrylic + obsidian tint.
+        canvas.paint_acrylic_panel(hwnd, &rc, CORNER_R, 0.56, 0.68);
+        canvas.blend_round_rect(&rc, 0, rgb(22, 28, 42), 0.24);
+    } else {
+        canvas.paint_mica_panel(&rc, CORNER_R);
+    }
+    let c_text = if lumina { rgb(248, 250, 252) } else { th.text };
+    let c_dim = if lumina { rgb(148, 163, 184) } else { th.text_dim };
+    let c_acc = if lumina { rgb(96, 165, 250) } else { th.accent };
+    let c_acc_txt = if lumina { rgb(125, 211, 252) } else { th.accent };
+    let _ = (c_text, c_dim, c_acc, c_acc_txt);
 
     let font_hdr = CreateFontW(
         -14, 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32,
