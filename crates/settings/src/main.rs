@@ -203,17 +203,20 @@ unsafe fn reg_write_string(root: HKEY, sub: &str, name: &str, val: &str) {
 }
 
 unsafe fn broadcast_setting_change(section: &str) {
-    let param = wide(section);
-    let mut _res: usize = 0;
-    SendMessageTimeoutW(
-        HWND_BROADCAST,
-        WM_SETTINGCHANGE,
-        0,
-        param.as_ptr() as LPARAM,
-        SMTO_ABORTIFHUNG,
-        150,
-        &mut _res,
-    );
+    let sec = section.to_string();
+    std::thread::spawn(move || {
+        let param = wide(&sec);
+        let mut _res: usize = 0;
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            param.as_ptr() as LPARAM,
+            SMTO_ABORTIFHUNG,
+            150,
+            &mut _res,
+        );
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -2153,30 +2156,27 @@ unsafe fn round_fill(dc: HDC, r: &RECT, rad: i32, fill: u32, border: Option<u32>
 }
 
 unsafe fn draw_aurora_card(dc: HDC, r: &RECT, rad: i32, preset_idx: usize, border: u32) {
+    use std::collections::HashMap;
+    thread_local! {
+        static AURORA_CACHE: RefCell<HashMap<(usize, i32, i32, u32), Vec<u32>>> = RefCell::new(HashMap::new());
+    }
+
     let w = r.right - r.left;
     let h = r.bottom - r.top;
     if w <= 0 || h <= 0 {
         return;
     }
-    let rad_f = (rad as f32).min(w as f32 * 0.5).min(h as f32 * 0.5);
-    let tmp_dc = CreateCompatibleDC(dc);
-    let bmi = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w,
-            biHeight: -h,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB,
-            ..std::mem::zeroed()
-        },
-        bmiColors: [std::mem::zeroed(); 1],
-    };
-    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-    let dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
-    if !dib.is_null() && !bits.is_null() {
-        let old = SelectObject(tmp_dc, dib as HGDIOBJ);
-        let px = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
+    let key = (preset_idx, w, h, border);
+    let cached_px = AURORA_CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        if let Some(v) = map.get(&key) {
+            return v.clone();
+        }
+        if map.len() > 24 {
+            map.clear();
+        }
+        let rad_f = (rad as f32).min(w as f32 * 0.5).min(h as f32 * 0.5);
+        let mut out = vec![0u32; (w * h) as usize];
         let (br, bg, bb) = ((border & 0xFF) as f32, ((border >> 8) & 0xFF) as f32, ((border >> 16) & 0xFF) as f32);
         let (c0, c1, c2) = match preset_idx {
             0 => ((10.0f32, 18.0, 44.0), (56.0, 189.0, 248.0), (147.0, 51.0, 234.0)),
@@ -2195,10 +2195,8 @@ unsafe fn draw_aurora_card(dc: HDC, r: &RECT, rad: i32, preset_idx: usize, borde
                 let dist = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - rad_f;
                 let outer_a = (0.5 - dist).clamp(0.0, 1.0);
                 if outer_a <= 0.0 {
-                    px[(y * w + x) as usize] = 0;
                     continue;
                 }
-                // Smooth glowing aurora ribbon wave
                 let wave1 = (0.48 - 0.18 * (u * 4.2 - 0.6).sin() - v).abs();
                 let glow1 = (1.0 - (wave1 * 4.2).clamp(0.0, 1.0)).powi(2);
                 let wave2 = (0.62 + 0.14 * (u * 3.6 + 0.8).cos() - v).abs();
@@ -2206,7 +2204,6 @@ unsafe fn draw_aurora_card(dc: HDC, r: &RECT, rad: i32, preset_idx: usize, borde
                 let mut cr = c0.0 + (c1.0 - c0.0) * glow1 * 0.92 + (c2.0 - c0.0) * glow2 * 0.65;
                 let mut cg = c0.1 + (c1.1 - c0.1) * glow1 * 0.92 + (c2.1 - c0.1) * glow2 * 0.65;
                 let mut cb = c0.2 + (c1.2 - c0.2) * glow1 * 0.92 + (c2.2 - c0.2) * glow2 * 0.65;
-                // Frosted bottom label band
                 if v > 0.72 {
                     let ft = ((v - 0.72) / 0.10).clamp(0.0, 1.0);
                     let (lr, lg, lb) = if preset_idx == 3 { (170.0, 184.0, 204.0) } else { (14.0, 19.0, 32.0) };
@@ -2222,9 +2219,31 @@ unsafe fn draw_aurora_card(dc: HDC, r: &RECT, rad: i32, preset_idx: usize, borde
                 let pr = (cr * outer_a).round() as u32;
                 let pg = (cg * outer_a).round() as u32;
                 let pb = (cb * outer_a).round() as u32;
-                px[(y * w + x) as usize] = (a << 24) | (pr << 16) | (pg << 8) | pb;
+                out[(y * w + x) as usize] = (a << 24) | (pr << 16) | (pg << 8) | pb;
             }
         }
+        map.insert(key, out.clone());
+        out
+    });
+
+    let tmp_dc = CreateCompatibleDC(dc);
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..std::mem::zeroed()
+        },
+        bmiColors: [std::mem::zeroed(); 1],
+    };
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    let dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+    if !dib.is_null() && !bits.is_null() {
+        let old = SelectObject(tmp_dc, dib as HGDIOBJ);
+        std::ptr::copy_nonoverlapping(cached_px.as_ptr(), bits as *mut u32, cached_px.len());
         let bf = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
