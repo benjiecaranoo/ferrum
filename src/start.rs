@@ -179,6 +179,7 @@ fn recent_file_at(slot: usize) -> Option<(String, String)> {
 
 /// True when the user clicked the Start menu search pill or started typing.
 static SEARCH_FOCUSED: AtomicBool = AtomicBool::new(false);
+static SUBMENU_OPEN: AtomicBool = AtomicBool::new(false);
 /// Keyboard-selected result index in Search / List mode.
 static SELECTED_MATCH: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 /// True when the Recommended section is expanded ("More >" was clicked).
@@ -335,7 +336,7 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_ACTIVATE => {
             let active = (wparam as u32 & 0xFFFF) != 0;
-            if !active {
+            if !active && !SUBMENU_OPEN.load(Ordering::SeqCst) {
                 try_with_state(|st| hide_external(st));
             }
             0
@@ -1508,7 +1509,9 @@ unsafe fn app_context_menu(hwnd: HWND, name: &str, path: &str) {
     AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
     AppendMenuW(menu, MF_STRING, 4, wide("Uninstall").as_ptr());
 
+    SUBMENU_OPEN.store(true, Ordering::SeqCst);
     let cmd = crate::menu::track_popup_menu(hwnd, menu, false) as i32;
+    SUBMENU_OPEN.store(false, Ordering::SeqCst);
 
     match cmd as usize {
         1 => {
@@ -1564,7 +1567,9 @@ unsafe fn recent_context_menu(hwnd: HWND, path: &str) {
     }
     AppendMenuW(menu, MF_STRING, 1, wide("Open").as_ptr());
     AppendMenuW(menu, MF_STRING, 2, wide("Open file location").as_ptr());
+    SUBMENU_OPEN.store(true, Ordering::SeqCst);
     let cmd = crate::menu::track_popup_menu(hwnd, menu, false) as i32;
+    SUBMENU_OPEN.store(false, Ordering::SeqCst);
 
     match cmd as usize {
         1 => {
@@ -1596,7 +1601,9 @@ unsafe fn profile_menu(hwnd: HWND) {
     AppendMenuW(menu, MF_STRING, 3, w_signout.as_ptr());
     AppendMenuW(menu, MF_STRING, 4, w_switch.as_ptr());
 
+    SUBMENU_OPEN.store(true, Ordering::SeqCst);
     let cmd = crate::menu::track_popup_menu(hwnd, menu, true) as i32;
+    SUBMENU_OPEN.store(false, Ordering::SeqCst);
 
     match cmd {
         1 => {
@@ -1671,7 +1678,9 @@ unsafe fn power_menu(hwnd: HWND) {
     AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
     AppendMenuW(menu, MF_STRING, 4, wide("Lock").as_ptr());
     AppendMenuW(menu, MF_STRING, 5, wide("Sign out").as_ptr());
+    SUBMENU_OPEN.store(true, Ordering::SeqCst);
     let cmd = crate::menu::track_popup_menu(hwnd, menu, true) as i32;
+    SUBMENU_OPEN.store(false, Ordering::SeqCst);
     if cmd == 0 {
         return;
     }
