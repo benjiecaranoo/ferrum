@@ -1258,20 +1258,33 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             right: cx + half,
             bottom: cy + half,
         };
+        let aether = st.menubar_mode;
+        let tk = crate::macwidgets::tokens();
+        let today_col = if aether {
+            rgb(tk.accent_rgb.0, tk.accent_rgb.1, tk.accent_rgb.2)
+        } else {
+            th.today_bg
+        };
+        let today_fg = if aether && !tk.light {
+            rgb(11, 13, 18)
+        } else {
+            th.today_text
+        };
+        let today_rad = if aether { px(7) } else { half };
         if is_today {
-            canvas.blend_round_rect(&circle, half, th.today_bg, 1.0);
+            canvas.blend_round_rect(&circle, today_rad, today_col, 1.0);
         } else if hovered {
-            canvas.blend_round_rect(&circle, half, th.bar_hover, 0.12);
+            canvas.blend_round_rect(&circle, today_rad, th.bar_hover, 0.12);
         } else if is_selected {
-            canvas.blend_round_rect(&circle, half, th.accent, 0.16);
+            canvas.blend_round_rect(&circle, today_rad, today_col, 0.18);
         }
         if is_selected && !is_today {
-            canvas.stroke_round_rect_aa(&circle, half, th.accent, 0.90);
+            canvas.stroke_round_rect_aa(&circle, today_rad, today_col, 0.90);
         }
         let color = if is_today {
-            th.today_text
+            today_fg
         } else if is_selected {
-            th.accent
+            today_col
         } else if c.in_month {
             th.text
         } else {

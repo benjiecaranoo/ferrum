@@ -1882,26 +1882,34 @@ unsafe fn draw_slider(
         );
     }
 
-    // Thin Fluent 2 track
+    let aether = crate::state::try_with_state(|st| st.menubar_mode).unwrap_or(false);
+    let tk = crate::macwidgets::tokens();
+    let eff_accent = if aether { rgb(tk.accent_rgb.0, tk.accent_rgb.1, tk.accent_rgb.2) } else { accent };
+    let track_r = if aether {
+        RECT { left: track.left, top: cy - px(7), right: track.right, bottom: cy + px(7) }
+    } else {
+        *track
+    };
+    let track_rad = if aether { px(7) } else { px(2) };
     canvas.blend_round_rect(
-        track,
-        px(2),
+        &track_r,
+        track_rad,
         if th.light { rgb(120, 120, 120) } else { rgb(255, 255, 255) },
-        if th.light { 0.35 } else { 0.24 },
+        if th.light { 0.30 } else if aether { 0.14 } else { 0.24 },
     );
-    let knob_x = track.left as f32 + value.clamp(0.0, 1.0) * (track.right - track.left) as f32;
+    let knob_x = track_r.left as f32 + value.clamp(0.0, 1.0) * (track_r.right - track_r.left) as f32;
     if value > 0.005 {
         let fill_rect = RECT {
-            left: track.left,
-            top: track.top,
-            right: (knob_x.round() as i32).max(track.left + px(4)),
-            bottom: track.bottom,
+            left: track_r.left,
+            top: track_r.top,
+            right: (knob_x.round() as i32).max(track_r.left + px(4)),
+            bottom: track_r.bottom,
         };
-        canvas.blend_round_rect(&fill_rect, px(2), accent, 1.0);
+        canvas.blend_round_rect(&fill_rect, track_rad, eff_accent, 1.0);
     }
 
-    // Fluent 2 anti-aliased double-ring slider thumb
-    let r = px(10);
+    // Crisp anti-aliased slider thumb (pure white in AetherOS mode)
+    let r = if aether { px(9) } else { px(10) };
     let kx = knob_x.round() as i32;
     let outer = RECT {
         left: kx - r,
@@ -1909,7 +1917,7 @@ unsafe fn draw_slider(
         right: kx + r,
         bottom: cy + r,
     };
-    let thumb_bg = if th.light { rgb(255, 255, 255) } else { rgb(69, 69, 69) };
+    let thumb_bg = if aether || th.light { rgb(255, 255, 255) } else { rgb(69, 69, 69) };
     canvas.blend_round_rect(&outer, r, thumb_bg, 1.0);
     canvas.stroke_round_rect_aa(&outer, r, rgb(0, 0, 0), if th.light { 0.14 } else { 0.35 });
     let ir = if hover == slider_hover { px(6) } else { px(5) };

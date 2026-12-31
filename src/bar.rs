@@ -21,6 +21,7 @@ const SEARCH_BOX_WIDTH: i32 = 220;
 const TASK_VIEW: i32 = 44;
 const WIDGET_BUTTON: i32 = 44;
 const ENTRY_WIDTH: i32 = 44;
+static ACTIVE_WS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 const CHEVRON: i32 = 32;
 const INLINE_ICON: i32 = 32;
 const QUICK_SETTINGS: i32 = 56;
@@ -2198,7 +2199,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                     right: aether_left_cap.left + px(6) + (wi as i32 + 1) * pill_w - px(2),
                     bottom: aether_left_cap.bottom - px(7),
                 };
-                if wi == 0 {
+                if wi == ACTIVE_WS.load(std::sync::atomic::Ordering::Relaxed) {
                     canvas.blend_round_rect(&pr, px(8), accent_c, 0.95);
                     SetTextColor(canvas.dc, rgb(12, 14, 18));
                 } else {
@@ -2421,7 +2422,30 @@ pub unsafe fn on_left_down(hwnd: HWND, st: &mut AppState, bar_index: usize, x: i
     match target {
         Hover::Start => crate::start::toggle(st, bar_index),
         Hover::Search => crate::search::toggle(st, bar_index),
-        Hover::TaskView => crate::taskview::toggle(st, bar_index),
+        Hover::TaskView => {
+            if st.dock_mode && st.menubar_mode {
+                let tv = st.bars[bar_index].taskview_rect;
+                let mut pt: POINT = std::mem::zeroed();
+                if GetCursorPos(&mut pt) != 0 && ScreenToClient(hwnd, &mut pt) != 0 && tv.right > tv.left {
+                    let pill_w = ((tv.right - tv.left - 12) / 3).max(1);
+                    let target = (((pt.x - tv.left - 6).max(0)) / pill_w).clamp(0, 2) as usize;
+                    let cur = ACTIVE_WS.swap(target, std::sync::atomic::Ordering::Relaxed);
+                    if target != cur {
+                        let step = if target > cur { 1 } else { -1 };
+                        for _ in 0..(target as i32 - cur as i32).abs() {
+                            crate::taskview::step_desktop(st, step);
+                        }
+                        InvalidateRect(hwnd, null_mut(), FALSE);
+                    } else {
+                        crate::taskview::toggle(st, bar_index);
+                    }
+                } else {
+                    crate::taskview::toggle(st, bar_index);
+                }
+            } else {
+                crate::taskview::toggle(st, bar_index);
+            }
+        }
         Hover::Widgets => {
             if st.dock_mode && st.menubar_mode {
                 if let Ok(profile) = std::env::var("USERPROFILE") {
