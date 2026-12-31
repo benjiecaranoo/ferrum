@@ -77,6 +77,8 @@ const CMD_PC_PROPS: usize = 40;
 const CMD_RB_PROPS: usize = 41;
 const CMD_OPEN_TERM_ITEM: usize = 42;
 const CMD_ALIGN_RIGHT: usize = 43;
+const CMD_MAC_WIDGETS: usize = 44;
+const TIMER_MAC_WIDGETS: usize = 0x77;
 
 static ALIGN_RIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -705,6 +707,10 @@ unsafe fn paint(hwnd: HWND) {
         }
     });
 
+    // Authentic macOS Sonoma desktop widgets (Clock, Calendar, Weather)
+    crate::macwidgets::ensure_weather_fetch(hwnd as isize);
+    crate::macwidgets::paint_desktop(mem, w, h);
+
     BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
     DeleteObject(font as HGDIOBJ);
     SelectObject(mem, old_bmp);
@@ -857,6 +863,8 @@ unsafe fn show_menu(hwnd: HWND, idx: Option<usize>) {
         AppendMenuW(view_m, MF_SEPARATOR, 0, null_mut());
         let ar_flag = if ALIGN_RIGHT.load(std::sync::atomic::Ordering::Relaxed) { MF_CHECKED } else { 0 };
         AppendMenuW(view_m, MF_STRING | ar_flag, CMD_ALIGN_RIGHT, wide("Align icons right (macOS)").as_ptr());
+        let mw_flag = if crate::macwidgets::is_enabled() { MF_CHECKED } else { 0 };
+        AppendMenuW(view_m, MF_STRING | mw_flag, CMD_MAC_WIDGETS, wide("Show macOS widgets").as_ptr());
         AppendMenuW(view_m, MF_STRING | if auto_arrange { MF_CHECKED } else { 0 }, CMD_AUTO_ARRANGE, wide("Auto arrange icons").as_ptr());
         AppendMenuW(view_m, MF_STRING | if show_icons { MF_CHECKED } else { 0 }, CMD_TOGGLE_ICONS, wide("Show desktop icons").as_ptr());
         AppendMenuW(menu, MF_POPUP, view_m as usize, wide("View").as_ptr());
@@ -1037,6 +1045,10 @@ unsafe fn show_menu(hwnd: HWND, idx: Option<usize>) {
         CMD_ICON_SMALL => { DESK.with(|d| d.borrow_mut().icon_size = IconSize::Small); InvalidateRect(hwnd, null_mut(), FALSE); },
         CMD_ICON_MED => { DESK.with(|d| d.borrow_mut().icon_size = IconSize::Medium); InvalidateRect(hwnd, null_mut(), FALSE); },
         CMD_ICON_LARGE => { DESK.with(|d| d.borrow_mut().icon_size = IconSize::Large); InvalidateRect(hwnd, null_mut(), FALSE); },
+        CMD_MAC_WIDGETS => {
+            crate::macwidgets::toggle();
+            InvalidateRect(hwnd, null_mut(), FALSE);
+        },
         CMD_ALIGN_RIGHT => {
             let cur = ALIGN_RIGHT.load(std::sync::atomic::Ordering::Relaxed);
             ALIGN_RIGHT.store(!cur, std::sync::atomic::Ordering::Relaxed);
@@ -1136,7 +1148,14 @@ unsafe fn show_menu(hwnd: HWND, idx: Option<usize>) {
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        WM_TIMER => {
+            if wparam == TIMER_MAC_WIDGETS && crate::macwidgets::is_enabled() {
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            }
+            0
+        }
         WM_CREATE => {
+            SetTimer(hwnd, TIMER_MAC_WIDGETS, 30_000, None);
             DESK.with(|d| d.borrow_mut().layout = load_layout());
             reload_all(hwnd, true);
             windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, TRUE);
@@ -1492,6 +1511,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_DESTROY => {
+            KillTimer(hwnd, TIMER_MAC_WIDGETS);
             DESK.with(|d| {
                 let mut d = d.borrow_mut();
                 if !d.wallpaper.is_null() { DeleteObject(d.wallpaper as HGDIOBJ); d.wallpaper = null_mut(); }

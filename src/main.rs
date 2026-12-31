@@ -34,6 +34,7 @@ mod taskview;
 mod theme;
 mod tray;
 mod util;
+mod macwidgets;
 mod menubar;
 mod widgets;
 mod winkey;
