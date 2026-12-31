@@ -73,43 +73,43 @@ pub fn cycle_material() -> Material {
 pub fn tokens() -> MaterialTokens {
     match material() {
         Material::Obsidian => MaterialTokens {
-            name: "Obsidian Glass",
+            name: "Crystal Clear",
             light: false,
-            island_rgb: (18, 20, 27),
-            island_alpha: 0.68, // exact blueprint --surface-island
+            island_rgb: (16, 22, 36),   // #101624 Lumina 11 Crystal
+            island_alpha: 0.42,         // true refractive glass translucency
             border_rgb: (255, 255, 255),
-            border_alpha: 0.14,
-            accent_rgb: (245, 158, 11),
-            text_1: 0x00F7F5F4,
-            text_2: 0x00B3A7A1,
-            text_3: 0x007F7068,
-            accent_bgr: 0x000B9EF5, // #F59E0B in BGR
+            border_alpha: 0.24,         // crisp optical specular rim
+            accent_rgb: (56, 189, 248), // #38BDF8 sky-blue accent
+            text_1: 0x00FCFAF8,
+            text_2: 0x00E1D5CB,
+            text_3: 0x00B8A18F,
+            accent_bgr: 0x00F8BD38,     // #38BDF8 in BGR
         },
         Material::Frost => MaterialTokens {
-            name: "Nordic Frost",
+            name: "Arctic Pearl",
             light: true,
-            island_rgb: (255, 255, 255),
-            island_alpha: 0.64, // exact blueprint --surface-island
+            island_rgb: (245, 249, 255),
+            island_alpha: 0.56,
             border_rgb: (255, 255, 255),
-            border_alpha: 0.78,
-            accent_rgb: (37, 99, 235),
+            border_alpha: 0.86,
+            accent_rgb: (2, 132, 199),  // #0284C7 arctic sky
             text_1: 0x002A170F,
-            text_2: 0x00695547,
-            text_3: 0x00A79183,
-            accent_bgr: 0x00EB6325, // #2563EB in BGR
+            text_2: 0x00554133,
+            text_3: 0x008B7464,
+            accent_bgr: 0x00C78402,
         },
         Material::Cyber => MaterialTokens {
-            name: "Cyber Slate",
+            name: "Prismatic Tint",
             light: false,
-            island_rgb: (9, 20, 32),
-            island_alpha: 0.70, // exact blueprint --surface-island
-            border_rgb: (52, 211, 153),
-            border_alpha: 0.22,
-            accent_rgb: (16, 185, 129),
-            text_1: 0x00F5FDEC,
-            text_2: 0x00B8A394,
-            text_3: 0x008B7464,
-            accent_bgr: 0x0081B910, // #10B981 in BGR
+            island_rgb: (24, 20, 48),   // #181430 prismatic violet-slate
+            island_alpha: 0.46,
+            border_rgb: (165, 243, 252),// #A5F3FC cyan-ice rim
+            border_alpha: 0.34,
+            accent_rgb: (129, 140, 248),// #818CF8 indigo glow
+            text_1: 0x00FCFAF8,
+            text_2: 0x00E1D5CB,
+            text_3: 0x00B8A18F,
+            accent_bgr: 0x00F88C81,
         },
     }
 }
@@ -319,6 +319,7 @@ unsafe fn draw_card_shadow(dc: HDC, r: &RECT, rad: i32) {
     draw_glass_card(dc, &sr, rad + 2, (0, 0, 0), 0.22, (0, 0, 0), 0.0);
 }
 
+#[allow(dead_code)]
 unsafe fn draw_ring_aa(dc: HDC, cx: i32, cy: i32, radius: f32, thickness: f32, pct: f32, track_rgb: (u8, u8, u8), fill_rgb: (u8, u8, u8)) {
     let d = ((radius + thickness + 3.0) * 2.0).ceil() as i32;
     let tmp_dc = CreateCompatibleDC(dc);
@@ -429,55 +430,44 @@ pub unsafe fn paint_desktop(dc: HDC, scr_w: i32, scr_h: i32) {
     let mut now: SYSTEMTIME = std::mem::zeroed();
     GetLocalTime(&mut now);
 
-    // AetherOS Bento Widgets Zone (top-left, below 46px floating Tri-Island bar)
-    let left_x = 18;
-    let top_y = 62;
-    let wide_w = 310;
+    // Lumina 11 Top-Right Floating Crystal Glass Widgets (width: 248px, right: 20px, top: 20px)
+    let w_card = 248;
+    let left_x = scr_w - 20 - w_card;
+    let top_y = 20;
+    let wide_w = w_card;
     let gap = 12;
-    let half_w = (wide_w - gap) / 2;
 
-    let hero_r = RECT { left: left_x, top: top_y, right: left_x + wide_w, bottom: top_y + 98 };
-    let ring_r = RECT { left: left_x, top: hero_r.bottom + gap, right: left_x + half_w, bottom: hero_r.bottom + gap + 146 };
-    let task_r = RECT { left: left_x + half_w + gap, top: hero_r.bottom + gap, right: left_x + wide_w, bottom: hero_r.bottom + gap + 146 };
+    let hero_r = RECT { left: left_x, top: top_y, right: left_x + w_card, bottom: top_y + 92 };
+    let mon_r = RECT { left: left_x, top: hero_r.bottom + gap, right: left_x + w_card, bottom: hero_r.bottom + gap + 128 };
+    let ring_r = mon_r; // alias for blueprint overlay
 
-    // ─── 1. Hybrid Time & Weather Glass Card ────────────────────────────────
-    draw_card_shadow(dc, &hero_r, 18);
-    draw_glass_card(dc, &hero_r, 18, tk.island_rgb, tk.island_alpha, tk.border_rgb, tk.border_alpha);
+    // ─── 1. Minimalist Crystal Clock & Date Widget ──────────────────────────
+    draw_card_shadow(dc, &hero_r, 20);
+    draw_glass_card(dc, &hero_r, 20, tk.island_rgb, tk.island_alpha.max(0.56), tk.border_rgb, tk.border_alpha);
 
     let wdata = weather_store().lock().unwrap().clone();
-    let f_meta = make_font(10, 600, "Segoe UI Variable Small Semibold");
-    let f_time = make_font(36, 700, "Segoe UI Variable Display");
-    let f_sub = make_font(11, 500, "Segoe UI Variable Text");
+    let f_time = make_font(32, 600, "Segoe UI Variable Display");
+    let f_sub = make_font(12, 400, "Segoe UI Variable Text");
     let f_ic = make_font(22, 400, "Segoe Fluent Icons");
 
     draw_txt(
         dc,
-        &format!("{} · {}", wdata.city.to_uppercase(), wdata.cond.to_uppercase()),
-        &RECT { left: hero_r.left + 16, top: hero_r.top + 14, right: hero_r.right - 72, bottom: hero_r.top + 28 },
-        f_meta,
-        tk.text_3,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-    );
-    draw_txt(
-        dc,
         &format!("{:02}:{:02}", now.wHour, now.wMinute),
-        &RECT { left: hero_r.left + 16, top: hero_r.top + 28, right: hero_r.right - 72, bottom: hero_r.top + 68 },
+        &RECT { left: hero_r.left + 18, top: hero_r.top + 16, right: hero_r.right - 68, bottom: hero_r.top + 56 },
         f_time,
         tk.text_1,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE,
     );
     draw_txt(
         dc,
-        &format!("{}, {} {} · {}", wd_short(now.wDayOfWeek), mo_short(now.wMonth), now.wDay, wdata.temp_c),
-        &RECT { left: hero_r.left + 16, top: hero_r.bottom - 28, right: hero_r.right - 72, bottom: hero_r.bottom - 12 },
+        &format!("{}, {} {} · {} {}", wd_short(now.wDayOfWeek), mo_short(now.wMonth), now.wDay, wdata.city, wdata.temp_c),
+        &RECT { left: hero_r.left + 18, top: hero_r.bottom - 34, right: hero_r.right - 68, bottom: hero_r.bottom - 14 },
         f_sub,
         tk.text_2,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
-
-    // Accent icon badge on right side of hero card
-    let badge_r = RECT { left: hero_r.right - 64, top: hero_r.top + 25, right: hero_r.right - 16, bottom: hero_r.top + 73 };
-    draw_glass_card(dc, &badge_r, 14, tk.accent_rgb, 0.20, tk.accent_rgb, 0.42);
+    let badge_r = RECT { left: hero_r.right - 60, top: hero_r.top + 24, right: hero_r.right - 16, bottom: hero_r.top + 68 };
+    draw_glass_card(dc, &badge_r, 14, tk.accent_rgb, 0.22, tk.accent_rgb, 0.48);
     let glyph = if wdata.cond.to_ascii_lowercase().contains("rain") {
         "\u{E9C0}"
     } else if wdata.cond.to_ascii_lowercase().contains("cloud") {
@@ -487,69 +477,51 @@ pub unsafe fn paint_desktop(dc: HDC, scr_w: i32, scr_h: i32) {
     };
     draw_txt(dc, glyph, &badge_r, f_ic, tk.accent_bgr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-    DeleteObject(f_meta as HGDIOBJ);
     DeleteObject(f_time as HGDIOBJ);
     DeleteObject(f_sub as HGDIOBJ);
     DeleteObject(f_ic as HGDIOBJ);
 
-    // ─── 2. System Telemetry Ring Card ──────────────────────────────────────
-    draw_card_shadow(dc, &ring_r, 18);
-    draw_glass_card(dc, &ring_r, 18, tk.island_rgb, tk.island_alpha, tk.border_rgb, tk.border_alpha);
+    // ─── 2. Rust DWM Monitor with Sparkline & RAM Telemetry ─────────────────
+    draw_card_shadow(dc, &mon_r, 20);
+    draw_glass_card(dc, &mon_r, 20, tk.island_rgb, tk.island_alpha.max(0.56), tk.border_rgb, tk.border_alpha);
 
     let ram = live_ram_percent();
-    let rcx = (ring_r.left + ring_r.right) / 2;
-    let rcy = ring_r.top + 56;
-    let track_rgb = if tk.light { (15, 23, 42) } else { (160, 170, 190) };
-    draw_ring_aa(dc, rcx, rcy, 31.0, 6.0, ram as f32 / 100.0, track_rgb, tk.accent_rgb);
+    let f_hdr = make_font(10, 600, "Segoe UI Variable Small Semibold");
+    let f_stat = make_font(10, 600, "Cascadia Mono");
+    draw_txt(dc, "RUST DWM MONITOR", &RECT { left: mon_r.left + 16, top: mon_r.top + 12, right: mon_r.right - 84, bottom: mon_r.top + 28 }, f_hdr, tk.text_3, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    draw_txt(dc, "6.9ms · 144Hz", &RECT { left: mon_r.right - 92, top: mon_r.top + 12, right: mon_r.right - 14, bottom: mon_r.top + 28 }, f_stat, 0x0099D334, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
-    let f_pct = make_font(15, 700, "Segoe UI Variable Display");
-    let f_lbl = make_font(12, 600, "Segoe UI Variable Text");
-    let f_tiny = make_font(10, 500, "Segoe UI Variable Small");
-    draw_txt(dc, &format!("{}%", ram), &RECT { left: rcx - 32, top: rcy - 14, right: rcx + 32, bottom: rcy + 14 }, f_pct, tk.text_1, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    draw_txt(dc, "System RAM", &RECT { left: ring_r.left + 8, top: ring_r.bottom - 44, right: ring_r.right - 8, bottom: ring_r.bottom - 26 }, f_lbl, tk.text_1, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    draw_txt(dc, "FERRUM · DWM", &RECT { left: ring_r.left + 8, top: ring_r.bottom - 26, right: ring_r.right - 8, bottom: ring_r.bottom - 12 }, f_tiny, tk.text_3, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-    DeleteObject(f_pct as HGDIOBJ);
-    DeleteObject(f_lbl as HGDIOBJ);
-    DeleteObject(f_tiny as HGDIOBJ);
-
-    // ─── 3. Quick Tasks Card ────────────────────────────────────────────────
-    draw_card_shadow(dc, &task_r, 18);
-    draw_glass_card(dc, &task_r, 18, tk.island_rgb, tk.island_alpha, tk.border_rgb, tk.border_alpha);
-
-    let f_hdr = make_font(10, 700, "Segoe UI Variable Small Semibold");
-    let f_item = make_font(11, 500, "Segoe UI Variable Text");
-    draw_txt(dc, "QUICK TASKS", &RECT { left: task_r.left + 14, top: task_r.top + 14, right: task_r.right - 14, bottom: task_r.top + 28 }, f_hdr, tk.text_3, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-    let tasks = [
-        (true, "Tri-Island Bar"),
-        (true, "Bento Widgets"),
-        (false, "Dock Physics"),
-        (false, "Push Commits"),
-    ];
-    for (i, (done, label)) in tasks.iter().enumerate() {
-        let ty = task_r.top + 38 + i as i32 * 24;
-        let box_r = RECT { left: task_r.left + 14, top: ty + 2, right: task_r.left + 26, bottom: ty + 14 };
-        draw_glass_card(
-            dc,
-            &box_r,
-            4,
-            if *done { tk.accent_rgb } else { tk.island_rgb },
-            if *done { 0.90 } else { 0.25 },
-            if *done { tk.accent_rgb } else { tk.border_rgb },
-            if *done { 0.95 } else { 0.35 },
-        );
-        draw_txt(
-            dc,
-            label,
-            &RECT { left: task_r.left + 34, top: ty - 1, right: task_r.right - 10, bottom: ty + 17 },
-            f_item,
-            if *done { tk.text_3 } else { tk.text_1 },
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-        );
+    // Anti-aliased sky-blue sparkline waveform
+    let sx0 = mon_r.left + 16;
+    let sy0 = mon_r.top + 38;
+    let sw = w_card - 32;
+    let sh = 42;
+    let pts_val: [f32; 12] = [0.28, 0.42, 0.35, 0.56, 0.48, 0.68, 0.55, 0.44, 0.62, 0.52, (ram as f32 / 100.0).clamp(0.18, 0.90), (ram as f32 / 100.0).clamp(0.20, 0.92)];
+    let pen = CreatePen(PS_SOLID, 2, tk.accent_bgr);
+    let old_p = SelectObject(dc, pen as HGDIOBJ);
+    for i in 0..pts_val.len() {
+        let px = sx0 + (i as i32 * sw) / (pts_val.len() as i32 - 1);
+        let py = sy0 + sh - (pts_val[i] * sh as f32).round() as i32;
+        if i == 0 {
+            MoveToEx(dc, px, py, std::ptr::null_mut());
+        } else {
+            LineTo(dc, px, py);
+        }
     }
+    SelectObject(dc, old_p);
+    DeleteObject(pen as HGDIOBJ);
+
+    // 3 bottom pill badges: RAM | DWM | FPS
+    let bw = (w_card - 32 - 12) / 3;
+    for (bi, (k, v)) in [("RAM", format!("{}%", ram)), ("MODE", "CRYSTAL".to_string()), ("SHELL", "LIVE".to_string())].iter().enumerate() {
+        let bx = mon_r.left + 16 + bi as i32 * (bw + 6);
+        let br = RECT { left: bx, top: mon_r.bottom - 38, right: bx + bw, bottom: mon_r.bottom - 14 };
+        draw_glass_card(dc, &br, 8, (255, 255, 255), if tk.light { 0.35 } else { 0.08 }, tk.border_rgb, 0.14);
+        draw_txt(dc, &format!("{} {}", k, v), &br, f_stat, if bi == 0 { tk.accent_bgr } else { tk.text_1 }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+
     DeleteObject(f_hdr as HGDIOBJ);
-    DeleteObject(f_item as HGDIOBJ);
+    DeleteObject(f_stat as HGDIOBJ);
 
     // ─── Architectural Blueprint Overlay (toggleable) ───────────────────────
     if is_blueprint() {

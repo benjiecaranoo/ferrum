@@ -293,9 +293,9 @@ pub fn rim_colors() -> RimColors {
         let bcol = if tk.light {
             rgb(203, 213, 225)
         } else if crate::macwidgets::material() == crate::macwidgets::Material::Cyber {
-            rgb(36, 98, 78)
+            rgb(165, 243, 252)
         } else {
-            rgb(56, 60, 72)
+            rgb(64, 82, 114) // crisp Lumina 11 refractive rim
         };
         let acc = rgb(tk.accent_rgb.0, tk.accent_rgb.1, tk.accent_rgb.2);
         return RimColors {

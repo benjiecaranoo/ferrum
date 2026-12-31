@@ -32,7 +32,7 @@ use crate::util::wide;
 
 const WM_DESK_CHANGED: u32 = WM_APP + 0x71;
 const GRID_PAD_X: i32 = 16;
-const GRID_PAD_Y: i32 = 62; // Level with the AetherOS Bento Widgets top edge (below 48px Tri-Island bar)
+const GRID_PAD_Y: i32 = 16; // Full-bleed Lumina 11 canvas (top: 0, no top bar)
 
 const CMD_OPEN: usize = 1;
 const CMD_OPEN_LOC: usize = 2;
@@ -80,7 +80,7 @@ const CMD_ALIGN_RIGHT: usize = 43;
 const CMD_MAC_WIDGETS: usize = 44;
 const TIMER_MAC_WIDGETS: usize = 0x77;
 
-static ALIGN_RIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static ALIGN_RIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ItemKind {

@@ -1463,6 +1463,7 @@ fn main() {
         let _osd_hwnd = osd::create(hinstance);
         with_state(|st| {
             st.menubar.hwnd = menubar_hwnd;
+            theme::set_aether_active(st.menubar_mode || st.island_mode);
             if st.menubar_mode {
                 menubar::set_visible(st, true);
             }
