@@ -16,7 +16,46 @@ use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use crate::util::wide;
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
+static BLUEPRINT_MODE: AtomicBool = AtomicBool::new(false);
 static WEATHER_STARTED: AtomicBool = AtomicBool::new(false);
+
+pub fn is_blueprint() -> bool {
+    BLUEPRINT_MODE.load(Ordering::Relaxed)
+}
+
+pub fn toggle_blueprint() -> bool {
+    let next = !is_blueprint();
+    BLUEPRINT_MODE.store(next, Ordering::Relaxed);
+    next
+}
+
+unsafe fn draw_dashed_rect(dc: HDC, r: &RECT, col: u32) {
+    let pen = CreatePen(PS_DASH, 1, col);
+    let op = SelectObject(dc, pen as HGDIOBJ);
+    let ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    Rectangle(dc, r.left, r.top, r.right, r.bottom);
+    SelectObject(dc, ob);
+    SelectObject(dc, op);
+    DeleteObject(pen as HGDIOBJ);
+}
+
+unsafe fn draw_bp_tag(dc: HDC, x: i32, y: i32, text: &str, bg_col: u32) {
+    let f = make_font(9, 700, "Consolas");
+    let old = SelectObject(dc, f as HGDIOBJ);
+    let ws = wide(text);
+    let mut sz = SIZE { cx: 0, cy: 0 };
+    GetTextExtentPoint32W(dc, ws.as_ptr(), (ws.len() - 1) as i32, &mut sz);
+    let tr = RECT { left: x, top: y, right: x + sz.cx + 10, bottom: y + 16 };
+    let br = CreateSolidBrush(bg_col);
+    FillRect(dc, &tr, br);
+    DeleteObject(br as HGDIOBJ);
+    SetTextColor(dc, 0x00FFFFFF);
+    SetBkMode(dc, TRANSPARENT as i32);
+    let mut rr = tr;
+    DrawTextW(dc, ws.as_ptr(), (ws.len() - 1) as i32, &mut rr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(dc, old);
+    DeleteObject(f as HGDIOBJ);
+}
 
 #[derive(Clone)]
 struct WeatherData {
@@ -533,4 +572,24 @@ pub unsafe fn paint_desktop(dc: HDC, scr_w: i32, scr_h: i32) {
     DeleteObject(f_day_big as HGDIOBJ);
     DeleteObject(f_mo as HGDIOBJ);
     DeleteObject(f_grid as HGDIOBJ);
+
+    // ─── Architectural Blueprint Wireframe Overlay (toggleable) ─────────────
+    if is_blueprint() {
+        let red = 0x004444EF;  // #EF4444 in BGR
+        let blue = 0x00EB6325; // #2563EB in BGR
+        let safe_r = RECT { left: 2, top: 30, right: scr_w - 2, bottom: scr_h - 68 };
+        draw_dashed_rect(dc, &safe_r, blue);
+        draw_bp_tag(dc, 12, scr_h - 90, "DESKTOP SAFE AREA · TOP: 28px · BOTTOM: 68px · Z: 10", blue);
+
+        let zone_r = RECT { left: left_x - 4, top: top_y - 4, right: left_x + wide_w + 4, bottom: cal_r.bottom + 4 };
+        draw_dashed_rect(dc, &zone_r, red);
+        draw_bp_tag(dc, left_x, top_y - 20, "WIDGETS ZONE · LEFT: 20px · TOP: 48px · Z: 100", red);
+        draw_bp_tag(dc, clock_r.left + 8, clock_r.top + 6, "CLOCK 156x156", blue);
+        draw_bp_tag(dc, wx_r.left + 8, wx_r.top + 6, "WEATHER 156x156", blue);
+        draw_bp_tag(dc, cal_r.left + 8, cal_r.top - 8, "CALENDAR 326x124 · R: 22px", blue);
+
+        let icon_zone = RECT { left: scr_w - 110, top: 38, right: scr_w - 8, bottom: scr_h - 78 };
+        draw_dashed_rect(dc, &icon_zone, red);
+        draw_bp_tag(dc, scr_w - 170, 32, "ICON GRID · RIGHT · Z: 100", red);
+    }
 }

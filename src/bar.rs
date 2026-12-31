@@ -112,7 +112,13 @@ fn hover_tip_text(st: &AppState, h: Hover) -> String {
         Hover::Start => "Start".to_string(),
         Hover::Search => "Search".to_string(),
         Hover::TaskView => "Task View".to_string(),
-        Hover::Widgets => "Widgets".to_string(),
+        Hover::Widgets => {
+            if st.dock_mode && st.menubar_mode {
+                "Downloads".to_string()
+            } else {
+                "Widgets".to_string()
+            }
+        }
         Hover::Chevron => "Show hidden icons".to_string(),
         Hover::Quick => {
             let net = if st.wifi { "Wi-Fi" } else { "Ethernet" };
@@ -489,14 +495,15 @@ pub fn layout(
     }
 
     if dock_mode && menubar_mode {
-        // Authentic minimal macOS Big Sur / Sonoma Dock:
-        // [Start | App Icons] | [Trash]
+        // Authentic macOS Blueprint Dock:
+        // [Start | App Icons] | [Downloads] [Trash]
         // centered inside a sleek floating frosted glass pill.
         let pad_x = px(10);
         let apps_w = bar.entries.len() as i32 * px(ENTRY_WIDTH);
         let trash_gap = px(12);
+        let dl_w = px(ENTRY_WIDTH);
         let trash_w = px(ENTRY_WIDTH);
-        let dock_w = (pad_x * 2 + px(START_BUTTON) + apps_w + trash_gap + trash_w).min(width - px(16));
+        let dock_w = (pad_x * 2 + px(START_BUTTON) + apps_w + trash_gap + dl_w + trash_w).min(width - px(16));
         let dock_left = ((width - dock_w) / 2).max(px(8));
         let dock_pill = RECT {
             left: dock_left,
@@ -506,7 +513,6 @@ pub fn layout(
         };
         bar.search_rect = empty;
         bar.taskview_rect = empty;
-        bar.widgets_rect = empty;
         bar.chevron_rect = empty;
         bar.inline_rects.clear();
         bar.quick_rect = empty;
@@ -522,6 +528,8 @@ pub fn layout(
             x += px(ENTRY_WIDTH);
         }
         x += trash_gap;
+        bar.widgets_rect = RECT { left: x, top: 0, right: x + dl_w, bottom: height };
+        x += dl_w;
         bar.desktop_rect = RECT { left: x, top: 0, right: x + trash_w, bottom: height };
         return dock_pill;
     }
@@ -2131,11 +2139,12 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         }
     }
 
-    // Show Desktop sliver (Classic/Island) OR macOS Dock Trash icon.
+    // Show Desktop sliver (Classic/Island) OR macOS Dock [Downloads] [Trash].
     if dock_mode && menubar_mode {
+        let dl = bar.widgets_rect;
         let tr = bar.desktop_rect;
-        if tr.right > tr.left {
-            let div_x = tr.left - px(6);
+        if dl.right > dl.left {
+            let div_x = dl.left - px(6);
             canvas.blend_vline(
                 div_x,
                 dock_pill.top + px(10),
@@ -2143,6 +2152,41 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 rgb(255, 255, 255),
                 if th.light { 0.40 } else { 0.22 },
             );
+            let dl_a = hover_alpha(&bar, Hover::Widgets);
+            let dl_lift = (dl_a * px(5) as f32).round() as i32;
+            let dl_draw = RECT {
+                left: dl.left,
+                top: dl.top - dl_lift,
+                right: dl.right,
+                bottom: dl.bottom - dl_lift,
+            };
+            let dl_badge = RECT {
+                left: (dl_draw.left + dl_draw.right) / 2 - px(13),
+                top: (dl_draw.top + dl_draw.bottom) / 2 - px(13),
+                right: (dl_draw.left + dl_draw.right) / 2 + px(13),
+                bottom: (dl_draw.top + dl_draw.bottom) / 2 + px(13),
+            };
+            canvas.blend_round_rect(&dl_badge, px(7), rgb(14, 165, 233), if dl_a > 0.2 { 0.95 } else { 0.80 });
+            let dl_font = CreateFontW(
+                -px(15),
+                0, 0, 0, 600, 0, 0, 0,
+                DEFAULT_CHARSET as u32,
+                OUT_DEFAULT_PRECIS as u32,
+                CLIP_DEFAULT_PRECIS as u32,
+                6,
+                DEFAULT_PITCH as u32,
+                wide("Segoe Fluent Icons").as_ptr(),
+            );
+            let of = SelectObject(canvas.dc, dl_font as HGDIOBJ);
+            SetBkMode(canvas.dc, TRANSPARENT as i32);
+            SetTextColor(canvas.dc, rgb(255, 255, 255));
+            let mut dr = dl_badge;
+            let dg = wide("\u{E896}"); // Download glyph
+            DrawTextW(canvas.dc, dg.as_ptr(), 1, &mut dr, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+            SelectObject(canvas.dc, of);
+            DeleteObject(dl_font as HGDIOBJ);
+        }
+        if tr.right > tr.left {
             let alpha = hover_alpha(&bar, Hover::Desktop);
             let lift = (alpha * px(5) as f32).round() as i32;
             let tr_draw = RECT {
@@ -2326,7 +2370,24 @@ pub unsafe fn on_left_down(hwnd: HWND, st: &mut AppState, bar_index: usize, x: i
         Hover::Start => crate::start::toggle(st, bar_index),
         Hover::Search => crate::search::toggle(st, bar_index),
         Hover::TaskView => crate::taskview::toggle(st, bar_index),
-        Hover::Widgets => crate::widgets::toggle(st, bar_index),
+        Hover::Widgets => {
+            if st.dock_mode && st.menubar_mode {
+                if let Ok(profile) = std::env::var("USERPROFILE") {
+                    let target = format!("{}\\Downloads", profile);
+                    if let Some(p) = std::env::current_exe()
+                        .ok()
+                        .and_then(|e| e.parent().map(|d| d.join("winrust-explorer.exe")))
+                        .filter(|p| p.exists())
+                    {
+                        let _ = std::process::Command::new(p).arg(target).spawn();
+                    } else {
+                        let _ = std::process::Command::new("explorer.exe").arg(target).spawn();
+                    }
+                }
+            } else {
+                crate::widgets::toggle(st, bar_index);
+            }
+        }
         Hover::Chevron => {
             crate::jump::dismiss(st);
             if st.tray.visible {

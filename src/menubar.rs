@@ -29,6 +29,9 @@ const HOV_CONTROL: i32 = 2;
 const HOV_SPOTLIGHT: i32 = 3;
 const HOV_CLOCK: i32 = 4;
 const HOV_MISSION: i32 = 5;
+const HOV_WIFI: i32 = 6;
+const HOV_BLUEPRINT: i32 = 7;
+const HOV_THEME: i32 = 8;
 const HOV_FILE: i32 = 10;
 const HOV_EDIT: i32 = 11;
 const HOV_VIEW: i32 = 12;
@@ -208,13 +211,15 @@ pub fn update_active_app(st: &mut AppState) -> bool {
     }
 }
 
-fn right_rects(w: i32) -> (RECT, RECT, RECT, RECT, RECT) {
+fn right_rects(w: i32) -> (RECT, RECT, RECT, RECT, RECT, RECT, RECT) {
     let clock = RECT { left: w - 154, top: 2, right: w - 8, bottom: BAR_H - 2 };
     let spotlight = RECT { left: w - 186, top: 2, right: w - 158, bottom: BAR_H - 2 };
     let control = RECT { left: w - 218, top: 2, right: w - 190, bottom: BAR_H - 2 };
     let wifi = RECT { left: w - 250, top: 2, right: w - 222, bottom: BAR_H - 2 };
-    let mission = RECT { left: w - 282, top: 2, right: w - 254, bottom: BAR_H - 2 };
-    (mission, wifi, control, spotlight, clock)
+    let theme = RECT { left: w - 282, top: 2, right: w - 254, bottom: BAR_H - 2 };
+    let mission = RECT { left: w - 314, top: 2, right: w - 286, bottom: BAR_H - 2 };
+    let blueprint = RECT { left: w - 394, top: 4, right: w - 320, bottom: BAR_H - 4 };
+    (blueprint, mission, theme, wifi, control, spotlight, clock)
 }
 
 fn hit_test(w: i32, active_app: &str, x: i32, y: i32) -> i32 {
@@ -229,18 +234,27 @@ fn hit_test(w: i32, active_app: &str, x: i32, y: i32) -> i32 {
             return id;
         }
     }
-    let (mission, wifi, control, spotlight, clock) = right_rects(w);
+    let (blueprint, mission, theme, wifi, control, spotlight, clock) = right_rects(w);
     if x >= clock.left && x < clock.right {
         return HOV_CLOCK;
     }
     if x >= spotlight.left && x < spotlight.right {
         return HOV_SPOTLIGHT;
     }
-    if (x >= control.left && x < control.right) || (x >= wifi.left && x < wifi.right) {
+    if x >= control.left && x < control.right {
         return HOV_CONTROL;
+    }
+    if x >= wifi.left && x < wifi.right {
+        return HOV_WIFI;
+    }
+    if x >= theme.left && x < theme.right {
+        return HOV_THEME;
     }
     if x >= mission.left && x < mission.right {
         return HOV_MISSION;
+    }
+    if x >= blueprint.left && x < blueprint.right {
+        return HOV_BLUEPRINT;
     }
     HOV_NONE
 }
@@ -380,8 +394,26 @@ pub unsafe fn paint(st: &mut AppState) {
         draw_txt(canvas.dc, lbl, &mr, f_ui, th.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     }
 
-    // Right: Mission Control (crisp vector), Wi-Fi, Control Center (vector pills), Spotlight, macOS Clock
-    let (mission, wifi, control, spotlight, clock) = right_rects(w);
+    // Right: Blueprint pill, Mission Control, Light/Dark, Wi-Fi, Control Center, Spotlight, Clock
+    let (blueprint, mission, theme, wifi, control, spotlight, clock) = right_rects(w);
+    let bp_on = crate::macwidgets::is_blueprint();
+    let bp_bg = if bp_on {
+        rgb(239, 68, 68)
+    } else if st.menubar.hover == HOV_BLUEPRINT {
+        rgb(37, 99, 235)
+    } else {
+        rgb(37, 99, 235)
+    };
+    let bp_a = if bp_on { 0.90 } else if st.menubar.hover == HOV_BLUEPRINT { 0.35 } else { 0.20 };
+    canvas.blend_round_rect(&blueprint, 5, bp_bg, bp_a);
+    canvas.stroke_round_rect_aa(&blueprint, 5, if bp_on { rgb(252, 165, 165) } else { rgb(96, 165, 250) }, 0.55);
+    let f_bp = make_font(10, 700, "Consolas");
+    draw_txt(canvas.dc, "Blueprint", &blueprint, f_bp, if bp_on || !th.light { rgb(255, 255, 255) } else { rgb(29, 78, 216) }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+    DeleteObject(f_bp as HGDIOBJ);
+    if bp_on {
+        canvas.blend_hline(0, w, h - 1, rgb(239, 68, 68), 0.90);
+    }
+
     if st.menubar.hover == HOV_MISSION {
         canvas.blend_round_rect(&mission, 6, hov_fill, hov_a);
     }
@@ -394,6 +426,14 @@ pub unsafe fn paint(st: &mut AppState) {
         canvas.stroke_round_rect_aa(&RECT { left: mx - 5, top: my + 1, right: mx + 5, bottom: my + 5 }, 1, th.text, 0.92);
     }
 
+    if st.menubar.hover == HOV_THEME {
+        canvas.blend_round_rect(&theme, 6, hov_fill, hov_a);
+    }
+    draw_txt(canvas.dc, if th.light { "\u{E708}" } else { "\u{E706}" }, &theme, f_ic, th.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+
+    if st.menubar.hover == HOV_WIFI {
+        canvas.blend_round_rect(&wifi, 6, hov_fill, hov_a);
+    }
     draw_txt(canvas.dc, "\u{E701}", &wifi, f_ic, th.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 
     if st.menubar.hover == HOV_CONTROL {
@@ -484,6 +524,9 @@ unsafe fn show_app_menu(owner: HWND, which: i32, _left_x: i32) {
             AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
             AppendMenuW(menu, MF_STRING, 303, wide("Open Control Center").as_ptr());
             AppendMenuW(menu, MF_STRING, 304, wide("Open Notification Center").as_ptr());
+            AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+            let bp_flag = if crate::macwidgets::is_blueprint() { MF_CHECKED } else { 0 };
+            AppendMenuW(menu, MF_STRING | bp_flag, 305, wide("Toggle Blueprint Overlay").as_ptr());
         }
         HOV_GO => {
             AppendMenuW(menu, MF_STRING, 601, wide("Recents / Home").as_ptr());
@@ -549,6 +592,14 @@ unsafe fn show_app_menu(owner: HWND, which: i32, _left_x: i32) {
         302 => { let _ = try_with_state(|st| crate::search::toggle(st, 0)); }
         303 => { let _ = try_with_state(|st| crate::quick::toggle(st, 0)); }
         304 => { let _ = try_with_state(|st| crate::flyout::toggle_flyout(st, 0)); }
+        305 => {
+            crate::macwidgets::toggle_blueprint();
+            let desk = FindWindowW(wide("FerrumDesktop").as_ptr(), null_mut());
+            if !desk.is_null() {
+                InvalidateRect(desk, null_mut(), FALSE);
+            }
+            let _ = try_with_state(|st| paint(st));
+        }
         401 => { let _ = try_with_state(|st| crate::taskview::toggle(st, 0)); }
         402 => send_hotkey(&[0x5B], b'D' as u16), // Win+D
         403 => send_hotkey(&[0x5B], 0x25), // Win+Left
@@ -731,7 +782,42 @@ unsafe extern "system" fn wnd_proc(
                 HOV_MISSION => {
                     let _ = try_with_state(|st| crate::taskview::toggle(st, 0));
                 }
-                HOV_CONTROL => {
+                HOV_BLUEPRINT => {
+                    crate::macwidgets::toggle_blueprint();
+                    let desk = FindWindowW(wide("FerrumDesktop").as_ptr(), null_mut());
+                    if !desk.is_null() {
+                        InvalidateRect(desk, null_mut(), FALSE);
+                    }
+                    let _ = try_with_state(|st| paint(st));
+                }
+                HOV_THEME => {
+                    let th = crate::theme::current();
+                    let next: u32 = if th.light { 0 } else { 1 };
+                    let _ = std::process::Command::new("reg.exe")
+                        .args([
+                            "add",
+                            "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                            "/v", "AppsUseLightTheme", "/t", "REG_DWORD", "/d", &next.to_string(), "/f",
+                        ])
+                        .status();
+                    let _ = std::process::Command::new("reg.exe")
+                        .args([
+                            "add",
+                            "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                            "/v", "SystemUsesLightTheme", "/t", "REG_DWORD", "/d", &next.to_string(), "/f",
+                        ])
+                        .status();
+                    crate::theme::refresh();
+                    let _ = try_with_state(|st| {
+                        for b in &st.bars {
+                            if !b.hwnd.is_null() {
+                                InvalidateRect(b.hwnd, null_mut(), FALSE);
+                            }
+                        }
+                        paint(st);
+                    });
+                }
+                HOV_WIFI | HOV_CONTROL => {
                     let _ = try_with_state(|st| crate::quick::toggle(st, 0));
                 }
                 HOV_SPOTLIGHT => {
