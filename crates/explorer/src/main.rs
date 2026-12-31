@@ -2354,6 +2354,115 @@ unsafe fn stroke_round_rect(dc: HDC, r: &RECT, rad: i32, color: u32, width: i32)
     DeleteDC(tmp_dc);
 }
 
+/// Distance from a point to a line segment, used to build the anti-aliased
+/// coverage of a stroked polyline.
+fn seg_dist(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let vx = bx - ax;
+    let vy = by - ay;
+    let wx = px - ax;
+    let wy = py - ay;
+    let len2 = vx * vx + vy * vy;
+    let t = if len2 > 0.0 {
+        ((wx * vx + wy * vy) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let dx = wx - vx * t;
+    let dy = wy - vy * t;
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// Draw a disclosure chevron (the `>` / `v` arrow of an expandable tree
+/// node) as an anti-aliased stroked polyline.
+///
+/// The Explorer used to draw these as the Unicode characters `›` and `⌄` in
+/// Segoe UI Variable, which have no real chevron glyph in that face: they
+/// rendered as thin, malformed specks. Stroking the shape directly keeps
+/// them crisp at every DPI and lets us control the exact geometry.
+unsafe fn draw_chevron(dc: HDC, cx: i32, cy: i32, size: i32, color: u32, down: bool) {
+    let s = size.max(4) as f32;
+    let hx = s * 0.30;
+    let hy = s * 0.42;
+    let stroke = (s * 0.11).max(1.0);
+    let half = stroke * 0.5;
+
+    // The polyline: two segments meeting at the tip.
+    let (p0, p1, p2) = if down {
+        (
+            (cx as f32 - hx, cy as f32 - hy),
+            (cx as f32, cy as f32 + hy),
+            (cx as f32 + hx, cy as f32 - hy),
+        )
+    } else {
+        (
+            (cx as f32 - hx, cy as f32 - hy),
+            (cx as f32 + hx, cy as f32),
+            (cx as f32 - hx, cy as f32 + hy),
+        )
+    };
+
+    let min_x = p0.0.min(p1.0).min(p2.0) - half - 1.0;
+    let max_x = p0.0.max(p1.0).max(p2.0) + half + 1.0;
+    let min_y = p0.1.min(p1.1).min(p2.1) - half - 1.0;
+    let max_y = p0.1.max(p1.1).max(p2.1) + half + 1.0;
+    let bx = min_x.floor() as i32;
+    let by = min_y.floor() as i32;
+    let w = (max_x.ceil() as i32 - bx).max(1);
+    let h = (max_y.ceil() as i32 - by).max(1);
+
+    let tmp_dc = CreateCompatibleDC(dc);
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..std::mem::zeroed()
+        },
+        bmiColors: [std::mem::zeroed(); 1],
+    };
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    let dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+    if !dib.is_null() && !bits.is_null() {
+        let old = SelectObject(tmp_dc, dib as HGDIOBJ);
+        let px = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
+        let (cr, cg, cb) = (
+            (color & 0xFF) as f32,
+            ((color >> 8) & 0xFF) as f32,
+            ((color >> 16) & 0xFF) as f32,
+        );
+        for y in 0..h {
+            for x in 0..w {
+                let fx = bx as f32 + x as f32 + 0.5;
+                let fy = by as f32 + y as f32 + 0.5;
+                let d = seg_dist(fx, fy, p0.0, p0.1, p1.0, p1.1)
+                    .min(seg_dist(fx, fy, p1.0, p1.1, p2.0, p2.1));
+                let a = (half + 0.5 - d).clamp(0.0, 1.0);
+                if a <= 0.0 {
+                    px[(y * w + x) as usize] = 0;
+                } else {
+                    px[(y * w + x) as usize] = ((a * 255.0) as u32) << 24
+                        | ((cr * a) as u32) << 16
+                        | ((cg * a) as u32) << 8
+                        | (cb * a) as u32;
+                }
+            }
+        }
+        let bf = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        AlphaBlend(dc, bx, by, w, h, tmp_dc, 0, 0, w, h, bf);
+        SelectObject(tmp_dc, old);
+        DeleteObject(dib as HGDIOBJ);
+    }
+    DeleteDC(tmp_dc);
+}
+
 unsafe fn draw_text(dc: HDC, text: &str, r: &RECT, font: HFONT, color: u32, flags: u32) {
     let mut rc = *r;
     let buf = wide(text);
@@ -3059,34 +3168,16 @@ unsafe fn paint(hwnd: HWND) {
 
             let is_drive = matches!(loc, Location::Dir(p) if p.to_string_lossy().len() <= 3);
             let indent = if is_drive { 14 } else { 0 };
+            // Every icon stays in one aligned column; rows that can expand get
+            // their chevron in the narrow gutter to the left of it, so the
+            // arrow never overlaps the icon it belongs to.
+            let expandable = label == "This PC" || is_drive || label == "Network" || label == "Linux";
+            let chevron_cx = sr.left + indent + 6;
+            let icon_x = sr.left + indent + 12;
             if label == "This PC" {
-                draw_text(
-                    mem,
-                    "⌄",
-                    &RECT {
-                        left: sr.left + 3,
-                        top: sr.top,
-                        right: sr.left + 15,
-                        bottom: sr.bottom,
-                    },
-                    f_small,
-                    pal.dim,
-                    DT_SINGLELINE | DT_VCENTER | DT_CENTER,
-                );
-            } else if is_drive || label == "Network" || label == "Linux" {
-                draw_text(
-                    mem,
-                    "›",
-                    &RECT {
-                        left: sr.left + indent + 2,
-                        top: sr.top,
-                        right: sr.left + indent + 12,
-                        bottom: sr.bottom,
-                    },
-                    f_small,
-                    pal.dim,
-                    DT_SINGLELINE | DT_VCENTER | DT_CENTER,
-                );
+                draw_chevron(mem, chevron_cx, (sr.top + sr.bottom) / 2, 11, pal.dim, true);
+            } else if expandable {
+                draw_chevron(mem, chevron_cx, (sr.top + sr.bottom) / 2, 11, pal.dim, false);
             }
 
             let custom_ic = match loc {
@@ -3110,7 +3201,7 @@ unsafe fn paint(hwnd: HWND) {
             } else {
                 dir_icon
             };
-            let ic_x = sr.left + indent + 12;
+            let ic_x = icon_x;
             if !ic.is_null() {
                 DrawIconEx(mem, ic_x, sr.top + (sr.bottom - sr.top - 16) / 2, ic, 16, 16, 0, null_mut(), DI_NORMAL);
             }
