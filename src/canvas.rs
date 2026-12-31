@@ -379,11 +379,31 @@ impl Canvas {
     pub unsafe fn apply_multi_pill_mask(&mut self, pills: &[RECT], radius: i32, alpha: u8) {
         let r = radius.max(1) as f32;
         let dst = std::slice::from_raw_parts_mut(self.bits, (self.stride * self.height) as usize);
+        let mut min_x = self.width;
+        let mut max_x = 0i32;
+        for p in pills {
+            if p.right > p.left {
+                min_x = min_x.min(p.left.max(0));
+                max_x = max_x.max(p.right.min(self.width));
+            }
+        }
+        if min_x >= max_x {
+            dst.fill(0);
+            return;
+        }
+        let w = self.width;
         for y in 0..self.height {
             let py = y as f32 + 0.5;
-            for x in 0..self.width {
+            let row_off = (y * self.stride) as usize;
+            if min_x > 0 {
+                dst[row_off..row_off + (min_x as usize) * 4].fill(0);
+            }
+            if max_x < w {
+                dst[row_off + (max_x as usize) * 4..row_off + (w as usize) * 4].fill(0);
+            }
+            for x in min_x..max_x {
                 let px = x as f32 + 0.5;
-                let offset = (y * self.stride + x * 4) as usize;
+                let offset = row_off + (x * 4) as usize;
                 let mut best = 0.0f32;
                 for pill in pills {
                     let x0 = pill.left as f32;

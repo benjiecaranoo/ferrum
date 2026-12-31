@@ -154,7 +154,15 @@ fn mono_font() -> &'static str {
 }
 
 fn measure_text_px(text: &str, bold: bool) -> i32 {
-    unsafe {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<(String, bool), i32>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (text.to_string(), bold);
+    if let Some(&w) = cache.lock().unwrap().get(&key) {
+        return w;
+    }
+    let w = unsafe {
         let dc = GetDC(null_mut());
         let font = make_font(13, if bold { 700 } else { 400 }, ui_font());
         let old = SelectObject(dc, font as HGDIOBJ);
@@ -165,7 +173,9 @@ fn measure_text_px(text: &str, bold: bool) -> i32 {
         DeleteObject(font as HGDIOBJ);
         ReleaseDC(null_mut(), dc);
         sz.cx
-    }
+    };
+    cache.lock().unwrap().insert(key, w);
+    w
 }
 
 fn left_layout(active_app: &str) -> (RECT, RECT, RECT, [(i32, &'static str, RECT); 6]) {

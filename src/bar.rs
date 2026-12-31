@@ -1454,32 +1454,37 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     let dc = canvas.dc;
     let th = crate::theme::current();
 
-    // Frosted glass: blur whatever is behind the bar and tint it. The capture
-    // is cached generously so hover animations and clicks never stall.
-    st.bars[index].backdrop_age += 1;
-    if st.bars[index].backdrop.is_none() || st.bars[index].backdrop_age > 120 {
-        st.bars[index].backdrop = crate::canvas::capture_smeared(
-            window_rect.left,
-            window_rect.top,
-            width,
-            height,
-            if island_mode || dock_mode { 22 } else { 10 },
-        );
-        st.bars[index].backdrop_age = 0;
-    }
-    if let Some(pixels) = st.bars[index].backdrop.clone() {
-        let glass_alpha = if island_mode || dock_mode {
-            if th.light { 0.18 } else { 0.22 }
-        } else {
-            th.bar_alpha
-        };
-        canvas.blit_tinted(&pixels, th.bar_tint, glass_alpha);
+    // In AetherOS floating dock mode, the 3 capsules draw their own frosted
+    // material fill directly — skipping the full-width 1920x48 screen capture
+    // eliminates synchronous stalls during hover/click animations.
+    if dock_mode && menubar_mode {
+        // Leave canvas transparent outside the 3 masked capsules.
     } else {
-        let brush = CreateSolidBrush(th.bar_fallback);
-        let old = SelectObject(dc, brush as HGDIOBJ);
-        FillRect(dc, &RECT { left: 0, top: 0, right: width, bottom: height }, brush);
-        SelectObject(dc, old);
-        DeleteObject(brush as HGDIOBJ);
+        st.bars[index].backdrop_age += 1;
+        if st.bars[index].backdrop.is_none() || st.bars[index].backdrop_age > 120 {
+            st.bars[index].backdrop = crate::canvas::capture_smeared(
+                window_rect.left,
+                window_rect.top,
+                width,
+                height,
+                if island_mode || dock_mode { 22 } else { 10 },
+            );
+            st.bars[index].backdrop_age = 0;
+        }
+        if let Some(pixels) = st.bars[index].backdrop.clone() {
+            let glass_alpha = if island_mode || dock_mode {
+                if th.light { 0.18 } else { 0.22 }
+            } else {
+                th.bar_alpha
+            };
+            canvas.blit_tinted(&pixels, th.bar_tint, glass_alpha);
+        } else {
+            let brush = CreateSolidBrush(th.bar_fallback);
+            let old = SelectObject(dc, brush as HGDIOBJ);
+            FillRect(dc, &RECT { left: 0, top: 0, right: width, bottom: height }, brush);
+            SelectObject(dc, old);
+            DeleteObject(brush as HGDIOBJ);
+        }
     }
 
     let dpi = st.bars[index].dpi;
