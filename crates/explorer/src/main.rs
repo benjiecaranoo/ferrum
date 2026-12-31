@@ -1484,8 +1484,7 @@ unsafe fn apply_theme(hwnd: HWND) {
         &corner_pref as *const i32 as *const core::ffi::c_void,
         4,
     );
-    // Subtle translucent glass finish so the Sapphire Aurora wallpaper softly glows through
-    let _ = SetLayeredWindowAttributes(hwnd, 0, if dark { 238 } else { 244 }, LWA_ALPHA);
+    // Fully solid window: no layered alpha, nothing shows through.
 }
 
 unsafe fn copy_text_to_clipboard(text: &str) {
@@ -5836,7 +5835,7 @@ fn main() {
         };
         RegisterClassExW(&wc);
         let hwnd = CreateWindowExW(
-            WS_EX_LAYERED,
+            0,
             cls.as_ptr(),
             wide("Glass Explorer — Ferrum Files").as_ptr(),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,

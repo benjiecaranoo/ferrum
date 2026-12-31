@@ -57,7 +57,7 @@ pub unsafe fn create(hinstance: HINSTANCE) -> HWND {
         null_mut(),
     );
     if !hwnd.is_null() {
-        SetLayeredWindowAttributes(hwnd, 0, 244, LWA_ALPHA);
+        SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
         OSD_HWND.store(hwnd as usize, Ordering::Relaxed);
     }
     hwnd

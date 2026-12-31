@@ -1537,8 +1537,8 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         RECT { left: 0, top: 0, right: 0, bottom: 0 }
     };
     if island_mode {
-        // Lumina 11 sleek 12px-radius obsidian glass wings with crisp 360-degree specular rim
-        let bg_col = rgb(20, 25, 38);
+        // Lumina 11 solid obsidian capsules with a crisp 1px rim (fully opaque, no see-through)
+        let bg_col = rgb(24, 30, 44);
         let rad = px(12);
         let cur_hov = st.bars[index].hover;
         let left_hov = matches!(cur_hov, Hover::Widgets);
@@ -1548,7 +1548,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             if isl.right <= isl.left {
                 continue;
             }
-            canvas.blend_round_rect(isl, rad, bg_col, if is_h { 0.72 } else { 0.62 });
+            canvas.blend_round_rect(isl, rad, bg_col, 1.0);
             canvas.stroke_round_rect_aa(
                 isl,
                 rad,

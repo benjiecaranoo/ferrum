@@ -570,13 +570,9 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     };
     let dc = canvas.dc;
 
-    // Frosted backdrop behind the cards.
-    let mut win_rect: RECT = std::mem::zeroed();
-    GetWindowRect(hwnd, &mut win_rect);
-    if let Some(blurred) = crate::canvas::capture_blurred(win_rect.left, win_rect.top, width, height, 14) {
-        let tint_a = if th.light { 0.86 } else { 0.82 };
-        canvas.blit_tinted(&blurred, th.bar_tint, tint_a);
-    } else {
+    // Solid opaque backdrop behind the cards (no screen blur / translucency).
+    let _ = (&th, width);
+    {
         let bg = CreateSolidBrush(th.preview_bg);
         FillRect(dc, &client, bg);
         DeleteObject(bg as HGDIOBJ);

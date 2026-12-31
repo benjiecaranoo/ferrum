@@ -445,86 +445,32 @@ impl Canvas {
         }
     }
 
-    /// Paint an authentic Windows 11 Fluent 2 Acrylic surface behind a popup
-    /// panel: cached blurred screen capture (zero re-blur on hover/typing/drag),
-    /// subtle theme tint + silky grain, and a crisp 1 px translucent outer rim border.
+    /// Paint a fully **solid** (opaque) popup surface. No screen capture, no blur,
+    /// no translucency: Lumina 11 uses solid obsidian (#181E2C), other themes use
+    /// the theme panel colour. A crisp 1 px rim follows the corner radius.
+    /// (Signature kept so every popup keeps calling the same entry point.)
     pub unsafe fn paint_acrylic_panel(
         &mut self,
-        hwnd: HWND,
+        _hwnd: HWND,
         rect: &RECT,
         corner: i32,
-        tint_dark: f32,
-        tint_light: f32,
+        _tint_dark: f32,
+        _tint_light: f32,
     ) {
-        use std::cell::RefCell;
-        use std::collections::HashMap;
-        use windows_sys::Win32::System::SystemInformation::GetTickCount64;
-
-        struct CachedBlur {
-            left: i32,
-            top: i32,
-            w: i32,
-            h: i32,
-            at_ms: u64,
-            pixels: Vec<u8>,
-        }
-        thread_local! {
-            static ACRYLIC_CACHE: RefCell<HashMap<usize, CachedBlur>> = RefCell::new(HashMap::new());
-        }
-
         let th = crate::theme::current();
-        let mut wr: RECT = std::mem::zeroed();
-        GetWindowRect(hwnd, &mut wr);
-        let width = rect.right - rect.left;
-        let height = rect.bottom - rect.top;
-        let key = hwnd as usize;
-        let now = GetTickCount64();
-
-        let strength = if th.light { tint_light } else { tint_dark };
-        let used_cache = ACRYLIC_CACHE.with(|c| {
-            let map = c.borrow();
-            if let Some(entry) = map.get(&key) {
-                if entry.left == wr.left
-                    && entry.top == wr.top
-                    && entry.w == width
-                    && entry.h == height
-                    && now.saturating_sub(entry.at_ms) < 2500
-                {
-                    self.blit_tinted(&entry.pixels, th.bar_tint, strength);
-                    return true;
-                }
-            }
-            false
-        });
-
-        if !used_cache {
-            if let Some(blurred) = capture_blurred(wr.left, wr.top, width, height, 20) {
-                self.blit_tinted(&blurred, th.bar_tint, strength);
-                ACRYLIC_CACHE.with(|c| {
-                    let mut map = c.borrow_mut();
-                    if map.len() > 12 {
-                        map.clear();
-                    }
-                    map.insert(
-                        key,
-                        CachedBlur {
-                            left: wr.left,
-                            top: wr.top,
-                            w: width,
-                            h: height,
-                            at_ms: now,
-                            pixels: blurred,
-                        },
-                    );
-                });
-            } else {
-                crate::util::fill_panel(self.dc, rect, th.panel_bg);
+        let solid = if crate::theme::is_aether_active() {
+            rgb(24, 30, 44)
+        } else {
+            th.panel_bg
+        };
+        crate::util::fill_panel(self.dc, rect, solid);
+        // Opaque alpha channel so the layered window never shows through.
+        for y in rect.top.max(0)..rect.bottom.min(self.height) {
+            for x in rect.left.max(0)..rect.right.min(self.width) {
+                self.blend_px(x, y, (solid & 0xFF) as f32, ((solid >> 8) & 0xFF) as f32, ((solid >> 16) & 0xFF) as f32, 1.0);
             }
         }
-        // Dynamic Ferrum edge rim (Forged Rust / Cool Ice / Midnight Gold / Emerald).
         let rc_pal = crate::theme::rim_colors();
-        let wash_a = if th.light { 0.06 } else { 0.035 };
-        self.blend_round_rect(rect, corner, rc_pal.sheen, wash_a);
         let rim_a = if th.light { 0.42 } else { 0.36 };
         self.stroke_round_rect_aa(rect, corner, rc_pal.rim, rim_a);
     }
@@ -533,7 +479,7 @@ impl Canvas {
     /// subtle top-to-bottom luminance gradient and a 1 px rim that follows
     /// the corner radius.
     ///
-    /// Quick Settings and the Notification Center use Mica in Windows 11 —
+    /// Quick Settings and the Notification Center use Mica in Windows 11 â€”
     /// unlike the Start menu's acrylic, they never show the content that is
     /// behind them.
     pub unsafe fn paint_mica_panel(&mut self, rect: &RECT, corner: i32) {
