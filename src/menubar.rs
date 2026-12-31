@@ -18,9 +18,9 @@ use crate::macwidgets;
 use crate::state::{try_with_state, AppState};
 use crate::util::*;
 
-pub const BAR_H: i32 = 46;
-const PILL_TOP: i32 = 6;
-const PILL_H: i32 = 34;
+pub const BAR_H: i32 = 48;
+const PILL_TOP: i32 = 8;
+const PILL_H: i32 = 36;
 const PILL_PAD_X: i32 = 12;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -134,20 +134,23 @@ fn left_layout(active_app: &str) -> (RECT, RECT, RECT, [(i32, &'static str, RECT
 }
 
 fn pulse_rect(w: i32) -> RECT {
-    let pw = 236;
+    if w < 1180 {
+        return RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    }
+    let pw = 212;
     let left = (w - pw) / 2;
     RECT { left, top: PILL_TOP, right: left + pw, bottom: PILL_TOP + PILL_H }
 }
 
 fn right_layout(w: i32) -> (RECT, RECT, RECT, RECT, RECT, RECT, RECT, RECT) {
     let rx = w - PILL_PAD_X;
-    let clock = RECT { left: rx - 142, top: PILL_TOP + 3, right: rx - 6, bottom: PILL_TOP + PILL_H - 3 };
+    let clock = RECT { left: rx - 148, top: PILL_TOP + 3, right: rx - 6, bottom: PILL_TOP + PILL_H - 3 };
     let control = RECT { left: clock.left - 30, top: PILL_TOP + 3, right: clock.left - 2, bottom: PILL_TOP + PILL_H - 3 };
     let spotlight = RECT { left: control.left - 30, top: PILL_TOP + 3, right: control.left - 2, bottom: PILL_TOP + PILL_H - 3 };
     let wifi = RECT { left: spotlight.left - 30, top: PILL_TOP + 3, right: spotlight.left - 2, bottom: PILL_TOP + PILL_H - 3 };
     let theme = RECT { left: wifi.left - 30, top: PILL_TOP + 3, right: wifi.left - 2, bottom: PILL_TOP + PILL_H - 3 };
     let mission = RECT { left: theme.left - 30, top: PILL_TOP + 3, right: theme.left - 2, bottom: PILL_TOP + PILL_H - 3 };
-    let blueprint = RECT { left: mission.left - 78, top: PILL_TOP + 5, right: mission.left - 4, bottom: PILL_TOP + PILL_H - 5 };
+    let blueprint = RECT { left: mission.left - 88, top: PILL_TOP + 5, right: mission.left - 4, bottom: PILL_TOP + PILL_H - 5 };
     let island = RECT { left: blueprint.left - 8, top: PILL_TOP, right: rx, bottom: PILL_TOP + PILL_H };
     (island, blueprint, mission, theme, wifi, spotlight, control, clock)
 }
@@ -274,7 +277,7 @@ fn format_mac_clock() -> String {
         GetLocalTime(&mut now);
         let wd = match now.wDayOfWeek { 0 => "Sun", 1 => "Mon", 2 => "Tue", 3 => "Wed", 4 => "Thu", 5 => "Fri", _ => "Sat" };
         let mo = match now.wMonth { 1 => "Jan", 2 => "Feb", 3 => "Mar", 4 => "Apr", 5 => "May", 6 => "Jun", 7 => "Jul", 8 => "Aug", 9 => "Sep", 10 => "Oct", 11 => "Nov", _ => "Dec" };
-        format!("{} {} {} · {:02}:{:02}", wd, mo, now.wDay, now.wHour, now.wMinute)
+        format!("{}, {} {} · {:02}:{:02}", wd, mo, now.wDay, now.wHour, now.wMinute)
     }
 }
 
@@ -309,12 +312,22 @@ pub unsafe fn paint(st: &mut AppState) {
     let pulse_isl = pulse_rect(w);
     let (right_isl, blueprint, mission, theme, wifi, spotlight, control, clock) = right_layout(w);
 
-    // Draw the 3 floating frosted glass islands
+    // Draw the floating frosted glass islands with subtle inner specular highlight
     let bp_on = macwidgets::is_blueprint();
     let isl_border = if bp_on { rgb(245, 158, 11) } else { border_col };
     let isl_border_a = if bp_on { 0.90 } else { tk.border_alpha };
     for isl in [left_isl, pulse_isl, right_isl] {
-        canvas.blend_round_rect(&isl, PILL_H / 2, island_col, tk.island_alpha);
+        if isl.right <= isl.left {
+            continue;
+        }
+        canvas.blend_round_rect(&isl, PILL_H / 2, island_col, tk.island_alpha.max(0.84));
+        canvas.blend_hline(
+            isl.left + PILL_H / 2,
+            isl.right - PILL_H / 2,
+            isl.top + 1,
+            rgb(255, 255, 255),
+            if tk.light { 0.65 } else { 0.16 },
+        );
         canvas.stroke_round_rect_aa(&isl, PILL_H / 2, isl_border, isl_border_a);
     }
 
@@ -323,14 +336,29 @@ pub unsafe fn paint(st: &mut AppState) {
     let f_mono = make_font(11, 600, "Consolas");
     let f_ic = make_font(13, 400, "Segoe Fluent Icons");
 
-    // ─── Left Island: Hexagon Aether Logo + App Name + Menus ────────────────
+    // ─── Left Island: True Hexagon Aether Logo + App Name + Menus ───────────
     if st.menubar.hover == HOV_LOGO {
         canvas.blend_round_rect(&logo_r, 12, hov_fill, hov_a);
     }
     {
         let lx = (logo_r.left + logo_r.right) / 2;
         let ly = (logo_r.top + logo_r.bottom) / 2;
-        canvas.stroke_round_rect_aa(&RECT { left: lx - 6, top: ly - 6, right: lx + 6, bottom: ly + 6 }, 4, accent_col, 0.95);
+        let r_hex = 7.5f32;
+        let mut pts = [POINT { x: 0, y: 0 }; 6];
+        for i in 0..6 {
+            let ang = (i as f32) * std::f32::consts::TAU / 6.0 - std::f32::consts::FRAC_PI_2;
+            pts[i] = POINT {
+                x: lx + (ang.cos() * r_hex).round() as i32,
+                y: ly + (ang.sin() * r_hex).round() as i32,
+            };
+        }
+        let hex_pen = CreatePen(PS_SOLID, 2, tk.accent_bgr);
+        let old_p = SelectObject(canvas.dc, hex_pen as HGDIOBJ);
+        let old_b = SelectObject(canvas.dc, GetStockObject(NULL_BRUSH));
+        Polygon(canvas.dc, pts.as_ptr(), 6);
+        SelectObject(canvas.dc, old_b);
+        SelectObject(canvas.dc, old_p);
+        DeleteObject(hex_pen as HGDIOBJ);
         canvas.blend_round_rect(&RECT { left: lx - 2, top: ly - 2, right: lx + 2, bottom: ly + 2 }, 2, accent_col, 1.0);
     }
     draw_txt(canvas.dc, &st.menubar.active_app, &app_r, f_bold, tk.text_1, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS);
@@ -341,15 +369,15 @@ pub unsafe fn paint(st: &mut AppState) {
         draw_txt(canvas.dc, lbl, &mr, f_ui, if st.menubar.hover == id { tk.text_1 } else { tk.text_2 }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     }
 
-    // ─── Center "Live Pulse" Dynamic Island Pill ────────────────────────────
-    if st.menubar.hover == HOV_PULSE {
-        canvas.blend_round_rect(&pulse_isl, PILL_H / 2, hov_fill, 0.06);
-    }
-    {
+    // ─── Center "Live Pulse" Dynamic Island Pill (shown when room allows) ───
+    if pulse_isl.right > pulse_isl.left {
+        if st.menubar.hover == HOV_PULSE {
+            canvas.blend_round_rect(&pulse_isl, PILL_H / 2, hov_fill, 0.06);
+        }
         let mut now: SYSTEMTIME = std::mem::zeroed();
         GetLocalTime(&mut now);
         let phase = now.wSecond as i32;
-        let wx = pulse_isl.left + 16;
+        let wx = pulse_isl.left + 14;
         let wy = (pulse_isl.top + pulse_isl.bottom) / 2;
         for bi in 0..4 {
             let bh = match (phase + bi) % 4 { 0 => 4, 1 => 9, 2 => 12, _ => 7 };
@@ -365,22 +393,38 @@ pub unsafe fn paint(st: &mut AppState) {
         draw_txt(
             canvas.dc,
             &label,
-            &RECT { left: wx + 28, top: pulse_isl.top, right: pulse_isl.right - 12, bottom: pulse_isl.bottom },
+            &RECT { left: wx + 26, top: pulse_isl.top, right: pulse_isl.right - 10, bottom: pulse_isl.bottom },
             f_mono,
             tk.text_1,
             DT_SINGLELINE | DT_VCENTER | DT_CENTER,
         );
     }
 
-    // ─── Right Island: Blueprint + Mission Control + Material + Wi-Fi + CC + Clock
-    let bp_bg = if bp_on { accent_col } else { rgb(tk.accent_rgb.0, tk.accent_rgb.1, tk.accent_rgb.2) };
-    let bp_a = if bp_on { 0.92 } else if st.menubar.hover == HOV_BLUEPRINT { 0.30 } else { 0.16 };
-    canvas.blend_round_rect(&blueprint, 11, bp_bg, bp_a);
-    canvas.stroke_round_rect_aa(&blueprint, 11, accent_col, if bp_on { 1.0 } else { 0.50 });
+    // ─── Right Island: [• Blueprint] + Mission Control + Material + Wi-Fi + CC + Clock
+    let bp_fill = if bp_on {
+        accent_col
+    } else if st.menubar.hover == HOV_BLUEPRINT {
+        hov_fill
+    } else if tk.light {
+        rgb(15, 23, 42)
+    } else {
+        rgb(255, 255, 255)
+    };
+    let bp_fill_a = if bp_on { 0.94 } else if st.menubar.hover == HOV_BLUEPRINT { 0.14 } else { 0.07 };
+    canvas.blend_round_rect(&blueprint, 13, bp_fill, bp_fill_a);
+    canvas.stroke_round_rect_aa(&blueprint, 13, if bp_on { accent_col } else { border_col }, if bp_on { 1.0 } else { 0.22 });
+    // Signature amber dot on left side of Blueprint pill
+    let dot_cy = (blueprint.top + blueprint.bottom) / 2;
+    canvas.blend_round_rect(
+        &RECT { left: blueprint.left + 9, top: dot_cy - 3, right: blueprint.left + 15, bottom: dot_cy + 3 },
+        3,
+        if bp_on { rgb(12, 14, 18) } else { accent_col },
+        1.0,
+    );
     draw_txt(
         canvas.dc,
         "Blueprint",
-        &blueprint,
+        &RECT { left: blueprint.left + 16, top: blueprint.top, right: blueprint.right - 4, bottom: blueprint.bottom },
         f_mono,
         if bp_on { rgb(12, 14, 18) } else { tk.text_1 },
         DT_SINGLELINE | DT_VCENTER | DT_CENTER,
