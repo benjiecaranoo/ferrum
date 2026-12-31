@@ -46,15 +46,27 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_RELOAD_SETTINGS: u32 = 0x8072;
 const CF_UNICODETEXT: u32 = 13;
-const SIDEBAR_W: i32 = 256;
+const TITLE_H: i32 = 48;
+const SIDEBAR_W: i32 = 240;
 const CARD_H: i32 = 58;
 const CARD_GAP: i32 = 5;
+const STUDIO_PANEL_H: i32 = 456;
 
 const HIT_NONE: i32 = -1;
 const HIT_SEARCH: i32 = -2;
+const HIT_WIN_MIN: i32 = -10;
+const HIT_WIN_MAX: i32 = -11;
+const HIT_WIN_CLOSE: i32 = -12;
 const HIT_SIDE_BASE: i32 = -100;
 const HIT_SWATCH_BASE: i32 = -3000;
 const HIT_CARD_BASE: i32 = -200;
+const HIT_STUDIO_PRESET_BASE: i32 = -4000; // -4000..-4003
+const HIT_STUDIO_BLUR: i32 = -4010;
+const HIT_STUDIO_OPACITY: i32 = -4011;
+const HIT_STUDIO_RIM_GLOW: i32 = -4012;
+const HIT_STUDIO_GRAIN: i32 = -4013;
+const HIT_STUDIO_LAYOUT_FLOAT: i32 = -4014;
+const HIT_STUDIO_LAYOUT_FULL: i32 = -4015;
 
 const PERSONALIZE_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 const DWM_KEY: &str = "Software\\Microsoft\\Windows\\DWM";
@@ -1277,18 +1289,18 @@ enum Page {
 }
 
 const PAGES: [(Page, &str, &str); 12] = [
-    (Page::Home, "Home", "Recommended settings & device summary"),
-    (Page::System, "System", "Sound, notifications, power, storage"),
+    (Page::Personalization, "Appearance", "Configure Lumina 11's refractive glass shell, blur, and taskbar layout"),
+    (Page::Ferrum, "Taskbar & Dock", "Tri-Glass Floating taskbar, autostart, and shell tools"),
+    (Page::Home, "Widgets & Workspace", "Recommended settings & device summary"),
+    (Page::System, "System & Hardware", "Sound, notifications, power, storage"),
     (Page::Bluetooth, "Bluetooth & devices", "Mouse, Bluetooth, touchpad, printers"),
     (Page::Network, "Network & internet", "Proxy, Wi-Fi, Ethernet, VPN"),
-    (Page::Personalization, "Personalization", "Theme, transparency, accent"),
     (Page::Apps, "Apps", "Startup apps, installed, defaults"),
     (Page::Time, "Time & language", "24h clock, seconds, region"),
     (Page::Gaming, "Gaming", "Game Mode, Xbox Game Bar, Graphics"),
     (Page::Accessibility, "Accessibility", "Scrollbars, Magnifier, Narrator, OSK"),
     (Page::Security, "Privacy & security", "Clipboard, ads, update, Defender"),
-    (Page::Ferrum, "Ferrum Suite", "Taskbar, Explorer, autostart, tools"),
-    (Page::About, "About", "Specs & one-click copy"),
+    (Page::About, "About & Version", "Lumina 11 · Rust Engine specs & copy"),
 ];
 
 #[derive(Clone)]
@@ -1715,15 +1727,23 @@ struct AppState {
     hover: i32,
     scroll: i32,
     dragging_sb: bool,
+    dragging_slider: i32, // 0 = none, 1 = blur, 2 = opacity
     search: String,
     search_focus: bool,
     status_note: String,
+    // Lumina 11 Glass Studio live properties
+    studio_preset: usize,   // 0=Sapphire Aurora, 1=Solar Amber, 2=Emerald Prism, 3=Arctic Pearl
+    studio_blur_px: i32,    // 8..=48 (default 28)
+    studio_opacity: i32,    // 20..=85 (default 48)
+    studio_rim_glow: bool,  // default true
+    studio_grain: bool,     // default true
+    studio_floating: bool,  // true = Tri-Glass Floating, false = Full-Width
 }
 
 thread_local! {
     static STATE: RefCell<AppState> = RefCell::new(AppState {
-        pal: palette_for(true, rgb(0, 120, 212)),
-        page: Page::Home,
+        pal: palette_for(true, rgb(96, 165, 250)),
+        page: Page::Personalization,
         info: SysInfo {
             user: "User".into(),
             pc_name: "PC".into(),
@@ -1738,9 +1758,16 @@ thread_local! {
         hover: HIT_NONE,
         scroll: 0,
         dragging_sb: false,
+        dragging_slider: 0,
         search: String::new(),
         search_focus: false,
         status_note: String::new(),
+        studio_preset: 0,
+        studio_blur_px: 28,
+        studio_opacity: 48,
+        studio_rim_glow: true,
+        studio_grain: true,
+        studio_floating: true,
     });
 }
 
@@ -1768,6 +1795,17 @@ unsafe fn refresh_state(hwnd: HWND) {
         &rust_border as *const u32 as *const core::ffi::c_void,
         4,
     );
+    let corner_pref: i32 = 2; // DWMWCP_ROUND
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        33,
+        &corner_pref as *const i32 as *const core::ffi::c_void,
+        4,
+    );
+    let ferrum = load_ferrum_settings();
+    let opacity_pct = STATE.with(|s| s.borrow().studio_opacity);
+    let win_alpha = (196 + ((opacity_pct - 20).clamp(0, 65) * 52) / 65).clamp(196, 248) as u8;
+    let _ = SetLayeredWindowAttributes(hwnd, 0, win_alpha, LWA_ALPHA);
     let info = gather_sys_info();
     let page = STATE.with(|s| s.borrow().page);
     let cards = build_cards(page, &info);
@@ -1776,11 +1814,31 @@ unsafe fn refresh_state(hwnd: HWND) {
         s.pal = palette_for(dark, accent);
         s.info = info;
         s.cards = cards;
+        s.studio_floating = ferrum.island;
     });
 }
 
+fn title_btn_rects(w: i32) -> (RECT, RECT, RECT, RECT) {
+    let bw = 38;
+    let bh = 30;
+    let gap = 4;
+    let top = (TITLE_H - bh) / 2;
+    let close_r = RECT { left: w - 10 - bw, top, right: w - 10, bottom: top + bh };
+    let max_r = RECT { left: close_r.left - gap - bw, top, right: close_r.left - gap, bottom: top + bh };
+    let min_r = RECT { left: max_r.left - gap - bw, top, right: max_r.left - gap, bottom: top + bh };
+    let sw = 280.min((w - 420).max(160));
+    let sl = ((w - sw) / 2).max(230).min(min_r.left - sw - 16);
+    let search_r = RECT {
+        left: sl,
+        top: (TITLE_H - 30) / 2,
+        right: (sl + sw).min(min_r.left - 12),
+        bottom: (TITLE_H + 30) / 2,
+    };
+    (search_r, min_r, max_r, close_r)
+}
+
 fn side_rect(i: usize) -> RECT {
-    let top = 120 + i as i32 * 36;
+    let top = TITLE_H + 86 + i as i32 * 36;
     RECT {
         left: 12,
         top,
@@ -1789,18 +1847,67 @@ fn side_rect(i: usize) -> RECT {
     }
 }
 
-fn search_rect() -> RECT {
-    RECT {
-        left: 14,
-        top: 74,
-        right: SIDEBAR_W - 14,
-        bottom: 108,
+struct StudioRects {
+    presets: [RECT; 4],
+    blur_track: RECT,
+    opacity_track: RECT,
+    rim_toggle: RECT,
+    grain_toggle: RECT,
+    layout_float: RECT,
+    layout_full: RECT,
+}
+
+fn studio_rects(w: i32, scroll: i32) -> StudioRects {
+    let left = SIDEBAR_W + 28;
+    let right = w - 28;
+    let cw = (right - left).max(400);
+    let y0 = TITLE_H + 86 - scroll;
+
+    // 4 Wallpaper preset cards
+    let pgap = 12;
+    let pw = (cw - pgap * 3) / 4;
+    let ph = 104;
+    let py = y0 + 26;
+    let mut presets = [RECT { left: 0, top: 0, right: 0, bottom: 0 }; 4];
+    for i in 0..4 {
+        let pl = left + i as i32 * (pw + pgap);
+        presets[i] = RECT { left: pl, top: py, right: pl + pw, bottom: py + ph };
+    }
+
+    // Sliders (Glass Blur Radius, Surface Opacity)
+    let sl_left = left + (cw * 54) / 100;
+    let sl_right = right - 54;
+    let by = py + ph + 44;
+    let blur_track = RECT { left: sl_left, top: by + 4, right: sl_right, bottom: by + 26 };
+    let oy = by + 48;
+    let opacity_track = RECT { left: sl_left, top: oy + 4, right: sl_right, bottom: oy + 26 };
+
+    // Toggles (Specular Rim Glow, Micro-grain Texture)
+    let ty1 = oy + 58;
+    let rim_toggle = RECT { left: right - 44, top: ty1 + 4, right: right - 2, bottom: ty1 + 26 };
+    let ty2 = ty1 + 44;
+    let grain_toggle = RECT { left: right - 44, top: ty2 + 4, right: right - 2, bottom: ty2 + 26 };
+
+    // Taskbar Layout Segmented Control
+    let ly = ty2 + 64;
+    let mid = left + cw / 2;
+    let layout_float = RECT { left, top: ly, right: mid - 2, bottom: ly + 36 };
+    let layout_full = RECT { left: mid + 2, top: ly, right, bottom: ly + 36 };
+
+    StudioRects {
+        presets,
+        blur_track,
+        opacity_track,
+        rim_toggle,
+        grain_toggle,
+        layout_float,
+        layout_full,
     }
 }
 
 fn swatch_rect(idx: usize, scroll: i32) -> RECT {
     let l = SIDEBAR_W + 32 + idx as i32 * 40;
-    let t = 78 + PERSONALIZE_HERO_H + PERSONALIZE_HERO_GAP + 6 * (CARD_H + CARD_GAP) + 38 - scroll;
+    let t = TITLE_H + 86 + STUDIO_PANEL_H + 20 + 6 * (CARD_H + CARD_GAP) + 38 - scroll;
     RECT {
         left: l,
         top: t,
@@ -1819,9 +1926,9 @@ fn card_rect_for(page: Page, search_empty: bool, w: i32, idx: usize, scroll: i32
         let row = (idx / 2) as i32;
         let l = left_base + col * (col_w + gap);
         let (top, bh) = if row == 0 {
-            (78 - scroll, 88)
+            (TITLE_H + 78 - scroll, 88)
         } else {
-            (78 + 88 + gap + (row - 1) * (68 + gap) - scroll, 68)
+            (TITLE_H + 78 + 88 + gap + (row - 1) * (68 + gap) - scroll, 68)
         };
         return RECT {
             left: l,
@@ -1833,11 +1940,11 @@ fn card_rect_for(page: Page, search_empty: bool, w: i32, idx: usize, scroll: i32
     let extra_top = if page == Page::Display && search_empty {
         DISPLAY_HERO_H + DISPLAY_HERO_GAP
     } else if page == Page::Personalization && search_empty {
-        PERSONALIZE_HERO_H + PERSONALIZE_HERO_GAP
+        STUDIO_PANEL_H + 20
     } else {
         0
     };
-    let top = 78 + extra_top + idx as i32 * (CARD_H + CARD_GAP) - scroll;
+    let top = TITLE_H + 78 + extra_top + idx as i32 * (CARD_H + CARD_GAP) - scroll;
     RECT {
         left: left_base,
         top,
@@ -1856,7 +1963,7 @@ fn content_total_height(page: Page, search_empty: bool, count: usize) -> i32 {
         }
     } else {
         let extra = if page == Page::Personalization && search_empty {
-            82 + PERSONALIZE_HERO_H + PERSONALIZE_HERO_GAP
+            82 + STUDIO_PANEL_H + 20
         } else if page == Page::Display && search_empty {
             DISPLAY_HERO_H + DISPLAY_HERO_GAP
         } else {
@@ -1916,8 +2023,13 @@ fn visible_cards(s: &AppState) -> Vec<(usize, SettingCard)> {
 }
 
 fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
-    if pt_in(&search_rect(), x, y) {
-        return HIT_SEARCH;
+    if y < TITLE_H {
+        let (rs, rmin, rmax, rclose) = title_btn_rects(w);
+        if pt_in(&rclose, x, y) { return HIT_WIN_CLOSE; }
+        if pt_in(&rmax, x, y) { return HIT_WIN_MAX; }
+        if pt_in(&rmin, x, y) { return HIT_WIN_MIN; }
+        if pt_in(&rs, x, y) { return HIT_SEARCH; }
+        return HIT_NONE;
     }
     if x < SIDEBAR_W {
         for i in 0..PAGES.len() {
@@ -1927,13 +2039,25 @@ fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
         }
         return HIT_NONE;
     }
-    if y < 72 || y >= h - 30 {
+    if y < TITLE_H + 72 || y >= h - 30 {
         return HIT_NONE;
     }
     let (page, vis_count, search_empty, scroll) = STATE.with(|s| {
         let s = s.borrow();
         (s.page, visible_cards(&s).len(), s.search.trim().is_empty(), s.scroll)
     });
+    if page == Page::Personalization && search_empty {
+        let sr = studio_rects(w, scroll);
+        for (i, pr) in sr.presets.iter().enumerate() {
+            if pt_in(pr, x, y) { return HIT_STUDIO_PRESET_BASE - i as i32; }
+        }
+        if pt_in(&sr.blur_track, x, y) { return HIT_STUDIO_BLUR; }
+        if pt_in(&sr.opacity_track, x, y) { return HIT_STUDIO_OPACITY; }
+        if pt_in(&sr.rim_toggle, x, y) { return HIT_STUDIO_RIM_GLOW; }
+        if pt_in(&sr.grain_toggle, x, y) { return HIT_STUDIO_GRAIN; }
+        if pt_in(&sr.layout_float, x, y) { return HIT_STUDIO_LAYOUT_FLOAT; }
+        if pt_in(&sr.layout_full, x, y) { return HIT_STUDIO_LAYOUT_FULL; }
+    }
     for i in 0..vis_count {
         if pt_in(&card_rect_for(page, search_empty, w, i, scroll), x, y) {
             return HIT_CARD_BASE - i as i32;
@@ -2064,7 +2188,7 @@ unsafe fn paint(hwnd: HWND) {
             mem,
             &RECT {
                 left: 0,
-                top: 0,
+                top: TITLE_H,
                 right: SIDEBAR_W,
                 bottom: h,
             },
@@ -2072,7 +2196,106 @@ unsafe fn paint(hwnd: HWND) {
         );
         DeleteObject(sbr as HGDIOBJ);
 
-        // User avatar + name (aligned with sidebar search & items)
+        // Custom 48px Lumina 11 Glass Studio Titlebar
+        let tbr = CreateSolidBrush(pal.sidebar);
+        FillRect(mem, &RECT { left: 0, top: 0, right: w, bottom: TITLE_H }, tbr);
+        DeleteObject(tbr as HGDIOBJ);
+        let sep_pen = CreatePen(PS_SOLID, 1, pal.border);
+        let old_sp = SelectObject(mem, sep_pen as HGDIOBJ);
+        MoveToEx(mem, 0, TITLE_H - 1, null_mut());
+        LineTo(mem, w, TITLE_H - 1);
+        MoveToEx(mem, SIDEBAR_W, TITLE_H, null_mut());
+        LineTo(mem, SIDEBAR_W, h);
+        SelectObject(mem, old_sp);
+        DeleteObject(sep_pen as HGDIOBJ);
+
+        // Titlebar left: prismatic diamond gem + "Glass Studio Settings"
+        let gcx: i32 = 24;
+        let gcy: i32 = TITLE_H / 2;
+        let gd: i32 = 8;
+        for dy in -gd..=gd {
+            let half = gd - dy.abs();
+            if half <= 0 { continue; }
+            for dx in -half..=half {
+                let col = if dy < 0 && dx <= 0 {
+                    rgb(96, 165, 250)
+                } else if dy < 0 {
+                    rgb(196, 181, 253)
+                } else if dx <= 0 {
+                    rgb(56, 189, 248)
+                } else {
+                    rgb(167, 139, 250)
+                };
+                SetPixel(mem, gcx + dx, gcy + dy, col);
+            }
+        }
+        draw_text(
+            mem,
+            "Glass Studio Settings",
+            &RECT { left: 42, top: 0, right: 230, bottom: TITLE_H },
+            f_semi,
+            pal.text,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+        );
+
+        // Titlebar center: frosted search pill
+        let (sr, r_min, r_max, r_close) = title_btn_rects(w);
+        round_fill(
+            mem,
+            &sr,
+            8,
+            pal.card,
+            Some(if s.search_focus { pal.accent } else { pal.border }),
+        );
+        draw_text(
+            mem,
+            "\u{E721}",
+            &RECT { left: sr.left + 9, top: sr.top, right: sr.left + 29, bottom: sr.bottom },
+            f_side_icon,
+            pal.dim,
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+        );
+        let stxt_owned;
+        let stxt = if s.search_focus {
+            stxt_owned = format!("{}|", s.search);
+            &stxt_owned
+        } else if s.search.is_empty() {
+            "Search settings..."
+        } else {
+            &s.search
+        };
+        draw_text(
+            mem,
+            stxt,
+            &RECT { left: sr.left + 32, top: sr.top, right: sr.right - 12, bottom: sr.bottom },
+            f_ui,
+            if s.search.is_empty() && !s.search_focus { pal.dim } else { pal.text },
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+        );
+
+        // Titlebar right: Minimize, Maximize, Close
+        for (r, glyph, hid, is_close) in [
+            (&r_min, "\u{E921}", HIT_WIN_MIN, false),
+            (&r_max, if IsZoomed(hwnd) != 0 { "\u{E923}" } else { "\u{E922}" }, HIT_WIN_MAX, false),
+            (&r_close, "\u{E8BB}", HIT_WIN_CLOSE, true),
+        ] {
+            let hov = s.hover == hid;
+            if hov {
+                round_fill(mem, r, 7, if is_close { rgb(239, 68, 68) } else { pal.card_hov }, None);
+            }
+            draw_text(
+                mem,
+                glyph,
+                r,
+                f_chev,
+                if hov && is_close { rgb(255, 255, 255) } else { pal.text },
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+            );
+        }
+
+        // Frosted User Profile card in sidebar
+        let pcard = RECT { left: 12, top: TITLE_H + 14, right: SIDEBAR_W - 12, bottom: TITLE_H + 72 };
+        round_fill(mem, &pcard, 10, pal.card, Some(pal.border));
         let initial = s
             .info
             .user
@@ -2081,21 +2304,16 @@ unsafe fn paint(hwnd: HWND) {
             .map(|c| c.to_uppercase().to_string())
             .unwrap_or_else(|| "U".to_string());
         let av = RECT {
-            left: 14,
-            top: 16,
-            right: 54,
-            bottom: 56,
+            left: pcard.left + 12,
+            top: pcard.top + 10,
+            right: pcard.left + 50,
+            bottom: pcard.top + 48,
         };
-        round_fill(mem, &av, 20, pal.accent, None);
+        round_fill(mem, &av, 19, pal.accent, None);
         draw_text(
             mem,
             &initial,
-            &RECT {
-                left: av.left,
-                top: av.top - 1,
-                right: av.right,
-                bottom: av.bottom,
-            },
+            &RECT { left: av.left, top: av.top - 1, right: av.right, bottom: av.bottom },
             f_avatar,
             rgb(255, 255, 255),
             DT_SINGLELINE | DT_VCENTER | DT_CENTER,
@@ -2103,77 +2321,28 @@ unsafe fn paint(hwnd: HWND) {
         draw_text(
             mem,
             &s.info.user,
-            &RECT {
-                left: 66,
-                top: 18,
-                right: SIDEBAR_W - 14,
-                bottom: 36,
-            },
+            &RECT { left: av.right + 10, top: pcard.top + 10, right: pcard.right - 10, bottom: pcard.top + 30 },
             f_semi,
             pal.text,
             DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
         );
         draw_text(
             mem,
-            &s.info.pc_name,
-            &RECT {
-                left: 66,
-                top: 36,
-                right: SIDEBAR_W - 14,
-                bottom: 54,
-            },
+            "Lumina OS · Rust Shell",
+            &RECT { left: av.right + 10, top: pcard.top + 29, right: pcard.right - 10, bottom: pcard.top + 47 },
             f_sm,
             pal.dim,
             DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
         );
 
-        // Search box (flat surface, accent ring only when focused)
-        let sr = search_rect();
-        round_fill(
-            mem,
-            &sr,
-            6,
-            pal.card,
-            if s.search_focus { Some(pal.accent) } else { None },
-        );
-                draw_text(
-                    mem,
-                    "\u{E721}",
-                    &RECT {
-                        left: sr.left + 9,
-                        top: sr.top,
-                        right: sr.left + 29,
-                        bottom: sr.bottom,
-                    },
-                    f_side_icon,
-                    pal.dim,
-                    DT_SINGLELINE | DT_VCENTER | DT_CENTER,
-                );
-        let stxt_owned;
-        let stxt = if s.search_focus {
-            stxt_owned = format!("{}|", s.search);
-            &stxt_owned
-        } else if s.search.is_empty() {
-            "Find a setting"
-        } else {
-            &s.search
-        };
+        // Sidebar footer version tag
         draw_text(
             mem,
-            stxt,
-            &RECT {
-                left: sr.left + 32,
-                top: sr.top,
-                right: sr.right - 12,
-                bottom: sr.bottom,
-            },
-            f_ui,
-            if s.search.is_empty() && !s.search_focus {
-                pal.dim
-            } else {
-                pal.text
-            },
-            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+            "Lumina 11 · Rust Engine v0.8.2",
+            &RECT { left: 14, top: h - 32, right: SIDEBAR_W - 14, bottom: h - 8 },
+            f_sm,
+            pal.dim,
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
         );
 
         // Sidebar pages (flat pills with monochrome Fluent Icons)
@@ -2247,9 +2416,9 @@ unsafe fn paint(hwnd: HWND) {
                 "System",
                 &RECT {
                     left: SIDEBAR_W + 28,
-                    top: 22,
+                    top: TITLE_H + 16,
                     right: SIDEBAR_W + 124,
-                    bottom: 62,
+                    bottom: TITLE_H + 56,
                 },
                 f_title,
                 pal.dim,
@@ -2260,9 +2429,9 @@ unsafe fn paint(hwnd: HWND) {
                 "\u{E76C}",
                 &RECT {
                     left: SIDEBAR_W + 122,
-                    top: 25,
+                    top: TITLE_H + 19,
                     right: SIDEBAR_W + 148,
-                    bottom: 62,
+                    bottom: TITLE_H + 56,
                 },
                 f_icon,
                 pal.dim,
@@ -2273,13 +2442,40 @@ unsafe fn paint(hwnd: HWND) {
                 "Display",
                 &RECT {
                     left: SIDEBAR_W + 150,
-                    top: 22,
+                    top: TITLE_H + 16,
                     right: w - 28,
-                    bottom: 62,
+                    bottom: TITLE_H + 56,
                 },
                 f_title,
                 pal.text,
                 DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+            );
+        } else if s.page == Page::Personalization {
+            draw_text(
+                mem,
+                "Appearance & Material Customization",
+                &RECT {
+                    left: SIDEBAR_W + 28,
+                    top: TITLE_H + 12,
+                    right: w - 28,
+                    bottom: TITLE_H + 46,
+                },
+                f_title,
+                pal.text,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+            );
+            draw_text(
+                mem,
+                "Configure Lumina 11's refractive glass shell, blur, and taskbar layout",
+                &RECT {
+                    left: SIDEBAR_W + 28,
+                    top: TITLE_H + 46,
+                    right: w - 28,
+                    bottom: TITLE_H + 68,
+                },
+                f_sm,
+                pal.dim,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
             );
         } else {
             let page_title = PAGES
@@ -2292,9 +2488,9 @@ unsafe fn paint(hwnd: HWND) {
                 page_title,
                 &RECT {
                     left: SIDEBAR_W + 28,
-                    top: 22,
+                    top: TITLE_H + 16,
                     right: w - 28,
-                    bottom: 62,
+                    bottom: TITLE_H + 56,
                 },
                 f_title,
                 pal.text,
@@ -2304,9 +2500,153 @@ unsafe fn paint(hwnd: HWND) {
 
         // Clipped scrollable cards area
         let saved = SaveDC(mem);
-        IntersectClipRect(mem, SIDEBAR_W, 72, w, h - 30);
+        IntersectClipRect(mem, SIDEBAR_W, TITLE_H + 72, w, h - 30);
 
         let search_empty = s.search.trim().is_empty();
+
+        // Lumina 11 Glass Studio interactive panel on Appearance page
+        if s.page == Page::Personalization && search_empty {
+            let sr = studio_rects(w, s.scroll);
+            let left = SIDEBAR_W + 28;
+            let right = w - 28;
+            let y0 = TITLE_H + 86 - s.scroll;
+
+            // Section 1: Wallpaper Preset
+            draw_text(
+                mem,
+                "Wallpaper Preset",
+                &RECT { left, top: y0, right, bottom: y0 + 22 },
+                f_semi,
+                pal.text,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+            );
+            let preset_meta: [(&str, u32, u32, u32); 4] = [
+                ("Sapphire Aurora", rgb(18, 34, 72), rgb(56, 189, 248), rgb(139, 92, 246)),
+                ("Solar Amber", rgb(62, 30, 28), rgb(245, 158, 11), rgb(180, 83, 9)),
+                ("Emerald Prism", rgb(16, 48, 46), rgb(16, 185, 129), rgb(56, 189, 248)),
+                ("Arctic Pearl", rgb(215, 224, 238), rgb(241, 245, 249), rgb(186, 204, 228)),
+            ];
+            for (i, (name, bg_c, acc1, acc2)) in preset_meta.iter().enumerate() {
+                let pr = sr.presets[i];
+                let sel = s.studio_preset == i;
+                let hov = s.hover == HIT_STUDIO_PRESET_BASE - i as i32;
+                let bcol = if sel { pal.accent } else if hov { rgb(148, 163, 184) } else { pal.border };
+                round_fill(mem, &pr, 10, *bg_c, Some(bcol));
+                // Stylized aurora ribbon inside each preset swatch
+                let r1 = RECT { left: pr.left + 8, top: pr.top + 22, right: pr.right - 14, bottom: pr.top + 42 };
+                round_fill(mem, &r1, 8, *acc1, None);
+                let r2 = RECT { left: pr.left + 20, top: pr.top + 36, right: pr.right - 8, bottom: pr.top + 54 };
+                round_fill(mem, &r2, 8, *acc2, None);
+                // Bottom frosted label strip
+                let lstrip = RECT { left: pr.left + 1, top: pr.bottom - 28, right: pr.right - 1, bottom: pr.bottom - 1 };
+                round_fill(mem, &lstrip, 8, if i == 3 { rgb(175, 188, 208) } else { rgb(16, 20, 32) }, None);
+                draw_text(
+                    mem,
+                    name,
+                    &lstrip,
+                    f_sm,
+                    if i == 3 { rgb(15, 23, 42) } else { rgb(248, 250, 252) },
+                    DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+                );
+                if sel {
+                    let chk = RECT { left: pr.right - 26, top: pr.top + 8, right: pr.right - 8, bottom: pr.top + 26 };
+                    round_fill(mem, &chk, 9, pal.accent, None);
+                    draw_text(mem, "\u{E73E}", &chk, f_chev, rgb(255, 255, 255), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                }
+            }
+
+            // Section 2: Glass & Material Properties (Sliders)
+            let s2_y = sr.presets[0].bottom + 18;
+            draw_text(
+                mem,
+                "Glass & Material Properties",
+                &RECT { left, top: s2_y, right, bottom: s2_y + 22 },
+                f_semi,
+                pal.text,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+            );
+            for (title, sub, track, frac, readout) in [
+                (
+                    "Glass Blur Radius",
+                    "Adjust Gaussian blur intensity of the DWM acrylic compositor",
+                    sr.blur_track,
+                    ((s.studio_blur_px - 8) as f32 / 40.0).clamp(0.0, 1.0),
+                    format!("{}px", s.studio_blur_px),
+                ),
+                (
+                    "Surface Opacity",
+                    "Control smoked obsidian glass translucency",
+                    sr.opacity_track,
+                    ((s.studio_opacity - 20) as f32 / 65.0).clamp(0.0, 1.0),
+                    format!("{}%", s.studio_opacity),
+                ),
+            ] {
+                let row_y = track.top - 4;
+                draw_text(mem, title, &RECT { left, top: row_y, right: track.left - 12, bottom: row_y + 18 }, f_ui, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                draw_text(mem, sub, &RECT { left, top: row_y + 18, right: track.left - 12, bottom: row_y + 36 }, f_sm, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+                let cy = (track.top + track.bottom) / 2;
+                let tr_bar = RECT { left: track.left, top: cy - 2, right: track.right, bottom: cy + 3 };
+                round_fill(mem, &tr_bar, 2, pal.border, None);
+                let fw = ((track.right - track.left) as f32 * frac).round() as i32;
+                round_fill(mem, &RECT { right: (track.left + fw).max(track.left + 4), ..tr_bar }, 2, pal.accent, None);
+                let kx = track.left + fw;
+                let knob = RECT { left: kx - 8, top: cy - 8, right: kx + 8, bottom: cy + 8 };
+                round_fill(mem, &knob, 8, rgb(248, 250, 252), Some(pal.accent));
+                let inner_k = RECT { left: kx - 4, top: cy - 4, right: kx + 4, bottom: cy + 4 };
+                round_fill(mem, &inner_k, 4, pal.accent, None);
+                draw_text(mem, &readout, &RECT { left: track.right + 8, top: row_y + 2, right, bottom: row_y + 28 }, f_ui, pal.text, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+            }
+
+            // Section 3: Effects & Material Toggles
+            let s3_y = sr.opacity_track.bottom + 14;
+            draw_text(
+                mem,
+                "Effects & Material Toggles",
+                &RECT { left, top: s3_y, right, bottom: s3_y + 22 },
+                f_semi,
+                pal.text,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+            );
+            for (title, sub, tog, on) in [
+                ("Specular Rim Glow", "Adds subtle 1px high-frequency specular highlight to window edges", sr.rim_toggle, s.studio_rim_glow),
+                ("Micro-grain Texture", "Applies organic microscopic noise for physical frosted texture", sr.grain_toggle, s.studio_grain),
+            ] {
+                let row_y = tog.top - 4;
+                draw_text(mem, title, &RECT { left, top: row_y, right: tog.left - 14, bottom: row_y + 18 }, f_ui, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                draw_text(mem, sub, &RECT { left, top: row_y + 18, right: tog.left - 14, bottom: row_y + 36 }, f_sm, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+                round_fill(mem, &tog, 11, if on { pal.accent } else { pal.toggle_off }, None);
+                let kx = if on { tog.right - 18 } else { tog.left + 4 };
+                round_fill(mem, &RECT { left: kx, top: tog.top + 4, right: kx + 14, bottom: tog.bottom - 4 }, 7, pal.knob, None);
+            }
+
+            // Section 4: Taskbar Layout Segmented Control
+            let s4_y = sr.grain_toggle.bottom + 16;
+            draw_text(
+                mem,
+                "Taskbar Layout",
+                &RECT { left, top: s4_y, right, bottom: s4_y + 22 },
+                f_semi,
+                pal.text,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+            );
+            let seg_outer = RECT { left: sr.layout_float.left, top: sr.layout_float.top, right: sr.layout_full.right, bottom: sr.layout_full.bottom };
+            round_fill(mem, &seg_outer, 9, pal.card, Some(pal.border));
+            if s.studio_floating {
+                round_fill(mem, &sr.layout_float, 8, rgb(32, 62, 102), Some(pal.accent));
+            } else {
+                round_fill(mem, &sr.layout_full, 8, rgb(32, 62, 102), Some(pal.accent));
+            }
+            draw_text(mem, "Tri-Glass Floating", &sr.layout_float, if s.studio_floating { f_semi } else { f_ui }, if s.studio_floating { rgb(248, 250, 252) } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            draw_text(mem, "Full-Width", &sr.layout_full, if !s.studio_floating { f_semi } else { f_ui }, if !s.studio_floating { rgb(248, 250, 252) } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            draw_text(
+                mem,
+                "Split bottom taskbar into independent glass wings or anchor full-width",
+                &RECT { left, top: seg_outer.bottom + 6, right, bottom: seg_outer.bottom + 24 },
+                f_sm,
+                pal.dim,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+            );
+        }
 
         // Windows 11 Monitor arrangement preview box on Display page
         if s.page == Page::Display && search_empty {
@@ -2809,6 +3149,51 @@ unsafe fn launch_tool(exe_name: &str) {
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        WM_NCCALCSIZE => {
+            if wparam != 0 {
+                if IsZoomed(hwnd) != 0 {
+                    let params = lparam as *mut NCCALCSIZE_PARAMS;
+                    if !params.is_null() {
+                        let pad = GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                        (*params).rgrc[0].left += pad;
+                        (*params).rgrc[0].top += pad;
+                        (*params).rgrc[0].right -= pad;
+                        (*params).rgrc[0].bottom -= pad;
+                    }
+                }
+                0
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        WM_NCHITTEST => {
+            let mut wr: RECT = std::mem::zeroed();
+            GetWindowRect(hwnd, &mut wr);
+            let sx = (lparam & 0xFFFF) as i16 as i32;
+            let sy = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            let lx = sx - wr.left;
+            let ly = sy - wr.top;
+            let w = wr.right - wr.left;
+            let h = wr.bottom - wr.top;
+            let b = 6;
+            if IsZoomed(hwnd) == 0 {
+                if ly < b && lx < b { return HTTOPLEFT as LRESULT; }
+                if ly < b && lx >= w - b { return HTTOPRIGHT as LRESULT; }
+                if ly >= h - b && lx < b { return HTBOTTOMLEFT as LRESULT; }
+                if ly >= h - b && lx >= w - b { return HTBOTTOMRIGHT as LRESULT; }
+                if lx < b { return HTLEFT as LRESULT; }
+                if lx >= w - b { return HTRIGHT as LRESULT; }
+                if ly < b { return HTTOP as LRESULT; }
+                if ly >= h - b { return HTBOTTOM as LRESULT; }
+            }
+            if ly >= 0 && ly < TITLE_H {
+                let (rs, rmin, rmax, rclose) = title_btn_rects(w);
+                if !pt_in(&rs, lx, ly) && !pt_in(&rmin, lx, ly) && !pt_in(&rmax, lx, ly) && !pt_in(&rclose, lx, ly) {
+                    return HTCAPTION as LRESULT;
+                }
+            }
+            HTCLIENT as LRESULT
+        }
         WM_CREATE => {
             if let Some(arg) = std::env::args().nth(1) {
                 let page = match arg.to_ascii_lowercase().as_str() {
@@ -2876,6 +3261,24 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
+            let drag_sl = STATE.with(|s| s.borrow().dragging_slider);
+            if drag_sl != 0 {
+                let scroll = STATE.with(|s| s.borrow().scroll);
+                let sr = studio_rects(rc.right, scroll);
+                let track = if drag_sl == 1 { sr.blur_track } else { sr.opacity_track };
+                let frac = ((x - track.left) as f32 / (track.right - track.left).max(1) as f32).clamp(0.0, 1.0);
+                if drag_sl == 1 {
+                    let v = (8.0 + frac * 40.0).round() as i32;
+                    STATE.with(|s| s.borrow_mut().studio_blur_px = v);
+                } else {
+                    let v = (20.0 + frac * 65.0).round() as i32;
+                    STATE.with(|s| s.borrow_mut().studio_opacity = v);
+                    let win_alpha = (196 + ((v - 20).clamp(0, 65) * 52) / 65).clamp(196, 248) as u8;
+                    let _ = SetLayeredWindowAttributes(hwnd, 0, win_alpha, LWA_ALPHA);
+                }
+                InvalidateRect(hwnd, null_mut(), FALSE);
+                return 0;
+            }
             let dragging = STATE.with(|s| s.borrow().dragging_sb);
             if dragging {
                 let h = rc.bottom - rc.top;
@@ -2929,8 +3332,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_LBUTTONUP => {
-            if STATE.with(|s| s.borrow().dragging_sb) {
-                STATE.with(|s| s.borrow_mut().dragging_sb = false);
+            let was_drag = STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                let d = s.dragging_sb || s.dragging_slider != 0;
+                s.dragging_sb = false;
+                s.dragging_slider = 0;
+                d
+            });
+            if was_drag {
                 ReleaseCapture();
                 InvalidateRect(hwnd, null_mut(), FALSE);
             }
@@ -2984,6 +3393,96 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     s.status_note.clear();
                 });
                 refresh_state(hwnd);
+                return 0;
+            }
+            if h == HIT_WIN_MIN {
+                ShowWindow(hwnd, SW_MINIMIZE);
+                return 0;
+            }
+            if h == HIT_WIN_MAX {
+                if IsZoomed(hwnd) != 0 { ShowWindow(hwnd, SW_RESTORE); } else { ShowWindow(hwnd, SW_MAXIMIZE); }
+                InvalidateRect(hwnd, null_mut(), FALSE);
+                return 0;
+            }
+            if h == HIT_WIN_CLOSE {
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                return 0;
+            }
+            if h <= HIT_STUDIO_PRESET_BASE && h > HIT_STUDIO_PRESET_BASE - 4 {
+                let idx = (HIT_STUDIO_PRESET_BASE - h) as usize;
+                STATE.with(|s| s.borrow_mut().studio_preset = idx);
+                let mut f = load_ferrum_settings();
+                let (rim_name, dark_mode, note) = match idx {
+                    0 => ("ice", true, "Preset: Sapphire Aurora"),
+                    1 => ("gold", true, "Preset: Solar Amber"),
+                    2 => ("emerald", true, "Preset: Emerald Prism"),
+                    _ => ("ice", false, "Preset: Arctic Pearl (Light)"),
+                };
+                f.rim = rim_name.to_string();
+                save_ferrum_settings(&f);
+                let v = if dark_mode { 0u32 } else { 1u32 };
+                reg_write_dword(HKEY_CURRENT_USER, PERSONALIZE_KEY, "AppsUseLightTheme", v);
+                reg_write_dword(HKEY_CURRENT_USER, PERSONALIZE_KEY, "SystemUsesLightTheme", v);
+                broadcast_setting_change("ImmersiveColorSet");
+                STATE.with(|s| s.borrow_mut().status_note = note.to_string());
+                refresh_state(hwnd);
+                InvalidateRect(hwnd, null_mut(), FALSE);
+                return 0;
+            }
+            if h == HIT_STUDIO_BLUR || h == HIT_STUDIO_OPACITY {
+                let scroll = STATE.with(|s| s.borrow().scroll);
+                let sr = studio_rects(rc.right, scroll);
+                let is_blur = h == HIT_STUDIO_BLUR;
+                let track = if is_blur { sr.blur_track } else { sr.opacity_track };
+                let frac = ((x - track.left) as f32 / (track.right - track.left).max(1) as f32).clamp(0.0, 1.0);
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    s.dragging_slider = if is_blur { 1 } else { 2 };
+                    if is_blur {
+                        s.studio_blur_px = (8.0 + frac * 40.0).round() as i32;
+                    } else {
+                        s.studio_opacity = (20.0 + frac * 65.0).round() as i32;
+                    }
+                });
+                if !is_blur {
+                    let v = STATE.with(|s| s.borrow().studio_opacity);
+                    let win_alpha = (196 + ((v - 20).clamp(0, 65) * 52) / 65).clamp(196, 248) as u8;
+                    let _ = SetLayeredWindowAttributes(hwnd, 0, win_alpha, LWA_ALPHA);
+                }
+                SetCapture(hwnd);
+                InvalidateRect(hwnd, null_mut(), FALSE);
+                return 0;
+            }
+            if h == HIT_STUDIO_RIM_GLOW {
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    s.studio_rim_glow = !s.studio_rim_glow;
+                    s.status_note = format!("Specular Rim Glow {}", if s.studio_rim_glow { "On" } else { "Off" });
+                });
+                InvalidateRect(hwnd, null_mut(), FALSE);
+                return 0;
+            }
+            if h == HIT_STUDIO_GRAIN {
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    s.studio_grain = !s.studio_grain;
+                    s.status_note = format!("Micro-grain Texture {}", if s.studio_grain { "On" } else { "Off" });
+                });
+                InvalidateRect(hwnd, null_mut(), FALSE);
+                return 0;
+            }
+            if h == HIT_STUDIO_LAYOUT_FLOAT || h == HIT_STUDIO_LAYOUT_FULL {
+                let floating = h == HIT_STUDIO_LAYOUT_FLOAT;
+                let mut f = load_ferrum_settings();
+                f.island = floating;
+                f.dock = false;
+                save_ferrum_settings(&f);
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    s.studio_floating = floating;
+                    s.status_note = format!("Taskbar Layout: {}", if floating { "Tri-Glass Floating" } else { "Full-Width" });
+                });
+                InvalidateRect(hwnd, null_mut(), FALSE);
                 return 0;
             }
             if h == HIT_SEARCH {
@@ -3618,14 +4117,14 @@ fn main() {
         };
         RegisterClassExW(&wc);
         let hwnd = CreateWindowExW(
-            0,
+            WS_EX_LAYERED,
             cls.as_ptr(),
-            wide("Ferrum Settings").as_ptr(),
+            wide("Glass Studio Settings").as_ptr(),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             980,
-            660,
+            680,
             null_mut(),
             null_mut(),
             hinst,
