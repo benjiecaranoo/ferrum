@@ -361,21 +361,21 @@ fn palette_for(dark: bool) -> Palette {
     if dark {
         // Lumina 11 Refractive Crystal Glass Explorer palette
         Palette {
-            bg: rgb(16, 22, 36),        // #101624 deep refractive slate
-            surface: rgb(22, 30, 48),   // #161E30 elevated glass rail/cards
-            chrome: rgb(12, 17, 29),    // #0C111D titlebar chrome
-            cmdbar: rgb(19, 26, 42),    // frosted breadcrumb toolbar
-            row_alt: rgb(19, 26, 42),   // subtle alternating row
-            row_hov: rgb(30, 42, 66),   // soft reveal hover
-            row_sel: rgb(24, 58, 88),   // sky-blue selection tint
-            border: rgb(44, 58, 84),    // crisp refractive hairline border
+            bg: rgb(18, 22, 32),        // spec glass_base #121620
+            surface: rgb(24, 30, 44),   // spec glass_elevated #181E2C
+            chrome: rgb(14, 18, 27),    // seamless titlebar chrome
+            cmdbar: rgb(20, 25, 37),    // frosted breadcrumb toolbar
+            row_alt: rgb(20, 25, 37),   // subtle alternating row
+            row_hov: rgb(32, 40, 58),   // soft glass hover
+            row_sel: rgb(28, 52, 86),   // #60A5FA selection tint
+            border: rgb(46, 56, 78),    // crisp specular hairline
             text: rgb(248, 250, 252),   // #F8FAFC primary text
-            dim: rgb(143, 161, 184),    // #8FA1B8 secondary text
-            accent: rgb(56, 189, 248),  // #38BDF8 Lumina sky-blue accent
-            accent_bg: rgb(22, 54, 84), // soft sky-blue pill
-            danger: rgb(232, 17, 35),   // Windows 11 close red
+            dim: rgb(173, 183, 198),    // spec secondary text
+            accent: rgb(96, 165, 250),  // #60A5FA spec accent.primary
+            accent_bg: rgb(24, 48, 80), // soft #60A5FA pill
+            danger: rgb(239, 68, 68),   // spec close red
             folder: rgb(251, 191, 36),  // warm amber folder hue
-            bar_bg: rgb(30, 41, 62),    // inset track/bar bg
+            bar_bg: rgb(30, 38, 56),    // inset track/bar bg
         }
     } else {
         // Lumina 11 Arctic Pearl (Light)

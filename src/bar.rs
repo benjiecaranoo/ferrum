@@ -1826,7 +1826,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                     // Authentic macOS glowing circular dot beneath running apps.
                     (px(4).max(4), if entry.focused { th.accent_highlight } else { th.indicator_dim })
                 } else if entry.focused {
-                    (px(18), th.accent_highlight)
+                    (px(16), rgb(96, 165, 250)) // #60A5FA spec active pill
                 } else {
                     (px(6), th.indicator_dim)
                 };

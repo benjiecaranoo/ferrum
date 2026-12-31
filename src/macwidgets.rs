@@ -73,17 +73,17 @@ pub fn cycle_material() -> Material {
 pub fn tokens() -> MaterialTokens {
     match material() {
         Material::Obsidian => MaterialTokens {
-            name: "Crystal Clear",
+            name: "Lumina 11 Obsidian",
             light: false,
-            island_rgb: (16, 22, 36),   // #101624 Lumina 11 Crystal
-            island_alpha: 0.42,         // true refractive glass translucency
+            island_rgb: (18, 22, 32),   // rgba(18, 22, 32, 0.48) spec glass_base
+            island_alpha: 0.48,
             border_rgb: (255, 255, 255),
-            border_alpha: 0.24,         // crisp optical specular rim
-            accent_rgb: (56, 189, 248), // #38BDF8 sky-blue accent
-            text_1: 0x00FCFAF8,
+            border_alpha: 0.16,         // spec specular_border
+            accent_rgb: (96, 165, 250), // #60A5FA spec accent.primary
+            text_1: 0x00FCFAF8,         // #F8FAFC
             text_2: 0x00E1D5CB,
             text_3: 0x00B8A18F,
-            accent_bgr: 0x00F8BD38,     // #38BDF8 in BGR
+            accent_bgr: 0x00FAA560,     // #60A5FA in BGR
         },
         Material::Frost => MaterialTokens {
             name: "Arctic Pearl",
