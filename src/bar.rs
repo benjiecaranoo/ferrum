@@ -495,30 +495,35 @@ pub fn layout(
     }
 
     if dock_mode && menubar_mode {
-        // Authentic macOS Blueprint Dock:
-        // [Start | App Icons] | [Downloads] [Trash]
-        // centered inside a sleek floating frosted glass pill.
+        // AetherOS 3-Capsule Segmented Dock:
+        // [WS1 WS2 WS3]  [Start | App Icons]  [Downloads | Trash]
         let pad_x = px(10);
+        let ws_w = px(108);
+        let cap_gap = px(10);
         let apps_w = bar.entries.len() as i32 * px(ENTRY_WIDTH);
-        let trash_gap = px(12);
-        let dl_w = px(ENTRY_WIDTH);
-        let trash_w = px(ENTRY_WIDTH);
-        let dock_w = (pad_x * 2 + px(START_BUTTON) + apps_w + trash_gap + dl_w + trash_w).min(width - px(16));
-        let dock_left = ((width - dock_w) / 2).max(px(8));
-        let dock_pill = RECT {
-            left: dock_left,
-            top: px(1),
-            right: dock_left + dock_w,
-            bottom: height - px(3),
-        };
+        let center_w = pad_x * 2 + px(START_BUTTON) + apps_w;
+        let right_w = px(12) + px(ENTRY_WIDTH) * 2;
+        let total_w = (ws_w + cap_gap + center_w + cap_gap + right_w).min(width - px(16));
+        let start_x = ((width - total_w) / 2).max(px(8));
+
         bar.search_rect = empty;
-        bar.taskview_rect = empty;
         bar.chevron_rect = empty;
         bar.inline_rects.clear();
         bar.quick_rect = empty;
         bar.clock_rect = empty;
         bar.bell_rect = empty;
 
+        // Left capsule: WS1 / WS2 / WS3 workspace pills
+        bar.taskview_rect = RECT { left: start_x, top: px(1), right: start_x + ws_w, bottom: height - px(3) };
+
+        // Center capsule: Start + Running/Pinned Apps
+        let center_left = bar.taskview_rect.right + cap_gap;
+        let dock_pill = RECT {
+            left: center_left,
+            top: px(1),
+            right: center_left + center_w,
+            bottom: height - px(3),
+        };
         let mut x = dock_pill.left + pad_x;
         bar.start_rect = RECT { left: x, top: 0, right: x + px(START_BUTTON), bottom: height };
         x += px(START_BUTTON);
@@ -527,10 +532,11 @@ pub fn layout(
             bar.entry_rects.push(RECT { left: x, top: 0, right: x + px(ENTRY_WIDTH), bottom: height });
             x += px(ENTRY_WIDTH);
         }
-        x += trash_gap;
-        bar.widgets_rect = RECT { left: x, top: 0, right: x + dl_w, bottom: height };
-        x += dl_w;
-        bar.desktop_rect = RECT { left: x, top: 0, right: x + trash_w, bottom: height };
+
+        // Right capsule: Downloads (Drop Shelf) + Trash
+        let rx = dock_pill.right + cap_gap + px(6);
+        bar.widgets_rect = RECT { left: rx, top: 0, right: rx + px(ENTRY_WIDTH), bottom: height };
+        bar.desktop_rect = RECT { left: rx + px(ENTRY_WIDTH), top: 0, right: rx + px(ENTRY_WIDTH) * 2, bottom: height };
         return dock_pill;
     }
 
@@ -2158,77 +2164,104 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         }
     }
 
-    // Show Desktop sliver (Classic/Island) OR macOS Dock [Downloads] [Trash].
+    // Show Desktop sliver (Classic/Island) OR AetherOS 3-Capsule Segmented Dock side capsules.
+    let mut aether_left_cap = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut aether_right_cap = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     if dock_mode && menubar_mode {
+        let tk = crate::macwidgets::tokens();
+        let cap_bg = rgb(tk.island_rgb.0, tk.island_rgb.1, tk.island_rgb.2);
+        let cap_bcol = if crate::macwidgets::is_blueprint() {
+            rgb(245, 158, 11)
+        } else {
+            rgb(tk.border_rgb.0, tk.border_rgb.1, tk.border_rgb.2)
+        };
+        let cap_ba = if crate::macwidgets::is_blueprint() { 0.90 } else { tk.border_alpha };
+        let accent_c = rgb(tk.accent_rgb.0, tk.accent_rgb.1, tk.accent_rgb.2);
+
+        // Left capsule: [WS1 | WS2 | WS3] workspace pills
+        aether_left_cap = bar.taskview_rect;
+        if aether_left_cap.right > aether_left_cap.left {
+            canvas.blend_round_rect(&aether_left_cap, px(18), cap_bg, tk.island_alpha);
+            canvas.stroke_round_rect_aa(&aether_left_cap, px(18), cap_bcol, cap_ba);
+            let f_ws = CreateFontW(
+                -px(10), 0, 0, 0, 700, 0, 0, 0,
+                DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, 6,
+                DEFAULT_PITCH as u32, wide("Consolas").as_ptr(),
+            );
+            let of = SelectObject(canvas.dc, f_ws as HGDIOBJ);
+            SetBkMode(canvas.dc, TRANSPARENT as i32);
+            let pill_w = (aether_left_cap.right - aether_left_cap.left - px(12)) / 3;
+            for (wi, lbl) in ["WS1", "WS2", "WS3"].iter().enumerate() {
+                let pr = RECT {
+                    left: aether_left_cap.left + px(6) + wi as i32 * pill_w,
+                    top: aether_left_cap.top + px(7),
+                    right: aether_left_cap.left + px(6) + (wi as i32 + 1) * pill_w - px(2),
+                    bottom: aether_left_cap.bottom - px(7),
+                };
+                if wi == 0 {
+                    canvas.blend_round_rect(&pr, px(8), accent_c, 0.95);
+                    SetTextColor(canvas.dc, rgb(12, 14, 18));
+                } else {
+                    SetTextColor(canvas.dc, tk.text_2);
+                }
+                let ws = wide(lbl);
+                let mut rr = pr;
+                DrawTextW(canvas.dc, ws.as_ptr(), (ws.len() - 1) as i32, &mut rr, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+            }
+            SelectObject(canvas.dc, of);
+            DeleteObject(f_ws as HGDIOBJ);
+        }
+
+        // Right capsule: [Downloads | Trash]
         let dl = bar.widgets_rect;
         let tr = bar.desktop_rect;
-        if dl.right > dl.left {
-            let div_x = dl.left - px(6);
-            canvas.blend_vline(
-                div_x,
-                dock_pill.top + px(10),
-                dock_pill.bottom - px(10),
-                rgb(255, 255, 255),
-                if th.light { 0.40 } else { 0.22 },
-            );
+        if dl.right > dl.left && tr.right > tr.left {
+            aether_right_cap = RECT {
+                left: dl.left - px(6),
+                top: dock_pill.top,
+                right: tr.right + px(6),
+                bottom: dock_pill.bottom,
+            };
+            canvas.blend_round_rect(&aether_right_cap, px(18), cap_bg, tk.island_alpha);
+            canvas.stroke_round_rect_aa(&aether_right_cap, px(18), cap_bcol, cap_ba);
+
             let dl_a = hover_alpha(&bar, Hover::Widgets);
             let dl_lift = (dl_a * px(5) as f32).round() as i32;
-            let dl_draw = RECT {
-                left: dl.left,
-                top: dl.top - dl_lift,
-                right: dl.right,
-                bottom: dl.bottom - dl_lift,
-            };
+            let dl_draw = RECT { left: dl.left, top: dl.top - dl_lift, right: dl.right, bottom: dl.bottom - dl_lift };
             let dl_badge = RECT {
                 left: (dl_draw.left + dl_draw.right) / 2 - px(13),
                 top: (dl_draw.top + dl_draw.bottom) / 2 - px(13),
                 right: (dl_draw.left + dl_draw.right) / 2 + px(13),
                 bottom: (dl_draw.top + dl_draw.bottom) / 2 + px(13),
             };
-            canvas.blend_round_rect(&dl_badge, px(7), rgb(14, 165, 233), if dl_a > 0.2 { 0.95 } else { 0.80 });
+            canvas.blend_round_rect(&dl_badge, px(8), rgb(14, 165, 233), if dl_a > 0.2 { 0.96 } else { 0.82 });
             let dl_font = CreateFontW(
-                -px(15),
-                0, 0, 0, 600, 0, 0, 0,
-                DEFAULT_CHARSET as u32,
-                OUT_DEFAULT_PRECIS as u32,
-                CLIP_DEFAULT_PRECIS as u32,
-                6,
-                DEFAULT_PITCH as u32,
-                wide("Segoe Fluent Icons").as_ptr(),
+                -px(15), 0, 0, 0, 600, 0, 0, 0,
+                DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, 6,
+                DEFAULT_PITCH as u32, wide("Segoe Fluent Icons").as_ptr(),
             );
             let of = SelectObject(canvas.dc, dl_font as HGDIOBJ);
             SetBkMode(canvas.dc, TRANSPARENT as i32);
             SetTextColor(canvas.dc, rgb(255, 255, 255));
             let mut dr = dl_badge;
-            let dg = wide("\u{E896}"); // Download glyph
+            let dg = wide("\u{E896}");
             DrawTextW(canvas.dc, dg.as_ptr(), 1, &mut dr, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
             SelectObject(canvas.dc, of);
             DeleteObject(dl_font as HGDIOBJ);
-        }
-        if tr.right > tr.left {
+
             let alpha = hover_alpha(&bar, Hover::Desktop);
             let lift = (alpha * px(5) as f32).round() as i32;
-            let tr_draw = RECT {
-                left: tr.left,
-                top: tr.top - lift,
-                right: tr.right,
-                bottom: tr.bottom - lift,
-            };
+            let tr_draw = RECT { left: tr.left, top: tr.top - lift, right: tr.right, bottom: tr.bottom - lift };
             let ic_font = CreateFontW(
-                -px(if alpha > 0.2 { 22 } else { 19 }),
-                0, 0, 0, 400, 0, 0, 0,
-                DEFAULT_CHARSET as u32,
-                OUT_DEFAULT_PRECIS as u32,
-                CLIP_DEFAULT_PRECIS as u32,
-                6, // CLEARTYPE_NATURAL_QUALITY
-                DEFAULT_PITCH as u32,
-                wide("Segoe Fluent Icons").as_ptr(),
+                -px(if alpha > 0.2 { 22 } else { 19 }), 0, 0, 0, 400, 0, 0, 0,
+                DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, 6,
+                DEFAULT_PITCH as u32, wide("Segoe Fluent Icons").as_ptr(),
             );
             let of = SelectObject(canvas.dc, ic_font as HGDIOBJ);
             SetBkMode(canvas.dc, TRANSPARENT as i32);
-            SetTextColor(canvas.dc, if alpha > 0.2 { rgb(255, 255, 255) } else { th.text });
+            SetTextColor(canvas.dc, if alpha > 0.2 { rgb(255, 255, 255) } else { tk.text_1 });
             let mut rr = tr_draw;
-            let g = wide("\u{E74D}"); // Trash / Recycle Bin glyph
+            let g = wide("\u{E74D}");
             DrawTextW(canvas.dc, g.as_ptr(), 1, &mut rr, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
             SelectObject(canvas.dc, of);
             DeleteObject(ic_font as HGDIOBJ);
@@ -2246,7 +2279,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     if island_mode {
         canvas.apply_multi_pill_mask(&[left_island, dock_pill, right_island], px(20), 255);
     } else if dock_mode && menubar_mode {
-        canvas.apply_pill_mask(&dock_pill, px(20), 255);
+        canvas.apply_multi_pill_mask(&[aether_left_cap, dock_pill, aether_right_cap], px(18), 255);
     } else if dock_mode {
         canvas.apply_pill_mask(&dock_pill, px(16), 255);
     } else {

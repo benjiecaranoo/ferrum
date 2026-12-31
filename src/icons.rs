@@ -65,8 +65,8 @@ impl AppIcon {
     /// the shell's rendered tray flyout. Downscales oversized (> 64 px)
     /// icons so cached Start/taskbar art stays compact in RAM.
     pub fn from_premultiplied(width: usize, height: usize, pixels: Vec<u8>) -> Rc<AppIcon> {
-        let (w, h, px) = if width > 64 || height > 64 {
-            (64, 64, resize(&pixels, width, height, 64, 64))
+        let (w, h, px) = if width > 128 || height > 128 {
+            (128, 128, resize(&pixels, width, height, 128, 128))
         } else {
             (width, height, pixels)
         };
@@ -156,7 +156,15 @@ impl AppIcon {
         if let Some(hit) = CACHE.with(|c| c.borrow().get(&key).cloned()) {
             return hit;
         }
-        let icon = unsafe { extract_at(&wide(path), index, 48).map(Rc::new) };
+        // Extract true HD 256px icon resource first, falling back to 48px.
+        let wpath = wide(path);
+        let icon = unsafe {
+            extract_at(&wpath, index, 256)
+                .or_else(|| extract_at(&wpath, index, 128))
+                .or_else(|| extract_at(&wpath, index, 64))
+                .or_else(|| extract_at(&wpath, index, 48))
+                .map(Rc::new)
+        };
         CACHE.with(|c| {
             c.borrow_mut().insert(key, icon.clone());
         });
