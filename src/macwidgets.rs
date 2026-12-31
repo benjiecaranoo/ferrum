@@ -430,74 +430,58 @@ pub unsafe fn paint_desktop(dc: HDC, scr_w: i32, scr_h: i32) {
     let mut now: SYSTEMTIME = std::mem::zeroed();
     GetLocalTime(&mut now);
 
-    // Lumina 11 Top-Right Floating Crystal Glass Widgets (width: 248px, right: 20px, top: 20px)
-    let w_card = 248;
+    // Lumina 11 Render 1 Top-Right Single Unified Crystal Glass Card (252x104px)
+    let w_card = 252;
     let left_x = scr_w - 20 - w_card;
     let top_y = 20;
     let wide_w = w_card;
-    let gap = 12;
 
-    let hero_r = RECT { left: left_x, top: top_y, right: left_x + w_card, bottom: top_y + 92 };
-    let mon_r = RECT { left: left_x, top: hero_r.bottom + gap, right: left_x + w_card, bottom: hero_r.bottom + gap + 128 };
-    let ring_r = mon_r; // alias for blueprint overlay
+    let hero_r = RECT { left: left_x, top: top_y, right: left_x + w_card, bottom: top_y + 104 };
+    let ring_r = hero_r; // alias for blueprint overlay
 
-    // ─── 1. Minimalist Crystal Clock & Date Widget ──────────────────────────
-    draw_card_shadow(dc, &hero_r, 20);
-    draw_glass_card(dc, &hero_r, 20, tk.island_rgb, tk.island_alpha.max(0.56), tk.border_rgb, tk.border_alpha);
+    draw_card_shadow(dc, &hero_r, 18);
+    draw_glass_card(dc, &hero_r, 18, tk.island_rgb, 0.56, tk.border_rgb, 0.22);
 
+    let ram = live_ram_percent();
     let wdata = weather_store().lock().unwrap().clone();
-    let f_time = make_font(32, 600, "Segoe UI Variable Display");
+    let h12 = match now.wHour % 12 { 0 => 12, h => h };
+    let ampm = if now.wHour >= 12 { "PM" } else { "AM" };
+    let f_time = make_font(30, 600, "Segoe UI Variable Display");
     let f_sub = make_font(12, 400, "Segoe UI Variable Text");
-    let f_ic = make_font(22, 400, "Segoe Fluent Icons");
+    let f_stat = make_font(10, 500, "Segoe UI Variable Small Semibold");
 
     draw_txt(
         dc,
-        &format!("{:02}:{:02}", now.wHour, now.wMinute),
-        &RECT { left: hero_r.left + 18, top: hero_r.top + 16, right: hero_r.right - 68, bottom: hero_r.top + 56 },
+        &format!("{}:{:02} {}", h12, now.wMinute, ampm),
+        &RECT { left: hero_r.left + 16, top: hero_r.top + 12, right: hero_r.right - 16, bottom: hero_r.top + 48 },
         f_time,
         tk.text_1,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE,
     );
     draw_txt(
         dc,
-        &format!("{}, {} {} · {} {}", wd_short(now.wDayOfWeek), mo_short(now.wMonth), now.wDay, wdata.city, wdata.temp_c),
-        &RECT { left: hero_r.left + 18, top: hero_r.bottom - 34, right: hero_r.right - 68, bottom: hero_r.bottom - 14 },
+        &format!("{}, {} {} · {}", wd_short(now.wDayOfWeek), mo_short(now.wMonth), now.wDay, wdata.temp_c),
+        &RECT { left: hero_r.left + 16, top: hero_r.top + 48, right: hero_r.right - 16, bottom: hero_r.top + 68 },
         f_sub,
         tk.text_2,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
-    let badge_r = RECT { left: hero_r.right - 60, top: hero_r.top + 24, right: hero_r.right - 16, bottom: hero_r.top + 68 };
-    draw_glass_card(dc, &badge_r, 14, tk.accent_rgb, 0.22, tk.accent_rgb, 0.48);
-    let glyph = if wdata.cond.to_ascii_lowercase().contains("rain") {
-        "\u{E9C0}"
-    } else if wdata.cond.to_ascii_lowercase().contains("cloud") {
-        "\u{E753}"
-    } else {
-        "\u{E706}"
-    };
-    draw_txt(dc, glyph, &badge_r, f_ic, tk.accent_bgr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    draw_txt(
+        dc,
+        &format!("RAM {}%  ·  6.9ms", ram),
+        &RECT { left: hero_r.left + 16, top: hero_r.bottom - 28, right: hero_r.left + 148, bottom: hero_r.bottom - 10 },
+        f_stat,
+        tk.text_3,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+    );
 
-    DeleteObject(f_time as HGDIOBJ);
-    DeleteObject(f_sub as HGDIOBJ);
-    DeleteObject(f_ic as HGDIOBJ);
-
-    // ─── 2. Rust DWM Monitor with Sparkline & RAM Telemetry ─────────────────
-    draw_card_shadow(dc, &mon_r, 20);
-    draw_glass_card(dc, &mon_r, 20, tk.island_rgb, tk.island_alpha.max(0.56), tk.border_rgb, tk.border_alpha);
-
-    let ram = live_ram_percent();
-    let f_hdr = make_font(10, 600, "Segoe UI Variable Small Semibold");
-    let f_stat = make_font(10, 600, "Cascadia Mono");
-    draw_txt(dc, "RUST DWM MONITOR", &RECT { left: mon_r.left + 16, top: mon_r.top + 12, right: mon_r.right - 84, bottom: mon_r.top + 28 }, f_hdr, tk.text_3, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    draw_txt(dc, "6.9ms · 144Hz", &RECT { left: mon_r.right - 92, top: mon_r.top + 12, right: mon_r.right - 14, bottom: mon_r.top + 28 }, f_stat, 0x0099D334, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-
-    // Anti-aliased sky-blue sparkline waveform
-    let sx0 = mon_r.left + 16;
-    let sy0 = mon_r.top + 38;
-    let sw = w_card - 32;
-    let sh = 42;
-    let pts_val: [f32; 12] = [0.28, 0.42, 0.35, 0.56, 0.48, 0.68, 0.55, 0.44, 0.62, 0.52, (ram as f32 / 100.0).clamp(0.18, 0.90), (ram as f32 / 100.0).clamp(0.20, 0.92)];
-    let pen = CreatePen(PS_SOLID, 2, tk.accent_bgr);
+    // Compact glowing cyan-to-sky sparkline on bottom-right (exact Render 1 look)
+    let sx0 = hero_r.right - 98;
+    let sy0 = hero_r.bottom - 30;
+    let sw = 80;
+    let sh = 18;
+    let pts_val: [f32; 10] = [0.25, 0.45, 0.35, 0.62, 0.48, 0.72, 0.55, 0.42, (ram as f32 / 100.0).clamp(0.20, 0.90), (ram as f32 / 100.0).clamp(0.25, 0.95)];
+    let pen = CreatePen(PS_SOLID, 2, 0x00F8BD38); // #38BDF8 cyan-blue in BGR
     let old_p = SelectObject(dc, pen as HGDIOBJ);
     for i in 0..pts_val.len() {
         let px = sx0 + (i as i32 * sw) / (pts_val.len() as i32 - 1);
@@ -511,16 +495,8 @@ pub unsafe fn paint_desktop(dc: HDC, scr_w: i32, scr_h: i32) {
     SelectObject(dc, old_p);
     DeleteObject(pen as HGDIOBJ);
 
-    // 3 bottom pill badges: RAM | DWM | FPS
-    let bw = (w_card - 32 - 12) / 3;
-    for (bi, (k, v)) in [("RAM", format!("{}%", ram)), ("MODE", "CRYSTAL".to_string()), ("SHELL", "LIVE".to_string())].iter().enumerate() {
-        let bx = mon_r.left + 16 + bi as i32 * (bw + 6);
-        let br = RECT { left: bx, top: mon_r.bottom - 38, right: bx + bw, bottom: mon_r.bottom - 14 };
-        draw_glass_card(dc, &br, 8, (255, 255, 255), if tk.light { 0.35 } else { 0.08 }, tk.border_rgb, 0.14);
-        draw_txt(dc, &format!("{} {}", k, v), &br, f_stat, if bi == 0 { tk.accent_bgr } else { tk.text_1 }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    }
-
-    DeleteObject(f_hdr as HGDIOBJ);
+    DeleteObject(f_time as HGDIOBJ);
+    DeleteObject(f_sub as HGDIOBJ);
     DeleteObject(f_stat as HGDIOBJ);
 
     // ─── Architectural Blueprint Overlay (toggleable) ───────────────────────

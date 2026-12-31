@@ -1259,19 +1259,18 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             right: cx + half,
             bottom: cy + half,
         };
-        let aether = st.menubar_mode;
-        let tk = crate::macwidgets::tokens();
+        let aether = crate::theme::is_aether_active();
         let today_col = if aether {
-            rgb(tk.accent_rgb.0, tk.accent_rgb.1, tk.accent_rgb.2)
+            rgb(129, 140, 248) // #818CF8 Lumina 11 luminous indigo today dot
         } else {
             th.today_bg
         };
-        let today_fg = if aether && !tk.light {
-            rgb(11, 13, 18)
+        let today_fg = if aether {
+            rgb(255, 255, 255)
         } else {
             th.today_text
         };
-        let today_rad = if aether { px(7) } else { half };
+        let today_rad = half;
         if is_today {
             canvas.blend_round_rect(&circle, today_rad, today_col, 1.0);
         } else if hovered {

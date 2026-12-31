@@ -1883,8 +1883,7 @@ unsafe fn draw_slider(
     }
 
     let aether = crate::theme::is_aether_active();
-    let tk = crate::macwidgets::tokens();
-    let eff_accent = if aether { rgb(tk.accent_rgb.0, tk.accent_rgb.1, tk.accent_rgb.2) } else { accent };
+    let eff_accent = accent;
     let track_r = if aether {
         RECT { left: track.left, top: cy - px(7), right: track.right, bottom: cy + px(7) }
     } else {
@@ -2222,7 +2221,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             glyphs::SUN,
             st.quick.hover,
             HOVER_BRIGHT,
-            accent,
+            if crate::theme::is_aether_active() { rgb(56, 189, 248) } else { accent },
             scale,
         );
         if st.quick.drag == DRAG_BRIGHT {
@@ -2246,7 +2245,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             vol_glyph,
             st.quick.hover,
             HOVER_VOLUME,
-            accent,
+            if crate::theme::is_aether_active() { rgb(167, 139, 250) } else { accent },
             scale,
         );
         if st.quick.drag == DRAG_VOLUME {
