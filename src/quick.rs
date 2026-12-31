@@ -2000,7 +2000,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
 
     // Windows 11's Quick Settings is a Mica surface, so it never shows the
     // windows behind it.
-    canvas.paint_mica_panel(&client, px(12));
+    canvas.paint_mica_panel(&client, px(8));
 
     let view = current_view();
     if view != QuickView::Main {

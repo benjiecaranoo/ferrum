@@ -1057,7 +1057,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let font_header = make_font(10, dpi, 700, "Segoe UI Variable Display");
     let font_icon = make_font(11, dpi, 400, "Segoe Fluent Icons");
 
-    canvas.paint_mica_panel(&client, px(12));
+    canvas.paint_mica_panel(&client, px(8));
 
     // Header: app icon inside a forged-rust glass badge + crisp title + hairline.
     let hdr = lay.header;

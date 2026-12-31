@@ -1937,20 +1937,20 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let font_head = make_font(12, dpi, 600, "Segoe UI Semibold");
 
     let is_lumina = st.island_mode;
-    let panel_r = if is_lumina { px(18) } else { px(10) };
+    // Match DWM DWMWCP_ROUND exact 8px hardware corner radius so no double corners ever appear.
+    let panel_r = px(8);
 
-    // Frosted-glass backdrop: Lumina 11 refractive translucent glass (#181E2C) with specular rim.
+    // Frosted-glass backdrop: Lumina 11 refractive translucent glass (#181E2C).
     if is_lumina {
         canvas.paint_acrylic_panel(hwnd, &client, panel_r, 0.56, 0.68);
-        canvas.blend_round_rect(&client, panel_r, rgb(22, 28, 42), 0.24);
+        canvas.blend_round_rect(&client, 0, rgb(22, 28, 42), 0.24);
         canvas.blend_hline(
             panel_r,
             width - panel_r,
             px(1),
             rgb(255, 255, 255),
-            0.32,
+            0.28,
         );
-        canvas.stroke_round_rect_aa(&client, panel_r, rgb(255, 255, 255), 0.20);
     } else {
         canvas.paint_acrylic_panel(hwnd, &client, panel_r, 0.72, 0.80);
     }
@@ -2680,6 +2680,12 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             px(16),
             if hov { th.text } else { th.text_secondary },
         );
+    }
+
+    // Final crisp 1px specular border aligned exactly to DWM's 8px rounded corners
+    // (drawn last so the darker footer never overwrites the bottom corners).
+    if is_lumina {
+        canvas.stroke_round_rect_aa(&client, panel_r, rgb(255, 255, 255), 0.20);
     }
 
     BitBlt(hdc, 0, 0, width, height, dc, 0, 0, SRCCOPY);

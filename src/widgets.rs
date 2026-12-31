@@ -1122,7 +1122,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
 
     // Panel background: Windows 11 Mica surface + 1 px rim border.
     // The Widgets board is a Mica surface in Windows 11.
-    canvas.paint_mica_panel(&client, px(10));
+    canvas.paint_mica_panel(&client, px(8));
 
     let now = {
         let mut n: SYSTEMTIME = std::mem::zeroed();

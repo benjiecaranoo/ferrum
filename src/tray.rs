@@ -1219,7 +1219,7 @@ unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let font = make_font(9, dpi, 400, "Segoe UI Variable Text");
     let ice = rgb(242, 246, 255);
 
-    canvas.paint_mica_panel(&client, px(12));
+    canvas.paint_mica_panel(&client, px(8));
 
     for (i, item) in st.tray.items.iter().enumerate() {
         let Some(tile) = lay.tiles.get(i).copied() else {

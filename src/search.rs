@@ -1130,7 +1130,25 @@ unsafe fn row_icon(
                 );
             }
         }
-        Kind::Setting(_) => glyphs::paint(canvas, glyphs::GEAR, cx, cy, px(20), th.accent),
+        Kind::Setting(uri) => match *uri {
+            "__FERRUM_FILES__" => glyphs::paint(canvas, glyphs::FOLDER, cx, cy, px(20), rgb(251, 191, 36)),
+            "wt.exe" | "powershell.exe" | "cmd.exe" => {
+                let badge = RECT {
+                    left: x + px(2),
+                    top: y + px(3),
+                    right: x + size - px(2),
+                    bottom: y + size - px(3),
+                };
+                canvas.blend_round_rect(&badge, px(4), rgb(30, 41, 59), 0.95);
+                canvas.stroke_round_rect_aa(&badge, px(4), rgb(148, 163, 184), 0.55);
+                let mut tr = badge;
+                let f = make_font(8, 96, 700, "Cascadia Mono");
+                draw_text_flags(canvas.dc, ">_", &mut tr, f, rgb(248, 250, 252), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                DeleteObject(f as HGDIOBJ);
+            }
+            "__FERRUM_SNIP__" => glyphs::paint(canvas, glyphs::WIDGETS, cx, cy, px(19), rgb(56, 189, 248)),
+            _ => glyphs::paint(canvas, glyphs::GEAR, cx, cy, px(20), th.accent),
+        },
         Kind::File(_) => glyphs::paint(canvas, glyphs::FOLDER, cx, cy, px(20), th.text_dim),
         Kind::Web(_) => glyphs::paint(canvas, glyphs::MAGNIFY, cx, cy, px(19), th.text_dim),
         Kind::Calc(_) | Kind::Cmd(_) => glyphs::paint(canvas, glyphs::DOT, cx, cy, px(18), th.accent),
@@ -1295,25 +1313,22 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let font_head = make_font(10, dpi, 600, "Segoe UI Semibold");
 
     let is_lumina = st.island_mode;
-    let corner_r = if is_lumina { px(16) } else { px(8) };
+    // Match DWM DWMWCP_ROUND exact 8px hardware corner radius so no double corners ever appear.
+    let corner_r = px(8);
 
-    // Panel background: Lumina 11 refractive translucent glass (#181E2C) with specular rim.
+    // Panel background: Lumina 11 refractive translucent glass (#181E2C).
     if is_lumina {
         let bg = rgb(22, 28, 42);
         canvas.paint_acrylic_panel(hwnd, &client, corner_r, 0.56, 0.68);
-        canvas.blend_round_rect(&client, corner_r, bg, 0.24);
-        // Subtle luminous top rim highlight
+        canvas.blend_round_rect(&client, 0, bg, 0.24);
+        // Subtle luminous top rim highlight (inset past 8px DWM corners)
         canvas.blend_hline(
             corner_r,
             width - corner_r,
             px(1),
             rgb(255, 255, 255),
-            0.34,
+            0.30,
         );
-        // Soft top-edge cyan tint sheen
-        let top_glow = RECT { left: px(2), top: px(1), right: width - px(2), bottom: px(3) };
-        canvas.blend_round_rect(&top_glow, px(2), rgb(96, 165, 250), 0.18);
-        canvas.stroke_round_rect_aa(&client, corner_r, rgb(255, 255, 255), 0.22);
         // Subtle divider below header
         canvas.blend_hline(px(14), width - px(14), px(HEADER_H) - px(1), rgb(255, 255, 255), 0.10);
     } else {
@@ -1645,6 +1660,12 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         }
     }
     let _ = font_semi;
+
+    // Final crisp 1px specular border aligned exactly to DWM's 8px rounded corners
+    // (drawn last so the footer never overwrites the bottom-left/bottom-right corners).
+    if is_lumina {
+        canvas.stroke_round_rect_aa(&client, corner_r, rgb(255, 255, 255), 0.20);
+    }
 
     BitBlt(hdc, 0, 0, width, height, dc, 0, 0, SRCCOPY);
     drop(canvas);
