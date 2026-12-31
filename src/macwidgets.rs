@@ -553,8 +553,8 @@ pub unsafe fn paint_desktop(dc: HDC, scr_w: i32, scr_h: i32) {
         draw_dashed_rect(dc, &zone_r, amber);
         draw_bp_tag(dc, left_x, top_y - 20, &format!("BENTO WIDGETS · {} · Z: 100", tk.name.to_uppercase()), amber, 0x000E0A09);
 
-        let icon_zone = RECT { left: scr_w - 110, top: 56, right: scr_w - 8, bottom: scr_h - 78 };
+        let icon_zone = RECT { left: scr_w - 114, top: 60, right: scr_w - 12, bottom: scr_h - 78 };
         draw_dashed_rect(dc, &icon_zone, amber);
-        draw_bp_tag(dc, scr_w - 172, 50, "ICON GRID · RIGHT · Z: 100", amber, 0x000E0A09);
+        draw_bp_tag(dc, scr_w - 178, 42, "ICON GRID · RIGHT · Z: 100", amber, 0x000E0A09);
     }
 }

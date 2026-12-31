@@ -31,8 +31,8 @@ use crate::icons::AppIcon;
 use crate::util::wide;
 
 const WM_DESK_CHANGED: u32 = WM_APP + 0x71;
-const GRID_PAD_X: i32 = 8;
-const GRID_PAD_Y: i32 = 40; // Keep top icons cleanly below the 28px macOS Menu Bar
+const GRID_PAD_X: i32 = 16;
+const GRID_PAD_Y: i32 = 62; // Level with the AetherOS Bento Widgets top edge (below 48px Tri-Island bar)
 
 const CMD_OPEN: usize = 1;
 const CMD_OPEN_LOC: usize = 2;

@@ -43,13 +43,11 @@ const HOV_GO: i32 = 15;
 const HOV_WINDOW: i32 = 13;
 const HOV_HELP: i32 = 14;
 
-const MENU_ITEMS: [(i32, &str); 6] = [
+const MENU_ITEMS: [(i32, &str); 4] = [
     (HOV_FILE, "File"),
     (HOV_EDIT, "Edit"),
     (HOV_VIEW, "View"),
-    (HOV_GO, "Go"),
     (HOV_WINDOW, "Window"),
-    (HOV_HELP, "Help"),
 ];
 
 #[allow(dead_code)]
@@ -178,13 +176,13 @@ fn measure_text_px(text: &str, bold: bool) -> i32 {
     w
 }
 
-fn left_layout(active_app: &str) -> (RECT, RECT, RECT, [(i32, &'static str, RECT); 6]) {
+fn left_layout(active_app: &str) -> (RECT, RECT, RECT, [(i32, &'static str, RECT); 4]) {
     let lx = PILL_PAD_X;
     let logo_r = RECT { left: lx + 6, top: PILL_TOP + 4, right: lx + 34, bottom: PILL_TOP + PILL_H - 4 };
     let app_w = measure_text_px(active_app, true).clamp(36, 150);
     let app_r = RECT { left: logo_r.right + 2, top: PILL_TOP + 4, right: logo_r.right + 2 + app_w + 14, bottom: PILL_TOP + PILL_H - 4 };
     let mut mx = app_r.right + 2;
-    let mut items = [(0, "", RECT { left: 0, top: 0, right: 0, bottom: 0 }); 6];
+    let mut items = [(0, "", RECT { left: 0, top: 0, right: 0, bottom: 0 }); 4];
     for (idx, (id, lbl)) in MENU_ITEMS.iter().enumerate() {
         let mw = measure_text_px(lbl, false) + 16;
         items[idx] = (*id, *lbl, RECT { left: mx, top: PILL_TOP + 4, right: mx + mw, bottom: PILL_TOP + PILL_H - 4 });
