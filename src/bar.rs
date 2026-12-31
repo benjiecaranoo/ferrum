@@ -2184,6 +2184,13 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         aether_left_cap = bar.taskview_rect;
         if aether_left_cap.right > aether_left_cap.left {
             canvas.blend_round_rect(&aether_left_cap, px(18), cap_bg, tk.island_alpha);
+            canvas.blend_hline(
+                aether_left_cap.left + px(18),
+                aether_left_cap.right - px(18),
+                aether_left_cap.top + px(1),
+                rgb(255, 255, 255),
+                if tk.light { 0.72 } else { 0.22 },
+            );
             canvas.stroke_round_rect_aa(&aether_left_cap, px(18), cap_bcol, cap_ba);
             let f_ws = CreateFontW(
                 -px(10), 0, 0, 0, 700, 0, 0, 0,
@@ -2225,6 +2232,13 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 bottom: dock_pill.bottom,
             };
             canvas.blend_round_rect(&aether_right_cap, px(18), cap_bg, tk.island_alpha);
+            canvas.blend_hline(
+                aether_right_cap.left + px(18),
+                aether_right_cap.right - px(18),
+                aether_right_cap.top + px(1),
+                rgb(255, 255, 255),
+                if tk.light { 0.72 } else { 0.22 },
+            );
             canvas.stroke_round_rect_aa(&aether_right_cap, px(18), cap_bcol, cap_ba);
 
             let dl_a = hover_alpha(&bar, Hover::Widgets);

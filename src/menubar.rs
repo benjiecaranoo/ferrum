@@ -388,7 +388,7 @@ pub unsafe fn paint(st: &mut AppState) {
         if isl.right <= isl.left {
             continue;
         }
-        canvas.blend_round_rect(&isl, PILL_H / 2, island_col, tk.island_alpha.max(0.84));
+        canvas.blend_round_rect(&isl, PILL_H / 2, island_col, tk.island_alpha);
         canvas.blend_hline(
             isl.left + PILL_H / 2,
             isl.right - PILL_H / 2,

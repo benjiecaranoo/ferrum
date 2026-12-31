@@ -76,9 +76,9 @@ pub fn tokens() -> MaterialTokens {
             name: "Obsidian Glass",
             light: false,
             island_rgb: (18, 20, 27),
-            island_alpha: 0.78,
+            island_alpha: 0.68, // exact blueprint --surface-island
             border_rgb: (255, 255, 255),
-            border_alpha: 0.16,
+            border_alpha: 0.14,
             accent_rgb: (245, 158, 11),
             text_1: 0x00F7F5F4,
             text_2: 0x00B3A7A1,
@@ -88,10 +88,10 @@ pub fn tokens() -> MaterialTokens {
         Material::Frost => MaterialTokens {
             name: "Nordic Frost",
             light: true,
-            island_rgb: (248, 250, 254),
-            island_alpha: 0.80,
+            island_rgb: (255, 255, 255),
+            island_alpha: 0.64, // exact blueprint --surface-island
             border_rgb: (255, 255, 255),
-            border_alpha: 0.82,
+            border_alpha: 0.78,
             accent_rgb: (37, 99, 235),
             text_1: 0x002A170F,
             text_2: 0x00695547,
@@ -102,9 +102,9 @@ pub fn tokens() -> MaterialTokens {
             name: "Cyber Slate",
             light: false,
             island_rgb: (9, 20, 32),
-            island_alpha: 0.80,
+            island_alpha: 0.70, // exact blueprint --surface-island
             border_rgb: (52, 211, 153),
-            border_alpha: 0.24,
+            border_alpha: 0.22,
             accent_rgb: (16, 185, 129),
             text_1: 0x00F5FDEC,
             text_2: 0x00B8A394,
@@ -258,7 +258,9 @@ pub unsafe fn draw_glass_card(dc: HDC, r: &RECT, rad: i32, rgb_fill: (u8, u8, u8
             } else {
                 0.0
             };
-            let sheen = (1.0 - y as f32 / h as f32) * 0.07;
+            // Exact blueprint glass specular bevel: brighter along top edge
+            let sheen = (1.0 - y as f32 / h as f32) * 0.085;
+            let top_bevel = y == 1;
             for x in 0..w {
                 let cx = if x < rad {
                     rad_f - 0.5 - x as f32
@@ -274,9 +276,17 @@ pub unsafe fn draw_glass_card(dc: HDC, r: &RECT, rad: i32, rgb_fill: (u8, u8, u8
                     continue;
                 }
                 let is_border = dist > (rad_f - 1.15) || x == 0 || x == w - 1 || y == 0 || y == h - 1;
-                let a_f = (if is_border { border_a.max(alpha) } else { alpha + sheen }).clamp(0.0, 1.0) * cov;
+                let a_f = (if is_border {
+                    border_a.max(alpha)
+                } else if top_bevel {
+                    (alpha + 0.16).min(1.0)
+                } else {
+                    alpha + sheen
+                }).clamp(0.0, 1.0) * cov;
                 let (cr, cg, cb) = if is_border {
                     (border_rgb.0 as f32, border_rgb.1 as f32, border_rgb.2 as f32)
+                } else if top_bevel {
+                    (255.0, 255.0, 255.0)
                 } else {
                     (
                         (rgb_fill.0 as f32 + sheen * 255.0).min(255.0),
