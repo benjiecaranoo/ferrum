@@ -150,8 +150,14 @@ fn right_layout(w: i32) -> (RECT, RECT, RECT, RECT, RECT, RECT, RECT, RECT) {
     let wifi = RECT { left: spotlight.left - 30, top: PILL_TOP + 3, right: spotlight.left - 2, bottom: PILL_TOP + PILL_H - 3 };
     let theme = RECT { left: wifi.left - 30, top: PILL_TOP + 3, right: wifi.left - 2, bottom: PILL_TOP + PILL_H - 3 };
     let mission = RECT { left: theme.left - 30, top: PILL_TOP + 3, right: theme.left - 2, bottom: PILL_TOP + PILL_H - 3 };
-    let blueprint = RECT { left: mission.left - 88, top: PILL_TOP + 5, right: mission.left - 4, bottom: PILL_TOP + PILL_H - 5 };
-    let island = RECT { left: blueprint.left - 8, top: PILL_TOP, right: rx, bottom: PILL_TOP + PILL_H };
+    let bp_on = macwidgets::is_blueprint();
+    let blueprint = if bp_on {
+        RECT { left: mission.left - 88, top: PILL_TOP + 5, right: mission.left - 4, bottom: PILL_TOP + PILL_H - 5 }
+    } else {
+        RECT { left: mission.left, top: 0, right: mission.left, bottom: 0 }
+    };
+    let island_left = if bp_on { blueprint.left - 8 } else { mission.left - 8 };
+    let island = RECT { left: island_left, top: PILL_TOP, right: rx, bottom: PILL_TOP + PILL_H };
     (island, blueprint, mission, theme, wifi, spotlight, control, clock)
 }
 
@@ -401,35 +407,26 @@ pub unsafe fn paint(st: &mut AppState) {
         );
     }
 
-    // ─── Right Island: [• Blueprint] + Mission Control + Material + Wi-Fi + CC + Clock
-    let bp_fill = if bp_on {
-        accent_col
-    } else if st.menubar.hover == HOV_BLUEPRINT {
-        hov_fill
-    } else if tk.light {
-        rgb(15, 23, 42)
-    } else {
-        rgb(255, 255, 255)
-    };
-    let bp_fill_a = if bp_on { 0.94 } else if st.menubar.hover == HOV_BLUEPRINT { 0.14 } else { 0.07 };
-    canvas.blend_round_rect(&blueprint, 13, bp_fill, bp_fill_a);
-    canvas.stroke_round_rect_aa(&blueprint, 13, if bp_on { accent_col } else { border_col }, if bp_on { 1.0 } else { 0.22 });
-    // Signature amber dot on left side of Blueprint pill
-    let dot_cy = (blueprint.top + blueprint.bottom) / 2;
-    canvas.blend_round_rect(
-        &RECT { left: blueprint.left + 9, top: dot_cy - 3, right: blueprint.left + 15, bottom: dot_cy + 3 },
-        3,
-        if bp_on { rgb(12, 14, 18) } else { accent_col },
-        1.0,
-    );
-    draw_txt(
-        canvas.dc,
-        "Blueprint",
-        &RECT { left: blueprint.left + 16, top: blueprint.top, right: blueprint.right - 4, bottom: blueprint.bottom },
-        f_mono,
-        if bp_on { rgb(12, 14, 18) } else { tk.text_1 },
-        DT_SINGLELINE | DT_VCENTER | DT_CENTER,
-    );
+    // ─── Right Island: (optional active Blueprint pill) + Mission Control + Material + Wi-Fi + Spotlight + CC + Clock
+    if bp_on && blueprint.right > blueprint.left {
+        canvas.blend_round_rect(&blueprint, 13, accent_col, 0.94);
+        canvas.stroke_round_rect_aa(&blueprint, 13, accent_col, 1.0);
+        let dot_cy = (blueprint.top + blueprint.bottom) / 2;
+        canvas.blend_round_rect(
+            &RECT { left: blueprint.left + 9, top: dot_cy - 3, right: blueprint.left + 15, bottom: dot_cy + 3 },
+            3,
+            rgb(12, 14, 18),
+            1.0,
+        );
+        draw_txt(
+            canvas.dc,
+            "Blueprint",
+            &RECT { left: blueprint.left + 16, top: blueprint.top, right: blueprint.right - 4, bottom: blueprint.bottom },
+            f_mono,
+            rgb(12, 14, 18),
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+        );
+    }
 
     if st.menubar.hover == HOV_MISSION { canvas.blend_round_rect(&mission, 12, hov_fill, hov_a); }
     {

@@ -176,7 +176,13 @@ pub fn current() -> Theme {
     if is_aether_active() {
         let tk = crate::macwidgets::tokens();
         let acc = rgb(tk.accent_rgb.0, tk.accent_rgb.1, tk.accent_rgb.2);
-        return Theme::build(tk.light, acc, false);
+        let mut t = Theme::build(tk.light, acc, false);
+        if !tk.light {
+            t.accent_contrast = rgb(11, 13, 18); // crisp high-contrast ink on amber/emerald
+            t.today_text = rgb(11, 13, 18);
+            t.panel_bg = rgb(20, 22, 30);
+        }
+        return t;
     }
     base
 }

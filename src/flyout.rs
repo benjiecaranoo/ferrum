@@ -220,8 +220,9 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
     st.flyout.scroll = 0;
     st.flyout.hover = HOVER_NONE;
     st.flyout.visible = true;
-    st.flyout.loading = true;
-    st.flyout.refresh = true;
+    let has_shell = !FindWindowW(wide("Shell_TrayWnd").as_ptr(), null_mut()).is_null();
+    st.flyout.loading = has_shell;
+    st.flyout.refresh = has_shell;
 
     let scale = scale_of(st);
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };

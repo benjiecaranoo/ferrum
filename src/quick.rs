@@ -1919,15 +1919,17 @@ unsafe fn draw_slider(
     };
     let thumb_bg = if aether || th.light { rgb(255, 255, 255) } else { rgb(69, 69, 69) };
     canvas.blend_round_rect(&outer, r, thumb_bg, 1.0);
-    canvas.stroke_round_rect_aa(&outer, r, rgb(0, 0, 0), if th.light { 0.14 } else { 0.35 });
-    let ir = if hover == slider_hover { px(6) } else { px(5) };
-    let inner = RECT {
-        left: kx - ir,
-        top: cy - ir,
-        right: kx + ir,
-        bottom: cy + ir,
-    };
-    canvas.blend_round_rect(&inner, ir, accent, 1.0);
+    canvas.stroke_round_rect_aa(&outer, r, rgb(0, 0, 0), if aether { 0.22 } else if th.light { 0.14 } else { 0.35 });
+    if !aether {
+        let ir = if hover == slider_hover { px(6) } else { px(5) };
+        let inner = RECT {
+            left: kx - ir,
+            top: cy - ir,
+            right: kx + ir,
+            bottom: cy + ir,
+        };
+        canvas.blend_round_rect(&inner, ir, eff_accent, 1.0);
+    }
 }
 
 unsafe fn draw_drag_badge(
