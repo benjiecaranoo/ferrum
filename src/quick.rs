@@ -1998,9 +1998,13 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let label_font = make_font(9, dpi, 400, "Segoe UI");
     let title_font = make_font(11, dpi, 600, "Segoe UI");
 
-    // Windows 11's Quick Settings is a Mica surface, so it never shows the
-    // windows behind it.
-    canvas.paint_mica_panel(&client, px(8));
+    let is_lumina = st.island_mode;
+    if is_lumina {
+        canvas.paint_acrylic_panel(hwnd, &client, px(8), 0.56, 0.68);
+        canvas.blend_round_rect(&client, 0, rgb(22, 28, 42), 0.24);
+    } else {
+        canvas.paint_mica_panel(&client, px(8));
+    }
 
     let view = current_view();
     if view != QuickView::Main {
@@ -2114,37 +2118,45 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         let right_hovered = (i == 0 && st.quick.hover == HOVER_WIFI_MORE)
             || (i == 1 && st.quick.hover == HOVER_BT_MORE);
         let any_hovered = left_hovered || right_hovered;
+        let pill_rad = if is_lumina { px(10) } else { px(6) };
+        let active_col = if is_lumina && i == 0 {
+            rgb(103, 232, 249) // #67E8F9 Lumina 11 glowing cyan Wi-Fi pill
+        } else if is_lumina && i == 1 {
+            rgb(96, 165, 250)  // #60A5FA Lumina 11 sky-blue Bluetooth pill
+        } else {
+            accent
+        };
         if active {
             let fill = if any_hovered && !is_split {
-                mix(accent, rgb(255, 255, 255), 0.10)
+                mix(active_col, rgb(255, 255, 255), 0.10)
             } else {
-                accent
+                active_col
             };
-            canvas.blend_round_rect(&rect, px(6), fill, 1.0);
+            canvas.blend_round_rect(&rect, pill_rad, fill, 1.0);
             if is_split {
                 let mid = (rect.left + rect.right) / 2;
                 if left_hovered {
                     let lr = RECT { right: mid, ..rect };
-                    canvas.blend_round_rect(&lr, px(6), rgb(255, 255, 255), 0.12);
+                    canvas.blend_round_rect(&lr, pill_rad, rgb(255, 255, 255), 0.12);
                 } else if right_hovered {
                     let rr = RECT { left: mid, ..rect };
-                    canvas.blend_round_rect(&rr, px(6), rgb(255, 255, 255), 0.12);
+                    canvas.blend_round_rect(&rr, pill_rad, rgb(255, 255, 255), 0.12);
                 }
             }
-            canvas.stroke_round_rect_aa(&rect, px(6), rgb(255, 255, 255), 0.12);
+            canvas.stroke_round_rect_aa(&rect, pill_rad, rgb(255, 255, 255), 0.16);
         } else {
             let fill_alpha = if !enabled {
                 0.03
             } else if any_hovered && !is_split {
-                if th.light { 0.82 } else { 0.11 }
+                if th.light { 0.82 } else { 0.12 }
             } else if th.light {
                 0.55
             } else {
-                0.06
+                0.07
             };
             canvas.blend_round_rect(
                 &rect,
-                px(6),
+                pill_rad,
                 rgb(255, 255, 255),
                 fill_alpha,
             );
@@ -2152,23 +2164,23 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 let mid = (rect.left + rect.right) / 2;
                 if left_hovered {
                     let lr = RECT { right: mid, ..rect };
-                    canvas.blend_round_rect(&lr, px(6), rgb(255, 255, 255), if th.light { 0.5 } else { 0.07 });
+                    canvas.blend_round_rect(&lr, pill_rad, rgb(255, 255, 255), if th.light { 0.5 } else { 0.08 });
                 } else if right_hovered {
                     let rr = RECT { left: mid, ..rect };
-                    canvas.blend_round_rect(&rr, px(6), rgb(255, 255, 255), if th.light { 0.5 } else { 0.07 });
+                    canvas.blend_round_rect(&rr, pill_rad, rgb(255, 255, 255), if th.light { 0.5 } else { 0.08 });
                 }
             }
             canvas.stroke_round_rect_aa(
                 &rect,
-                px(6),
+                pill_rad,
                 rgb(255, 255, 255),
-                if th.light { 0.55 } else { 0.08 },
+                if th.light { 0.55 } else { 0.12 },
             );
         }
         let fg = if !enabled {
             th.text_dim
         } else if active {
-            th.accent_contrast
+            if is_lumina { rgb(15, 23, 42) } else { th.accent_contrast }
         } else {
             th.text
         };
@@ -2310,6 +2322,10 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         if gear_hover { th.text } else { th.text_secondary },
         DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS,
     );
+
+    if is_lumina {
+        canvas.stroke_round_rect_aa(&client, px(8), rgb(255, 255, 255), 0.20);
+    }
 
     BitBlt(hdc, 0, 0, width, height, dc, 0, 0, SRCCOPY);
     drop(canvas);

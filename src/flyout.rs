@@ -954,10 +954,13 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     };
     let mem_dc = canvas.dc;
 
-    // Windows 11 Mica surface + 1 px translucent outer rim border.
-    // Like Quick Settings and Widgets, Notification Center is an opaque Mica
-    // surface rather than translucent acrylic.
-    canvas.paint_mica_panel(&client, px(CORNER_RADIUS));
+    let is_lumina = st.island_mode;
+    if is_lumina {
+        canvas.paint_acrylic_panel(hwnd, &client, px(CORNER_RADIUS), 0.56, 0.68);
+        canvas.blend_round_rect(&client, 0, rgb(22, 28, 42), 0.24);
+    } else {
+        canvas.paint_mica_panel(&client, px(CORNER_RADIUS));
+    }
 
     let f_small = make_font(8, 400, "Segoe UI", scale);
     let f_body = make_font(9, 400, "Segoe UI", scale);
@@ -1352,6 +1355,10 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             f_small,
             if active { th.accent_contrast } else { th.text },
         );
+    }
+
+    if is_lumina {
+        canvas.stroke_round_rect_aa(&client, px(CORNER_RADIUS), rgb(255, 255, 255), 0.20);
     }
 
     BitBlt(hdc, 0, 0, width, height, mem_dc, 0, 0, SRCCOPY);

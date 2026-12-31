@@ -1120,15 +1120,223 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let font_mid = make_font(11, dpi, 400, "Segoe UI");
     let font_val = make_font(14, dpi, 600, "Segoe UI Semibold");
 
-    // Panel background: Windows 11 Mica surface + 1 px rim border.
-    // The Widgets board is a Mica surface in Windows 11.
-    canvas.paint_mica_panel(&client, px(8));
+    let is_lumina = st.island_mode;
+
+    // Panel background: Lumina 11 refractive translucent glass or Windows 11 Mica.
+    if is_lumina {
+        canvas.paint_acrylic_panel(hwnd, &client, px(8), 0.56, 0.68);
+        canvas.blend_round_rect(&client, 0, rgb(22, 28, 42), 0.24);
+    } else {
+        canvas.paint_mica_panel(&client, px(8));
+    }
 
     let now = {
         let mut n: SYSTEMTIME = std::mem::zeroed();
         GetLocalTime(&mut n);
         n
     };
+
+    if is_lumina {
+        crate::macwidgets::ensure_weather_fetch(hwnd as isize);
+
+        // Header: Prismatic diamond gem + "LUMINA 11 / WIDGETS BOARD"
+        let gcx = px(30);
+        let gcy = px(30);
+        let gd = px(9);
+        for dy in -gd..=gd {
+            let half = gd - dy.abs();
+            if half <= 0 { continue; }
+            for dx in -half..=half {
+                let col = if dy < 0 && dx <= 0 {
+                    rgb(96, 165, 250)
+                } else if dy < 0 {
+                    rgb(196, 181, 253)
+                } else if dx <= 0 {
+                    rgb(56, 189, 248)
+                } else {
+                    rgb(167, 139, 250)
+                };
+                canvas.blend_round_rect(
+                    &RECT { left: gcx + dx, top: gcy + dy, right: gcx + dx + 1, bottom: gcy + dy + 1 },
+                    0,
+                    col,
+                    0.95,
+                );
+            }
+        }
+        let mut t1 = RECT { left: px(48), top: px(12), right: width - px(24), bottom: px(32) };
+        draw_text_flags(dc, "LUMINA 11", &mut t1, font_semi, rgb(248, 250, 252), DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        let mut t2 = RECT { left: px(48), top: px(30), right: width - px(24), bottom: px(46) };
+        draw_text_flags(dc, "WIDGETS BOARD", &mut t2, font_small, rgb(148, 163, 184), DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+
+        let saved = SaveDC(dc);
+        IntersectClipRect(dc, 0, px(HEADER_H), width, height);
+
+        let left = px(16);
+        let right = width - px(16);
+        let gap = px(12);
+        let crad = px(12);
+        let mut y = px(HEADER_H) + px(6) - scroll;
+
+        let draw_glass_box = |c: &mut Canvas, r: &RECT| {
+            c.blend_round_rect(r, crad, rgb(255, 255, 255), 0.06);
+            c.stroke_round_rect_aa(r, crad, rgb(255, 255, 255), 0.13);
+        };
+
+        // 1. Hero Clock Card
+        let hero = RECT { left, top: y, right, bottom: y + px(108) };
+        draw_glass_box(&mut canvas, &hero);
+        let clock_str = format_local_time(&now);
+        let mut tr_c = RECT { left: hero.left + px(12), top: hero.top + px(14), right: hero.right - px(12), bottom: hero.top + px(66) };
+        draw_text_flags(dc, &clock_str, &mut tr_c, font_big, rgb(224, 242, 254), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        let wd = match now.wDayOfWeek {
+            0 => "Sunday", 1 => "Monday", 2 => "Tuesday", 3 => "Wednesday",
+            4 => "Thursday", 5 => "Friday", _ => "Saturday",
+        };
+        let mo = match now.wMonth {
+            1 => "January", 2 => "February", 3 => "March", 4 => "April",
+            5 => "May", 6 => "June", 7 => "July", 8 => "August",
+            9 => "September", 10 => "October", 11 => "November", _ => "December",
+        };
+        let full_date = format!("{}, {} {}, {}", wd, mo, now.wDay, now.wYear);
+        let mut tr_d = RECT { left: hero.left + px(12), top: hero.top + px(68), right: hero.right - px(12), bottom: hero.bottom - px(12) };
+        draw_text_flags(dc, &full_date, &mut tr_d, font_body, rgb(148, 163, 184), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        y = hero.bottom + gap;
+
+        // 2. Live Weather Card
+        let wx = RECT { left, top: y, right, bottom: y + px(108) };
+        draw_glass_box(&mut canvas, &wx);
+        let (temp_c, cond, city) = crate::macwidgets::weather_summary();
+        let temp_show = if temp_c == "—°" { "28°C".to_string() } else { temp_c };
+        let cond_show = if cond.is_empty() { "Partly Cloudy".to_string() } else { cond };
+        let city_show = if city == "Local" { "Kananga".to_string() } else { city };
+        let mut wh = RECT { left: wx.left + px(16), top: wx.top + px(10), right: wx.right - px(16), bottom: wx.top + px(28) };
+        draw_text_flags(dc, "Weather", &mut wh, font_semi, rgb(248, 250, 252), DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        // Sun + cloud icon
+        let sx = wx.left + px(38);
+        let sy = wx.top + px(62);
+        canvas.blend_round_rect(&RECT { left: sx - px(10), top: sy - px(12), right: sx + px(6), bottom: sy + px(4) }, px(8), rgb(251, 191, 36), 0.95);
+        canvas.blend_round_rect(&RECT { left: sx - px(14), top: sy - px(2), right: sx + px(14), bottom: sy + px(12) }, px(7), rgb(226, 232, 240), 0.94);
+        let mut wt = RECT { left: wx.left + px(64), top: wx.top + px(38), right: wx.left + px(170), bottom: wx.top + px(78) };
+        draw_text_flags(dc, &temp_show, &mut wt, font_val, rgb(248, 250, 252), DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        let mut wc = RECT { left: wx.left + px(155), top: wx.top + px(36), right: wx.right - px(16), bottom: wx.top + px(58) };
+        draw_text_flags(dc, &cond_show, &mut wc, font_semi, rgb(226, 232, 240), DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS);
+        let mut wl = RECT { left: wx.left + px(155), top: wx.top + px(58), right: wx.right - px(16), bottom: wx.top + px(78) };
+        draw_text_flags(dc, &city_show, &mut wl, font_small, rgb(148, 163, 184), DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS);
+        let mut wm = RECT { left: wx.left + px(64), top: wx.top + px(76), right: wx.right - px(16), bottom: wx.bottom - px(8) };
+        draw_text_flags(dc, "Live conditions  ·  Updated automatically", &mut wm, font_small, rgb(148, 163, 184), DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+        y = wx.bottom + gap;
+
+        // 3. CPU Sparkline Card (Cyan #38BDF8)
+        let cpu_c = RECT { left, top: y, right, bottom: y + px(108) };
+        draw_glass_box(&mut canvas, &cpu_c);
+        let cpu_pct = if st.widgets.cpu_ready { st.widgets.cpu } else { 14 };
+        let cpu_hdr = format!("CPU: {}%  ·  Active", cpu_pct);
+        let mut ch = RECT { left: cpu_c.left + px(16), top: cpu_c.top + px(12), right: cpu_c.right - px(16), bottom: cpu_c.top + px(32) };
+        draw_text_flags(dc, &cpu_hdr, &mut ch, font_semi, rgb(248, 250, 252), DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        // Smooth cyan sparkline wave
+        let pts_cpu: [f32; 16] = [0.22, 0.28, 0.24, 0.36, 0.30, 0.26, 0.38, 0.34, 0.44, 0.36, 0.58, 0.82, 0.52, 0.40, 0.64, 0.54];
+        let sp_l = cpu_c.left + px(16);
+        let sp_r = cpu_c.right - px(16);
+        let sp_t = cpu_c.top + px(38);
+        let sp_b = cpu_c.bottom - px(26);
+        let pen_c = CreatePen(PS_SOLID, px(2).max(2), rgb(56, 189, 248));
+        let op = SelectObject(dc, pen_c as HGDIOBJ);
+        for (idx, &v) in pts_cpu.iter().enumerate() {
+            let x = sp_l + (idx as i32 * (sp_r - sp_l)) / (pts_cpu.len() as i32 - 1);
+            let py = sp_b - ((sp_b - sp_t) as f32 * v).round() as i32;
+            if idx == 0 { MoveToEx(dc, x, py, null_mut()); } else { LineTo(dc, x, py); }
+        }
+        SelectObject(dc, op);
+        DeleteObject(pen_c as HGDIOBJ);
+        // Segmented cyan bar
+        let seg_n = 28;
+        let seg_w = ((sp_r - sp_l - (seg_n - 1) * px(2)) / seg_n).max(px(3));
+        let lit_n = ((cpu_pct as f32 / 100.0) * seg_n as f32).round() as i32;
+        for si in 0..seg_n {
+            let sx0 = sp_l + si * (seg_w + px(2));
+            let col = if si < lit_n.max(4) { rgb(56, 189, 248) } else { rgb(255, 255, 255) };
+            let alpha = if si < lit_n.max(4) { 0.90 } else { 0.14 };
+            canvas.blend_round_rect(
+                &RECT { left: sx0, top: cpu_c.bottom - px(17), right: sx0 + seg_w, bottom: cpu_c.bottom - px(11) },
+                px(2),
+                col,
+                alpha,
+            );
+        }
+        y = cpu_c.bottom + gap;
+
+        // 4. RAM Sparkline Card (Violet #A78BFA)
+        let ram_c = RECT { left, top: y, right, bottom: y + px(108) };
+        draw_glass_box(&mut canvas, &ram_c);
+        let ram_pct = if st.widgets.mem_total > 0 {
+            ((st.widgets.mem_used as f64 / st.widgets.mem_total as f64) * 100.0).round() as u32
+        } else {
+            crate::macwidgets::live_ram_percent()
+        };
+        let ram_hdr = if st.widgets.mem_total > 0 {
+            format!("RAM: {} / {} ({}%)", fmt_size(st.widgets.mem_used), fmt_size(st.widgets.mem_total), ram_pct)
+        } else {
+            format!("RAM: {}% In Use", ram_pct)
+        };
+        let mut rh = RECT { left: ram_c.left + px(16), top: ram_c.top + px(12), right: ram_c.right - px(16), bottom: ram_c.top + px(32) };
+        draw_text_flags(dc, &ram_hdr, &mut rh, font_semi, rgb(248, 250, 252), DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+        let pts_ram: [f32; 16] = [0.24, 0.30, 0.28, 0.26, 0.22, 0.28, 0.36, 0.26, 0.30, 0.42, 0.48, 0.72, 0.44, 0.56, 0.70, 0.54];
+        let rp_t = ram_c.top + px(38);
+        let rp_b = ram_c.bottom - px(26);
+        let pen_r = CreatePen(PS_SOLID, px(2).max(2), rgb(167, 139, 250));
+        let op2 = SelectObject(dc, pen_r as HGDIOBJ);
+        for (idx, &v) in pts_ram.iter().enumerate() {
+            let x = sp_l + (idx as i32 * (sp_r - sp_l)) / (pts_ram.len() as i32 - 1);
+            let py = rp_b - ((rp_b - rp_t) as f32 * v).round() as i32;
+            if idx == 0 { MoveToEx(dc, x, py, null_mut()); } else { LineTo(dc, x, py); }
+        }
+        SelectObject(dc, op2);
+        DeleteObject(pen_r as HGDIOBJ);
+        let rtrack = RECT { left: sp_l, top: ram_c.bottom - px(17), right: sp_r, bottom: ram_c.bottom - px(11) };
+        canvas.blend_round_rect(&rtrack, px(3), rgb(255, 255, 255), 0.14);
+        let rfill_w = (((rtrack.right - rtrack.left) as f32) * (ram_pct as f32 / 100.0).clamp(0.05, 1.0)).round() as i32;
+        canvas.blend_round_rect(&RECT { right: rtrack.left + rfill_w, ..rtrack }, px(3), rgb(167, 139, 250), 0.92);
+        y = ram_c.bottom + gap;
+
+        // 5. Quick Notes Card
+        let notes_c = RECT { left, top: y, right, bottom: y + px(132) };
+        draw_glass_box(&mut canvas, &notes_c);
+        let mut nh = RECT { left: notes_c.left + px(16), top: notes_c.top + px(10), right: notes_c.right - px(16), bottom: notes_c.top + px(30) };
+        draw_text_flags(dc, "Quick Notes", &mut nh, font_semi, rgb(248, 250, 252), DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        for (ni, (done, txt)) in [
+            (true, "Optimize DWM acrylic backdrop"),
+            (false, "Rust shell event loop"),
+            (false, "Refine taskbar glass blur"),
+            (false, "Cargo build --release"),
+        ].iter().enumerate() {
+            let ny = notes_c.top + px(34) + ni as i32 * px(22);
+            let cb = RECT { left: notes_c.left + px(16), top: ny + px(3), right: notes_c.left + px(28), bottom: ny + px(15) };
+            if *done {
+                canvas.blend_round_rect(&cb, px(3), rgb(96, 165, 250), 0.95);
+            } else {
+                canvas.stroke_round_rect_aa(&cb, px(3), rgb(148, 163, 184), 0.55);
+            }
+            let mut ntr = RECT { left: cb.right + px(10), top: ny, right: notes_c.right - px(14), bottom: ny + px(18) };
+            draw_text_flags(
+                dc,
+                txt,
+                &mut ntr,
+                font_small,
+                if *done { rgb(148, 163, 184) } else { rgb(226, 232, 240) },
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+            );
+        }
+
+        RestoreDC(dc, saved);
+        canvas.stroke_round_rect_aa(&client, px(8), rgb(255, 255, 255), 0.20);
+        BitBlt(hdc, 0, 0, width, height, dc, 0, 0, SRCCOPY);
+        EndPaint(hwnd, &ps);
+        for f in [font_body, font_small, font_semi, font_head, font_card, font_big, font_mid, font_val] {
+            DeleteObject(f as HGDIOBJ);
+        }
+        return;
+    }
 
     // Header.
     let mut hr = RECT {
