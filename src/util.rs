@@ -281,7 +281,7 @@ pub unsafe fn open_uri(uri: &str) {
         }
         return;
     }
-    if uri.starts_with("ms-settings:") && !explorer_shell_alive {
+    if uri.starts_with("ms-settings:") {
         let ferrum_page = if uri.starts_with("ms-settings:display")
             || uri.starts_with("ms-settings:nightlight")
         {
@@ -307,7 +307,7 @@ pub unsafe fn open_uri(uri: &str) {
         } else if uri.starts_with("ms-settings:about") {
             Some("about")
         } else {
-            Some("home")
+            Some("personalization")
         };
         open_settings(ferrum_page);
         return;
