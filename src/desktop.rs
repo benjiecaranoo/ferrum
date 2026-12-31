@@ -675,15 +675,16 @@ unsafe fn paint(hwnd: HWND) {
                             right: cx + tw / 2 + 5,
                             bottom: text_top + th + 1,
                         };
-                        let br = CreateSolidBrush(0x00A06A28);
-                        let pen = CreatePen(PS_SOLID, 1, 0x00FFFFFF);
-                        let ob = SelectObject(mem, br as HGDIOBJ);
-                        let op = SelectObject(mem, pen as HGDIOBJ);
-                        let old_bk = SetBkMode(mem, TRANSPARENT as i32);
-                        RoundRect(mem, sel_r.left, sel_r.top, sel_r.right, sel_r.bottom, 10, 10);
-                        SetBkMode(mem, old_bk);
-                        SelectObject(mem, op); SelectObject(mem, ob);
-                        DeleteObject(br as HGDIOBJ); DeleteObject(pen as HGDIOBJ);
+                        let tk = crate::macwidgets::tokens();
+                        crate::macwidgets::draw_glass_card(
+                            mem,
+                            &sel_r,
+                            6,
+                            tk.accent_rgb,
+                            0.36,
+                            tk.accent_rgb,
+                            0.85,
+                        );
                     }
                     let mut sh_r = RECT { left: r.left + 3, top: text_top + 1, right: r.right - 1, bottom: r.bottom - 1 };
                     SetTextColor(mem, 0x00000000);
@@ -698,12 +699,16 @@ unsafe fn paint(hwnd: HWND) {
 
         if d.lasso_active {
             let lr = rect_norm(d.lasso_start, d.lasso_cur);
-            let pen = CreatePen(PS_SOLID, 1, 0x00FFA050);
-            let op = SelectObject(mem, pen as HGDIOBJ);
-            let ob = SelectObject(mem, GetStockObject(NULL_BRUSH));
-            Rectangle(mem, lr.left, lr.top, lr.right, lr.bottom);
-            SelectObject(mem, ob); SelectObject(mem, op);
-            DeleteObject(pen as HGDIOBJ);
+            let tk = crate::macwidgets::tokens();
+            crate::macwidgets::draw_glass_card(
+                mem,
+                &lr,
+                6,
+                tk.accent_rgb,
+                0.16,
+                tk.accent_rgb,
+                0.78,
+            );
         }
     });
 

@@ -228,7 +228,7 @@ unsafe fn draw_txt(dc: HDC, text: &str, r: &RECT, font: HFONT, col: u32, flags: 
     SelectObject(dc, of);
 }
 
-unsafe fn draw_glass_card(dc: HDC, r: &RECT, rad: i32, rgb_fill: (u8, u8, u8), alpha: f32, border_rgb: (u8, u8, u8), border_a: f32) {
+pub unsafe fn draw_glass_card(dc: HDC, r: &RECT, rad: i32, rgb_fill: (u8, u8, u8), alpha: f32, border_rgb: (u8, u8, u8), border_a: f32) {
     let w = (r.right - r.left).max(1);
     let h = (r.bottom - r.top).max(1);
     let tmp_dc = CreateCompatibleDC(dc);

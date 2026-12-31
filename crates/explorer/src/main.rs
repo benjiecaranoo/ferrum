@@ -2041,34 +2041,144 @@ fn drop_dir_for_hit(w: i32, h: i32, hit: i32) -> Option<PathBuf> {
 }
 
 unsafe fn round_rect_fill(dc: HDC, r: &RECT, rad: i32, fill: u32, border: Option<u32>) {
-    let br = CreateSolidBrush(fill);
-    let pen = match border {
-        Some(bc) => CreatePen(PS_SOLID, 1, bc),
-        None => GetStockObject(NULL_PEN) as HPEN,
+    let w = r.right - r.left;
+    let h = r.bottom - r.top;
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    if rad <= 0 {
+        let br = CreateSolidBrush(fill);
+        FillRect(dc, r, br);
+        DeleteObject(br as HGDIOBJ);
+        if let Some(bc) = border {
+            let pen = CreatePen(PS_SOLID, 1, bc);
+            let ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+            let op = SelectObject(dc, pen as HGDIOBJ);
+            Rectangle(dc, r.left, r.top, r.right, r.bottom);
+            SelectObject(dc, op);
+            SelectObject(dc, ob);
+            DeleteObject(pen as HGDIOBJ);
+        }
+        return;
+    }
+    let rad_f = (rad as f32).min(w as f32 * 0.5).min(h as f32 * 0.5);
+    let tmp_dc = CreateCompatibleDC(dc);
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..std::mem::zeroed()
+        },
+        bmiColors: [std::mem::zeroed(); 1],
     };
-    let ob = SelectObject(dc, br as HGDIOBJ);
-    let op = SelectObject(dc, pen as HGDIOBJ);
-    if rad > 0 {
-        RoundRect(dc, r.left, r.top, r.right, r.bottom, rad * 2, rad * 2);
-    } else {
-        Rectangle(dc, r.left, r.top, r.right, r.bottom);
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    let dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+    if !dib.is_null() && !bits.is_null() {
+        let old = SelectObject(tmp_dc, dib as HGDIOBJ);
+        let px = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
+        let (fr, fg, fb) = ((fill & 0xFF) as f32, ((fill >> 8) & 0xFF) as f32, ((fill >> 16) & 0xFF) as f32);
+        let (br, bg, bb) = match border {
+            Some(bc) => ((bc & 0xFF) as f32, ((bc >> 8) & 0xFF) as f32, ((bc >> 16) & 0xFF) as f32),
+            None => (fr, fg, fb),
+        };
+        let hx = w as f32 * 0.5;
+        let hy = h as f32 * 0.5;
+        for y in 0..h {
+            let qy = (y as f32 + 0.5 - hy).abs() - (hy - rad_f);
+            for x in 0..w {
+                let qx = (x as f32 + 0.5 - hx).abs() - (hx - rad_f);
+                let dist = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - rad_f;
+                let outer_a = (0.5 - dist).clamp(0.0, 1.0);
+                if outer_a <= 0.0 {
+                    px[(y * w + x) as usize] = 0;
+                    continue;
+                }
+                let (cr, cg, cb) = if border.is_some() {
+                    let b_mix = (dist + 1.0).clamp(0.0, 1.0);
+                    (fr * (1.0 - b_mix) + br * b_mix, fg * (1.0 - b_mix) + bg * b_mix, fb * (1.0 - b_mix) + bb * b_mix)
+                } else {
+                    (fr, fg, fb)
+                };
+                let pa = (outer_a * 255.0) as u32;
+                let pr = (cr * outer_a) as u32;
+                let pg = (cg * outer_a) as u32;
+                let pb = (cb * outer_a) as u32;
+                px[(y * w + x) as usize] = (pa << 24) | (pr << 16) | (pg << 8) | pb;
+            }
+        }
+        let bf = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        AlphaBlend(dc, r.left, r.top, w, h, tmp_dc, 0, 0, w, h, bf);
+        SelectObject(tmp_dc, old);
+        DeleteObject(dib as HGDIOBJ);
     }
-    SelectObject(dc, op);
-    SelectObject(dc, ob);
-    DeleteObject(br as HGDIOBJ);
-    if border.is_some() {
-        DeleteObject(pen as HGDIOBJ);
-    }
+    DeleteDC(tmp_dc);
 }
 
 unsafe fn stroke_round_rect(dc: HDC, r: &RECT, rad: i32, color: u32, width: i32) {
-    let pen = CreatePen(PS_SOLID, width, color);
-    let ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
-    let op = SelectObject(dc, pen as HGDIOBJ);
-    RoundRect(dc, r.left, r.top, r.right, r.bottom, rad * 2, rad * 2);
-    SelectObject(dc, op);
-    SelectObject(dc, ob);
-    DeleteObject(pen as HGDIOBJ);
+    let w = r.right - r.left;
+    let h = r.bottom - r.top;
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let rad_f = (rad as f32).min(w as f32 * 0.5).min(h as f32 * 0.5).max(0.0);
+    let sw = width.max(1) as f32;
+    let tmp_dc = CreateCompatibleDC(dc);
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..std::mem::zeroed()
+        },
+        bmiColors: [std::mem::zeroed(); 1],
+    };
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    let dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+    if !dib.is_null() && !bits.is_null() {
+        let old = SelectObject(tmp_dc, dib as HGDIOBJ);
+        let px = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
+        let (cr, cg, cb) = ((color & 0xFF) as f32, ((color >> 8) & 0xFF) as f32, ((color >> 16) & 0xFF) as f32);
+        let hx = w as f32 * 0.5;
+        let hy = h as f32 * 0.5;
+        for y in 0..h {
+            let qy = (y as f32 + 0.5 - hy).abs() - (hy - rad_f);
+            for x in 0..w {
+                let qx = (x as f32 + 0.5 - hx).abs() - (hx - rad_f);
+                let dist = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - rad_f;
+                let a = (0.5 - (dist + sw * 0.5).abs() + sw * 0.5).clamp(0.0, 1.0);
+                if a <= 0.0 {
+                    px[(y * w + x) as usize] = 0;
+                } else {
+                    px[(y * w + x) as usize] = ((a * 255.0) as u32) << 24
+                        | ((cr * a) as u32) << 16
+                        | ((cg * a) as u32) << 8
+                        | (cb * a) as u32;
+                }
+            }
+        }
+        let bf = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        AlphaBlend(dc, r.left, r.top, w, h, tmp_dc, 0, 0, w, h, bf);
+        SelectObject(tmp_dc, old);
+        DeleteObject(dib as HGDIOBJ);
+    }
+    DeleteDC(tmp_dc);
 }
 
 unsafe fn draw_text(dc: HDC, text: &str, r: &RECT, font: HFONT, color: u32, flags: u32) {
