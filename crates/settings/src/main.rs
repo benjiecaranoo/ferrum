@@ -1212,23 +1212,24 @@ unsafe fn system_accent_color() -> u32 {
 
 fn palette_for(dark: bool, accent: u32) -> Palette {
     if dark {
+        // Lumina 11 Glass Studio Settings palette
         Palette {
-            bg: rgb(24, 25, 29),
-            sidebar: rgb(19, 20, 24),
-            card: rgb(33, 35, 41),
-            card_hov: rgb(43, 46, 54),
-            border: rgb(46, 49, 58),
-            text: rgb(238, 240, 245),
-            dim: rgb(148, 154, 166),
-            accent,
-            toggle_off: rgb(82, 86, 98),
-            knob: rgb(246, 248, 252),
+            bg: rgb(18, 22, 32),        // #121620 glass_base
+            sidebar: rgb(14, 18, 27),   // #0E121B inset rail
+            card: rgb(24, 30, 44),      // #181E2C glass_elevated
+            card_hov: rgb(32, 40, 58),
+            border: rgb(46, 56, 78),    // crisp specular hairline
+            text: rgb(248, 250, 252),   // #F8FAFC
+            dim: rgb(173, 183, 198),
+            accent: rgb(96, 165, 250),  // #60A5FA sky-blue accent
+            toggle_off: rgb(56, 68, 92),
+            knob: rgb(248, 250, 252),
         }
     } else {
         Palette {
-            bg: rgb(243, 243, 246),
-            sidebar: rgb(235, 237, 242),
-            card: rgb(252, 252, 253),
+            bg: rgb(245, 249, 255),
+            sidebar: rgb(235, 242, 250),
+            card: rgb(252, 254, 255),
             card_hov: rgb(244, 245, 248),
             border: rgb(218, 221, 228),
             text: rgb(28, 28, 30),

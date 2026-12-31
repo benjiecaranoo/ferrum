@@ -1941,10 +1941,17 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         let mut tr = RECT {
             left: pill.left + px(32),
             top: pill.top,
-            right: pill.right - px(14),
+            right: pill.right - px(46),
             bottom: pill.bottom,
         };
         draw_text(dc, "Search", &mut tr, font, th.text_secondary, false);
+        let mut kr = RECT {
+            left: pill.right - px(48),
+            top: pill.top,
+            right: pill.right - px(10),
+            bottom: pill.bottom,
+        };
+        draw_text(dc, "Ctrl+K", &mut kr, font, th.text_dim, true);
     } else if search_mode == 0 && bar.search_rect.right > bar.search_rect.left {
         let alpha = hover_alpha(&bar, Hover::Search);
         let a = hover_mix(alpha, search_open);
