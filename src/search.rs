@@ -439,16 +439,28 @@ unsafe fn apply_geometry(st: &mut AppState) {
         .min(px(PANEL_MAX_HEIGHT))
         .min(avail);
 
-    let center = bar_rect.left + (st.bars[bar_index].search_rect.left + st.bars[bar_index].search_rect.right) / 2;
-    let mut x = center - width / 2;
+    let (mut x, mut y) = if st.menubar_mode {
+        let mon_w = work.right - work.left;
+        let mon_h = work.bottom - work.top;
+        (
+            work.left + (mon_w - width) / 2,
+            work.top + (mon_h / 5).max(px(48)),
+        )
+    } else {
+        let center = bar_rect.left + (st.bars[bar_index].search_rect.left + st.bars[bar_index].search_rect.right) / 2;
+        (center - width / 2, bar_rect.top - height - px(8))
+    };
     let min_x = work.left + px(8);
     let max_x = work.right - width - px(8);
     if max_x >= min_x {
         x = x.clamp(min_x, max_x);
     }
-    let mut y = bar_rect.top - height - px(8);
     if y < work.top + px(8) {
         y = work.top + px(8);
+    }
+    let max_y = bar_rect.top - height - px(8);
+    if max_y >= work.top + px(8) {
+        y = y.min(max_y);
     }
 
     crate::util::round_window_smooth(hwnd, false);

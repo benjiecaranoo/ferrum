@@ -159,7 +159,13 @@ fn hover_tip_text(st: &AppState, h: Hover) -> String {
                 format!("{} notification{}", n, if n == 1 { "" } else { "s" })
             }
         }
-        Hover::Desktop => "Show desktop".to_string(),
+        Hover::Desktop => {
+            if st.dock_mode && st.menubar_mode {
+                "Trash".to_string()
+            } else {
+                "Show desktop".to_string()
+            }
+        }
         Hover::InlineTray(i) => st.inline_tray.get(i).map(|t| t.name.clone()).unwrap_or_default(),
         Hover::Entry(_) | Hover::None => String::new(),
     }
@@ -483,12 +489,14 @@ pub fn layout(
     }
 
     if dock_mode && menubar_mode {
-        // Pure minimal macOS Big Sur / Sonoma Dock: ONLY [Start | App Icons]
-        // centered inside a sleek floating glass pill (clock/tray/Control Center
-        // live cleanly in the Top Menu Bar!).
+        // Authentic minimal macOS Big Sur / Sonoma Dock:
+        // [Start | App Icons] | [Trash]
+        // centered inside a sleek floating frosted glass pill.
         let pad_x = px(10);
         let apps_w = bar.entries.len() as i32 * px(ENTRY_WIDTH);
-        let dock_w = (pad_x * 2 + px(START_BUTTON) + apps_w).min(width - px(16));
+        let trash_gap = px(12);
+        let trash_w = px(ENTRY_WIDTH);
+        let dock_w = (pad_x * 2 + px(START_BUTTON) + apps_w + trash_gap + trash_w).min(width - px(16));
         let dock_left = ((width - dock_w) / 2).max(px(8));
         let dock_pill = RECT {
             left: dock_left,
@@ -504,7 +512,6 @@ pub fn layout(
         bar.quick_rect = empty;
         bar.clock_rect = empty;
         bar.bell_rect = empty;
-        bar.desktop_rect = empty;
 
         let mut x = dock_pill.left + pad_x;
         bar.start_rect = RECT { left: x, top: 0, right: x + px(START_BUTTON), bottom: height };
@@ -514,6 +521,8 @@ pub fn layout(
             bar.entry_rects.push(RECT { left: x, top: 0, right: x + px(ENTRY_WIDTH), bottom: height });
             x += px(ENTRY_WIDTH);
         }
+        x += trash_gap;
+        bar.desktop_rect = RECT { left: x, top: 0, right: x + trash_w, bottom: height };
         return dock_pill;
     }
 
@@ -2108,9 +2117,46 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         }
     }
 
-    // Show Desktop sliver at the far right edge: reveal a crisp 1 px divider
-    // line on hover, matching Windows 11.
-    {
+    // Show Desktop sliver (Classic/Island) OR macOS Dock Trash icon.
+    if dock_mode && menubar_mode {
+        let tr = bar.desktop_rect;
+        if tr.right > tr.left {
+            let div_x = tr.left - px(6);
+            canvas.blend_vline(
+                div_x,
+                dock_pill.top + px(10),
+                dock_pill.bottom - px(10),
+                rgb(255, 255, 255),
+                if th.light { 0.40 } else { 0.22 },
+            );
+            let alpha = hover_alpha(&bar, Hover::Desktop);
+            let lift = (alpha * px(5) as f32).round() as i32;
+            let tr_draw = RECT {
+                left: tr.left,
+                top: tr.top - lift,
+                right: tr.right,
+                bottom: tr.bottom - lift,
+            };
+            let ic_font = CreateFontW(
+                -px(if alpha > 0.2 { 22 } else { 19 }),
+                0, 0, 0, 400, 0, 0, 0,
+                DEFAULT_CHARSET as u32,
+                OUT_DEFAULT_PRECIS as u32,
+                CLIP_DEFAULT_PRECIS as u32,
+                6, // CLEARTYPE_NATURAL_QUALITY
+                DEFAULT_PITCH as u32,
+                wide("Segoe Fluent Icons").as_ptr(),
+            );
+            let of = SelectObject(canvas.dc, ic_font as HGDIOBJ);
+            SetBkMode(canvas.dc, TRANSPARENT as i32);
+            SetTextColor(canvas.dc, if alpha > 0.2 { rgb(255, 255, 255) } else { th.text });
+            let mut rr = tr_draw;
+            let g = wide("\u{E74D}"); // Trash / Recycle Bin glyph
+            DrawTextW(canvas.dc, g.as_ptr(), 1, &mut rr, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+            SelectObject(canvas.dc, of);
+            DeleteObject(ic_font as HGDIOBJ);
+        }
+    } else {
         let alpha = hover_alpha(&bar, Hover::Desktop);
         if alpha > 0.01 {
             canvas.blend_vline(bar.desktop_rect.left, px(10), height - px(10), th.bar_top_border, 0.35 * alpha);
@@ -2299,7 +2345,15 @@ pub unsafe fn on_left_down(hwnd: HWND, st: &mut AppState, bar_index: usize, x: i
         }
         Hover::Quick => crate::quick::toggle(st, bar_index),
         Hover::Clock | Hover::Bell => flyout::toggle_flyout(st, bar_index),
-        Hover::Desktop => show_desktop(st),
+        Hover::Desktop => {
+            if st.dock_mode && st.menubar_mode {
+                let _ = std::process::Command::new("explorer.exe")
+                    .arg("shell:RecycleBinFolder")
+                    .spawn();
+            } else {
+                show_desktop(st);
+            }
+        }
         Hover::Entry(slot) => {
             st.bars[bar_index].drag = Some(Drag {
                 kind: DragKind::Entry,

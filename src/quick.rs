@@ -801,7 +801,11 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
     if max_x >= min_x {
         x = x.clamp(min_x, max_x);
     }
-    let mut y = bar_rect.top - height - px(12);
+    let mut y = if st.menubar_mode {
+        work.top + px(8)
+    } else {
+        bar_rect.top - height - px(12)
+    };
     if y < work.top + px(8) {
         y = work.top + px(8);
     }
@@ -1017,7 +1021,11 @@ unsafe fn resize_for_view(st: &AppState, view: QuickView) {
     if max_x >= min_x {
         x = x.clamp(min_x, max_x);
     }
-    let mut y = bar_rect.top - height - px(12);
+    let mut y = if st.menubar_mode {
+        work.top + px(8)
+    } else {
+        bar_rect.top - height - px(12)
+    };
     if y < work.top + px(8) {
         y = work.top + px(8);
     }

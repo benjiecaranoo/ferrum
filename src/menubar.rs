@@ -28,6 +28,30 @@ const HOV_LOGO: i32 = 1;
 const HOV_CONTROL: i32 = 2;
 const HOV_SPOTLIGHT: i32 = 3;
 const HOV_CLOCK: i32 = 4;
+const HOV_FILE: i32 = 10;
+const HOV_EDIT: i32 = 11;
+const HOV_VIEW: i32 = 12;
+const HOV_WINDOW: i32 = 13;
+const HOV_HELP: i32 = 14;
+
+const MENU_ITEMS: [(i32, &str); 5] = [
+    (HOV_FILE, "File"),
+    (HOV_EDIT, "Edit"),
+    (HOV_VIEW, "View"),
+    (HOV_WINDOW, "Window"),
+    (HOV_HELP, "Help"),
+];
+
+fn menu_rects(active_app: &str) -> [(i32, &'static str, RECT); 5] {
+    let mut mx = 48 + (active_app.chars().count() as i32 * 8).clamp(50, 150) + 18;
+    let mut out = [(0, "", RECT { left: 0, top: 0, right: 0, bottom: 0 }); 5];
+    for (idx, (id, lbl)) in MENU_ITEMS.iter().enumerate() {
+        let mw = lbl.len() as i32 * 8 + 14;
+        out[idx] = (*id, *lbl, RECT { left: mx, top: 3, right: mx + mw, bottom: BAR_H - 3 });
+        mx += mw + 4;
+    }
+    out
+}
 
 pub struct MenuBarState {
     pub hwnd: HWND,
@@ -169,12 +193,17 @@ fn right_rects(w: i32) -> (RECT, RECT, RECT, RECT) {
     (wifi, control, spotlight, clock)
 }
 
-fn hit_test(w: i32, x: i32, y: i32) -> i32 {
+fn hit_test(w: i32, active_app: &str, x: i32, y: i32) -> i32 {
     if y < 0 || y >= BAR_H {
         return HOV_NONE;
     }
     if x >= 6 && x < 42 {
         return HOV_LOGO;
+    }
+    for (id, _, r) in menu_rects(active_app) {
+        if x >= r.left && x < r.right {
+            return id;
+        }
     }
     let (wifi, control, spotlight, clock) = right_rects(w);
     if x >= clock.left && x < clock.right {
@@ -311,12 +340,11 @@ pub unsafe fn paint(st: &AppState) {
         th.text,
         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
     );
-    let mut mx = 48 + (st.menubar.active_app.chars().count() as i32 * 8).clamp(50, 150) + 18;
-    for lbl in ["File", "Edit", "View", "Window", "Help"] {
-        let mw = lbl.len() as i32 * 8 + 14;
-        let mr = RECT { left: mx, top: 0, right: mx + mw, bottom: h };
+    for (id, lbl, mr) in menu_rects(&st.menubar.active_app) {
+        if st.menubar.hover == id {
+            canvas.blend_round_rect(&mr, 5, hov_fill, hov_a);
+        }
         draw_txt(canvas.dc, lbl, &mr, f_ui, th.text_secondary, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-        mx += mw + 4;
     }
 
     // Right: Wi-Fi, Control Center (sliders), Spotlight, macOS Clock
@@ -346,6 +374,147 @@ pub unsafe fn paint(st: &AppState) {
 
     canvas.apply_shape(0, 240);
     canvas.present(hwnd, 0, 0, 255);
+}
+
+unsafe fn send_hotkey(mods: &[u16], vk: u16) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+    };
+    let mut inputs: Vec<INPUT> = Vec::with_capacity((mods.len() + 1) * 2);
+    for &m in mods {
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: m, wScan: 0, dwFlags: 0, time: 0, dwExtraInfo: 0 } },
+        });
+    }
+    inputs.push(INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: 0, time: 0, dwExtraInfo: 0 } },
+    });
+    inputs.push(INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: KEYEVENTF_KEYUP, time: 0, dwExtraInfo: 0 } },
+    });
+    for &m in mods.iter().rev() {
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: m, wScan: 0, dwFlags: KEYEVENTF_KEYUP, time: 0, dwExtraInfo: 0 } },
+        });
+    }
+    SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32);
+}
+
+unsafe fn show_app_menu(owner: HWND, which: i32, _left_x: i32) {
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+    match which {
+        HOV_FILE => {
+            AppendMenuW(menu, MF_STRING, 101, wide("New Finder Window").as_ptr());
+            AppendMenuW(menu, MF_STRING, 102, wide("New Terminal Window").as_ptr());
+            AppendMenuW(menu, MF_STRING, 103, wide("Take Screenshot…").as_ptr());
+            AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+            AppendMenuW(menu, MF_STRING, 104, wide("Close Active Window\tAlt+F4").as_ptr());
+        }
+        HOV_EDIT => {
+            AppendMenuW(menu, MF_STRING, 201, wide("Cut\tCtrl+X").as_ptr());
+            AppendMenuW(menu, MF_STRING, 202, wide("Copy\tCtrl+C").as_ptr());
+            AppendMenuW(menu, MF_STRING, 203, wide("Paste\tCtrl+V").as_ptr());
+            AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+            AppendMenuW(menu, MF_STRING, 204, wide("Select All\tCtrl+A").as_ptr());
+            AppendMenuW(menu, MF_STRING, 205, wide("Emoji & Symbols\tWin+.").as_ptr());
+        }
+        HOV_VIEW => {
+            AppendMenuW(menu, MF_STRING, 301, wide("Cycle Edge Rim Preset").as_ptr());
+            AppendMenuW(menu, MF_STRING, 302, wide("Spotlight Search\tWin+S").as_ptr());
+            AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+            AppendMenuW(menu, MF_STRING, 303, wide("Open Control Center").as_ptr());
+            AppendMenuW(menu, MF_STRING, 304, wide("Open Notification Center").as_ptr());
+        }
+        HOV_WINDOW => {
+            AppendMenuW(menu, MF_STRING, 401, wide("Mission Control\tWin+Tab").as_ptr());
+            AppendMenuW(menu, MF_STRING, 402, wide("Show Desktop\tWin+D").as_ptr());
+            AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+            AppendMenuW(menu, MF_STRING, 403, wide("Tile Window Left\tWin+Left").as_ptr());
+            AppendMenuW(menu, MF_STRING, 404, wide("Tile Window Right\tWin+Right").as_ptr());
+            AppendMenuW(menu, MF_STRING, 405, wide("Maximize Window\tWin+Up").as_ptr());
+        }
+        HOV_HELP => {
+            AppendMenuW(menu, MF_STRING, 501, wide("Ferrum Settings").as_ptr());
+            AppendMenuW(menu, MF_STRING, 502, wide("Activity Monitor").as_ptr());
+            AppendMenuW(menu, MF_STRING, 503, wide("Ferrum Cleaner").as_ptr());
+            AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+            AppendMenuW(menu, MF_STRING, 504, wide("About This PC").as_ptr());
+        }
+        _ => {
+            DestroyMenu(menu);
+            return;
+        }
+    }
+
+    let cmd = crate::menu::track_popup_menu(owner, menu, false);
+    match cmd {
+        101 => crate::launch_winrust_explorer(),
+        102 => {
+            let _ = std::process::Command::new("wt.exe").spawn()
+                .or_else(|_| std::process::Command::new("powershell.exe").spawn());
+        }
+        103 => { crate::snip::start(); }
+        104 => send_hotkey(&[0x12], 0x73), // Alt+F4
+        201 => send_hotkey(&[0x11], b'X' as u16),
+        202 => send_hotkey(&[0x11], b'C' as u16),
+        203 => send_hotkey(&[0x11], b'V' as u16),
+        204 => send_hotkey(&[0x11], b'A' as u16),
+        205 => send_hotkey(&[0x5B], 0xBE), // Win+.
+        301 => {
+            let cur = crate::theme::current_rim_name();
+            let next = match cur.as_str() {
+                "rust" => "ice",
+                "ice" => "gold",
+                "gold" => "emerald",
+                _ => "rust",
+            };
+            crate::theme::set_rim_preset(next);
+            let _ = try_with_state(|st| {
+                for b in &st.bars {
+                    if !b.hwnd.is_null() {
+                        InvalidateRect(b.hwnd, null_mut(), FALSE);
+                    }
+                }
+                paint(st);
+            });
+        }
+        302 => { let _ = try_with_state(|st| crate::search::toggle(st, 0)); }
+        303 => { let _ = try_with_state(|st| crate::quick::toggle(st, 0)); }
+        304 => { let _ = try_with_state(|st| crate::flyout::toggle_flyout(st, 0)); }
+        401 => { let _ = try_with_state(|st| crate::taskview::toggle(st, 0)); }
+        402 => send_hotkey(&[0x5B], b'D' as u16), // Win+D
+        403 => send_hotkey(&[0x5B], 0x25), // Win+Left
+        404 => send_hotkey(&[0x5B], 0x27), // Win+Right
+        405 => send_hotkey(&[0x5B], 0x26), // Win+Up
+        501 => open_settings(Some("ferrum")),
+        502 => {
+            if let Some(p) = std::env::current_exe()
+                .ok()
+                .and_then(|e| e.parent().map(|d| d.join("winrust-taskmgr.exe")))
+                .filter(|p| p.exists())
+            {
+                let _ = std::process::Command::new(p).spawn();
+            }
+        }
+        503 => {
+            if let Some(p) = std::env::current_exe()
+                .ok()
+                .and_then(|e| e.parent().map(|d| d.join("winrust-cleaner.exe")))
+                .filter(|p| p.exists())
+            {
+                let _ = std::process::Command::new(p).spawn();
+            }
+        }
+        504 => open_settings(Some("about")),
+        _ => {}
+    }
 }
 
 unsafe fn show_ferrum_menu(owner: HWND) {
@@ -428,7 +597,7 @@ unsafe extern "system" fn wnd_proc(
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let _ = try_with_state(|st| {
-                let h = hit_test(st.menubar.w, x, y);
+                let h = hit_test(st.menubar.w, &st.menubar.active_app, x, y);
                 if st.menubar.hover != h {
                     st.menubar.hover = h;
                     paint(st);
@@ -455,9 +624,20 @@ unsafe extern "system" fn wnd_proc(
         WM_LBUTTONDOWN => {
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-            let hit = try_with_state(|st| hit_test(st.menubar.w, x, y)).unwrap_or(HOV_NONE);
+            let (hit, menu_x) = try_with_state(|st| {
+                let h = hit_test(st.menubar.w, &st.menubar.active_app, x, y);
+                let mx = menu_rects(&st.menubar.active_app)
+                    .iter()
+                    .find(|(id, _, _)| *id == h)
+                    .map(|(_, _, r)| r.left)
+                    .unwrap_or(x);
+                (h, mx)
+            }).unwrap_or((HOV_NONE, x));
             match hit {
                 HOV_LOGO => show_ferrum_menu(hwnd),
+                HOV_FILE | HOV_EDIT | HOV_VIEW | HOV_WINDOW | HOV_HELP => {
+                    show_app_menu(hwnd, hit, menu_x);
+                }
                 HOV_CONTROL => {
                     let _ = try_with_state(|st| crate::quick::toggle(st, 0));
                 }

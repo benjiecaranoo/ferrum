@@ -76,6 +76,9 @@ const CMD_MANAGE_PC: usize = 39;
 const CMD_PC_PROPS: usize = 40;
 const CMD_RB_PROPS: usize = 41;
 const CMD_OPEN_TERM_ITEM: usize = 42;
+const CMD_ALIGN_RIGHT: usize = 43;
+
+static ALIGN_RIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ItemKind {
@@ -483,12 +486,19 @@ unsafe fn load_desktop_items(sort: SortMode, layout: &HashMap<String, (i32, i32)
 fn cell_pos(h: i32, icon_size: IconSize, items: &[DesktopItem], idx: usize) -> (i32, i32) {
     let (cw, ch) = icon_size.cell();
     let rows = ((h - GRID_PAD_Y * 2 - 56) / ch).max(1) as usize;
-    if let Some((c, r)) = items[idx].grid_pos {
-        return (GRID_PAD_X + c * cw, GRID_PAD_Y + r * ch);
-    }
-    let col = (idx / rows) as i32;
-    let row = (idx % rows) as i32;
-    (GRID_PAD_X + col * cw, GRID_PAD_Y + row * ch)
+    let right_aligned = ALIGN_RIGHT.load(std::sync::atomic::Ordering::Relaxed);
+    let sx = unsafe { GetSystemMetrics(SM_CXSCREEN).max(640) };
+    let (col, row) = if let Some((c, r)) = items[idx].grid_pos {
+        (c, r)
+    } else {
+        ((idx / rows) as i32, (idx % rows) as i32)
+    };
+    let x = if right_aligned {
+        (sx - GRID_PAD_X - (col + 1) * cw).max(GRID_PAD_X)
+    } else {
+        GRID_PAD_X + col * cw
+    };
+    (x, GRID_PAD_Y + row * ch)
 }
 
 fn item_rect(h: i32, icon_size: IconSize, items: &[DesktopItem], idx: usize) -> RECT {
@@ -845,6 +855,8 @@ unsafe fn show_menu(hwnd: HWND, idx: Option<usize>) {
         AppendMenuW(view_m, MF_STRING | if icon_size == IconSize::Medium { MF_CHECKED } else { 0 }, CMD_ICON_MED, wide("Medium icons").as_ptr());
         AppendMenuW(view_m, MF_STRING | if icon_size == IconSize::Small { MF_CHECKED } else { 0 }, CMD_ICON_SMALL, wide("Small icons").as_ptr());
         AppendMenuW(view_m, MF_SEPARATOR, 0, null_mut());
+        let ar_flag = if ALIGN_RIGHT.load(std::sync::atomic::Ordering::Relaxed) { MF_CHECKED } else { 0 };
+        AppendMenuW(view_m, MF_STRING | ar_flag, CMD_ALIGN_RIGHT, wide("Align icons right (macOS)").as_ptr());
         AppendMenuW(view_m, MF_STRING | if auto_arrange { MF_CHECKED } else { 0 }, CMD_AUTO_ARRANGE, wide("Auto arrange icons").as_ptr());
         AppendMenuW(view_m, MF_STRING | if show_icons { MF_CHECKED } else { 0 }, CMD_TOGGLE_ICONS, wide("Show desktop icons").as_ptr());
         AppendMenuW(menu, MF_POPUP, view_m as usize, wide("View").as_ptr());
@@ -1025,6 +1037,16 @@ unsafe fn show_menu(hwnd: HWND, idx: Option<usize>) {
         CMD_ICON_SMALL => { DESK.with(|d| d.borrow_mut().icon_size = IconSize::Small); InvalidateRect(hwnd, null_mut(), FALSE); },
         CMD_ICON_MED => { DESK.with(|d| d.borrow_mut().icon_size = IconSize::Medium); InvalidateRect(hwnd, null_mut(), FALSE); },
         CMD_ICON_LARGE => { DESK.with(|d| d.borrow_mut().icon_size = IconSize::Large); InvalidateRect(hwnd, null_mut(), FALSE); },
+        CMD_ALIGN_RIGHT => {
+            let cur = ALIGN_RIGHT.load(std::sync::atomic::Ordering::Relaxed);
+            ALIGN_RIGHT.store(!cur, std::sync::atomic::Ordering::Relaxed);
+            DESK.with(|d| {
+                let mut d = d.borrow_mut();
+                d.layout.clear();
+                save_layout(&d.layout);
+            });
+            reload_all(hwnd, false);
+        },
         CMD_AUTO_ARRANGE => {
             DESK.with(|d| {
                 let mut d = d.borrow_mut();
@@ -1297,7 +1319,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                             }
                         } else {
                             let (cw, ch) = d.icon_size.cell();
-                            let col = ((d.drag_cur.0 - GRID_PAD_X) / cw).max(0);
+                            let col = if ALIGN_RIGHT.load(std::sync::atomic::Ordering::Relaxed) {
+                                let sx = GetSystemMetrics(SM_CXSCREEN).max(640);
+                                ((sx - GRID_PAD_X - d.drag_cur.0) / cw).max(0)
+                            } else {
+                                ((d.drag_cur.0 - GRID_PAD_X) / cw).max(0)
+                            };
                             let row = ((d.drag_cur.1 - GRID_PAD_Y) / ch).max(0);
                             if let Some(it) = d.items.get_mut(i) {
                                 it.grid_pos = Some((col, row));

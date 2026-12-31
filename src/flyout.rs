@@ -232,13 +232,26 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
     } else {
         bar.clock_rect.right
     };
-    let max_h = (bar.rc_shown.top - px(8)).max(px(320));
+    let max_h = if st.menubar_mode {
+        (bar.rc_shown.top - bar.rc_work.top - px(16)).max(px(320))
+    } else {
+        (bar.rc_shown.top - px(8)).max(px(320))
+    };
     let height = px(FLYOUT_MAX_HEIGHT).min(max_h);
-    let mut x = right - width;
+    let right_edge = if st.menubar_mode {
+        bar.rc_work.right - px(12)
+    } else {
+        right
+    };
+    let mut x = right_edge - width;
     if x < bar.rc_monitor.left + px(8) {
         x = bar.rc_monitor.left + px(8);
     }
-    let y = bar.rc_shown.top - height - px(4);
+    let y = if st.menubar_mode {
+        bar.rc_work.top + px(8)
+    } else {
+        bar.rc_shown.top - height - px(4)
+    };
 
     crate::util::round_window_smooth(st.flyout.hwnd, false);
 
