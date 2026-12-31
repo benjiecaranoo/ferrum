@@ -529,8 +529,6 @@ unsafe fn current_wallpaper_name() -> String {
 
 const DISPLAY_HERO_H: i32 = 166;
 const DISPLAY_HERO_GAP: i32 = 14;
-const PERSONALIZE_HERO_H: i32 = 122;
-const PERSONALIZE_HERO_GAP: i32 = 12;
 
 extern "system" {
     fn SetDeviceGammaRamp(hdc: HDC, lpramp: *mut std::ffi::c_void) -> i32;
@@ -1803,9 +1801,6 @@ unsafe fn refresh_state(hwnd: HWND) {
         4,
     );
     let ferrum = load_ferrum_settings();
-    let opacity_pct = STATE.with(|s| s.borrow().studio_opacity);
-    let win_alpha = (218 + ((opacity_pct - 20).clamp(0, 65) * 34) / 65).clamp(218, 252) as u8;
-    let _ = SetLayeredWindowAttributes(hwnd, 0, win_alpha, LWA_ALPHA);
     let info = gather_sys_info();
     let page = STATE.with(|s| s.borrow().page);
     let cards = build_cards(page, &info);
@@ -2074,20 +2069,173 @@ fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
 }
 
 unsafe fn round_fill(dc: HDC, r: &RECT, rad: i32, fill: u32, border: Option<u32>) {
-    let br = CreateSolidBrush(fill);
-    let pen = match border {
-        Some(bc) => CreatePen(PS_SOLID, 1, bc),
-        None => GetStockObject(NULL_PEN) as HPEN,
-    };
-    let ob = SelectObject(dc, br as HGDIOBJ);
-    let op = SelectObject(dc, pen as HGDIOBJ);
-    RoundRect(dc, r.left, r.top, r.right, r.bottom, rad * 2, rad * 2);
-    SelectObject(dc, op);
-    SelectObject(dc, ob);
-    DeleteObject(br as HGDIOBJ);
-    if border.is_some() {
-        DeleteObject(pen as HGDIOBJ);
+    let w = r.right - r.left;
+    let h = r.bottom - r.top;
+    if w <= 0 || h <= 0 {
+        return;
     }
+    if rad <= 0 {
+        let br = CreateSolidBrush(fill);
+        FillRect(dc, r, br);
+        DeleteObject(br as HGDIOBJ);
+        if let Some(bc) = border {
+            let pen = CreatePen(PS_SOLID, 1, bc);
+            let ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+            let op = SelectObject(dc, pen as HGDIOBJ);
+            Rectangle(dc, r.left, r.top, r.right, r.bottom);
+            SelectObject(dc, op);
+            SelectObject(dc, ob);
+            DeleteObject(pen as HGDIOBJ);
+        }
+        return;
+    }
+    let rad_f = (rad as f32).min(w as f32 * 0.5).min(h as f32 * 0.5);
+    let tmp_dc = CreateCompatibleDC(dc);
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..std::mem::zeroed()
+        },
+        bmiColors: [std::mem::zeroed(); 1],
+    };
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    let dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+    if !dib.is_null() && !bits.is_null() {
+        let old = SelectObject(tmp_dc, dib as HGDIOBJ);
+        let px = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
+        let (fr, fg, fb) = ((fill & 0xFF) as f32, ((fill >> 8) & 0xFF) as f32, ((fill >> 16) & 0xFF) as f32);
+        let (br, bg, bb) = match border {
+            Some(bc) => ((bc & 0xFF) as f32, ((bc >> 8) & 0xFF) as f32, ((bc >> 16) & 0xFF) as f32),
+            None => (fr, fg, fb),
+        };
+        let has_b = border.is_some();
+        let hx = w as f32 * 0.5;
+        let hy = h as f32 * 0.5;
+        for y in 0..h {
+            let qy = (y as f32 + 0.5 - hy).abs() - (hy - rad_f);
+            for x in 0..w {
+                let qx = (x as f32 + 0.5 - hx).abs() - (hx - rad_f);
+                let dist = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - rad_f;
+                let outer_a = (0.5 - dist).clamp(0.0, 1.0);
+                if outer_a <= 0.0 {
+                    px[(y * w + x) as usize] = 0;
+                    continue;
+                }
+                let (cr, cg, cb) = if has_b {
+                    let bt = (dist + 1.15).clamp(0.0, 1.0);
+                    (fr + (br - fr) * bt, fg + (bg - fg) * bt, fb + (bb - fb) * bt)
+                } else {
+                    (fr, fg, fb)
+                };
+                let a = (outer_a * 255.0).round() as u32;
+                let pr = (cr * outer_a).round() as u32;
+                let pg = (cg * outer_a).round() as u32;
+                let pb = (cb * outer_a).round() as u32;
+                px[(y * w + x) as usize] = (a << 24) | (pr << 16) | (pg << 8) | pb;
+            }
+        }
+        let bf = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        AlphaBlend(dc, r.left, r.top, w, h, tmp_dc, 0, 0, w, h, bf);
+        SelectObject(tmp_dc, old);
+        DeleteObject(dib as HGDIOBJ);
+    }
+    DeleteDC(tmp_dc);
+}
+
+unsafe fn draw_aurora_card(dc: HDC, r: &RECT, rad: i32, preset_idx: usize, border: u32) {
+    let w = r.right - r.left;
+    let h = r.bottom - r.top;
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let rad_f = (rad as f32).min(w as f32 * 0.5).min(h as f32 * 0.5);
+    let tmp_dc = CreateCompatibleDC(dc);
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..std::mem::zeroed()
+        },
+        bmiColors: [std::mem::zeroed(); 1],
+    };
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    let dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+    if !dib.is_null() && !bits.is_null() {
+        let old = SelectObject(tmp_dc, dib as HGDIOBJ);
+        let px = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
+        let (br, bg, bb) = ((border & 0xFF) as f32, ((border >> 8) & 0xFF) as f32, ((border >> 16) & 0xFF) as f32);
+        let (c0, c1, c2) = match preset_idx {
+            0 => ((10.0f32, 18.0, 44.0), (56.0, 189.0, 248.0), (147.0, 51.0, 234.0)),
+            1 => ((38.0, 18.0, 20.0), (251.0, 146.0, 60.0), (180.0, 83.0, 9.0)),
+            2 => ((10.0, 32.0, 34.0), (52.0, 211.0, 153.0), (56.0, 189.0, 248.0)),
+            _ => ((203.0, 213.0, 225.0), (248.0, 250.0, 252.0), (186.0, 210.0, 238.0)),
+        };
+        let hx = w as f32 * 0.5;
+        let hy = h as f32 * 0.5;
+        for y in 0..h {
+            let v = y as f32 / h.max(1) as f32;
+            let qy = (y as f32 + 0.5 - hy).abs() - (hy - rad_f);
+            for x in 0..w {
+                let u = x as f32 / w.max(1) as f32;
+                let qx = (x as f32 + 0.5 - hx).abs() - (hx - rad_f);
+                let dist = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - rad_f;
+                let outer_a = (0.5 - dist).clamp(0.0, 1.0);
+                if outer_a <= 0.0 {
+                    px[(y * w + x) as usize] = 0;
+                    continue;
+                }
+                // Smooth glowing aurora ribbon wave
+                let wave1 = (0.48 - 0.18 * (u * 4.2 - 0.6).sin() - v).abs();
+                let glow1 = (1.0 - (wave1 * 4.2).clamp(0.0, 1.0)).powi(2);
+                let wave2 = (0.62 + 0.14 * (u * 3.6 + 0.8).cos() - v).abs();
+                let glow2 = (1.0 - (wave2 * 4.5).clamp(0.0, 1.0)).powi(2);
+                let mut cr = c0.0 + (c1.0 - c0.0) * glow1 * 0.92 + (c2.0 - c0.0) * glow2 * 0.65;
+                let mut cg = c0.1 + (c1.1 - c0.1) * glow1 * 0.92 + (c2.1 - c0.1) * glow2 * 0.65;
+                let mut cb = c0.2 + (c1.2 - c0.2) * glow1 * 0.92 + (c2.2 - c0.2) * glow2 * 0.65;
+                // Frosted bottom label band
+                if v > 0.72 {
+                    let ft = ((v - 0.72) / 0.10).clamp(0.0, 1.0);
+                    let (lr, lg, lb) = if preset_idx == 3 { (170.0, 184.0, 204.0) } else { (14.0, 19.0, 32.0) };
+                    cr = cr + (lr - cr) * ft * 0.82;
+                    cg = cg + (lg - cg) * ft * 0.82;
+                    cb = cb + (lb - cb) * ft * 0.82;
+                }
+                let bt = (dist + 1.25).clamp(0.0, 1.0);
+                cr = (cr + (br - cr) * bt).clamp(0.0, 255.0);
+                cg = (cg + (bg - cg) * bt).clamp(0.0, 255.0);
+                cb = (cb + (bb - cb) * bt).clamp(0.0, 255.0);
+                let a = (outer_a * 255.0).round() as u32;
+                let pr = (cr * outer_a).round() as u32;
+                let pg = (cg * outer_a).round() as u32;
+                let pb = (cb * outer_a).round() as u32;
+                px[(y * w + x) as usize] = (a << 24) | (pr << 16) | (pg << 8) | pb;
+            }
+        }
+        let bf = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        AlphaBlend(dc, r.left, r.top, w, h, tmp_dc, 0, 0, w, h, bf);
+        SelectObject(tmp_dc, old);
+        DeleteObject(dib as HGDIOBJ);
+    }
+    DeleteDC(tmp_dc);
 }
 
 unsafe fn draw_text(dc: HDC, text: &str, r: &RECT, font: HFONT, color: u32, flags: u32) {
@@ -2520,26 +2668,14 @@ unsafe fn paint(hwnd: HWND) {
                 pal.text,
                 DT_SINGLELINE | DT_VCENTER | DT_LEFT,
             );
-            let preset_meta: [(&str, u32, u32, u32); 4] = [
-                ("Sapphire Aurora", rgb(18, 34, 72), rgb(56, 189, 248), rgb(139, 92, 246)),
-                ("Solar Amber", rgb(62, 30, 28), rgb(245, 158, 11), rgb(180, 83, 9)),
-                ("Emerald Prism", rgb(16, 48, 46), rgb(16, 185, 129), rgb(56, 189, 248)),
-                ("Arctic Pearl", rgb(215, 224, 238), rgb(241, 245, 249), rgb(186, 204, 228)),
-            ];
-            for (i, (name, bg_c, acc1, acc2)) in preset_meta.iter().enumerate() {
+            let preset_names = ["Sapphire Aurora", "Solar Amber", "Emerald Prism", "Arctic Pearl"];
+            for (i, name) in preset_names.iter().enumerate() {
                 let pr = sr.presets[i];
                 let sel = s.studio_preset == i;
                 let hov = s.hover == HIT_STUDIO_PRESET_BASE - i as i32;
                 let bcol = if sel { pal.accent } else if hov { rgb(148, 163, 184) } else { pal.border };
-                round_fill(mem, &pr, 10, *bg_c, Some(bcol));
-                // Stylized aurora ribbon inside each preset swatch
-                let r1 = RECT { left: pr.left + 8, top: pr.top + 22, right: pr.right - 14, bottom: pr.top + 42 };
-                round_fill(mem, &r1, 8, *acc1, None);
-                let r2 = RECT { left: pr.left + 20, top: pr.top + 36, right: pr.right - 8, bottom: pr.top + 54 };
-                round_fill(mem, &r2, 8, *acc2, None);
-                // Bottom frosted label strip
-                let lstrip = RECT { left: pr.left + 1, top: pr.bottom - 28, right: pr.right - 1, bottom: pr.bottom - 1 };
-                round_fill(mem, &lstrip, 8, if i == 3 { rgb(175, 188, 208) } else { rgb(16, 20, 32) }, None);
+                draw_aurora_card(mem, &pr, 10, i, bcol);
+                let lstrip = RECT { left: pr.left + 4, top: pr.bottom - 28, right: pr.right - 4, bottom: pr.bottom - 2 };
                 draw_text(
                     mem,
                     name,
@@ -3196,8 +3332,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 } else {
                     let v = (20.0 + frac * 65.0).round() as i32;
                     STATE.with(|s| s.borrow_mut().studio_opacity = v);
-                    let win_alpha = (218 + ((v - 20).clamp(0, 65) * 34) / 65).clamp(218, 252) as u8;
-                    let _ = SetLayeredWindowAttributes(hwnd, 0, win_alpha, LWA_ALPHA);
                 }
                 InvalidateRect(hwnd, null_mut(), FALSE);
                 return 0;
@@ -3367,11 +3501,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         s.studio_opacity = (20.0 + frac * 65.0).round() as i32;
                     }
                 });
-                if !is_blur {
-                    let v = STATE.with(|s| s.borrow().studio_opacity);
-                    let win_alpha = (218 + ((v - 20).clamp(0, 65) * 34) / 65).clamp(218, 252) as u8;
-                    let _ = SetLayeredWindowAttributes(hwnd, 0, win_alpha, LWA_ALPHA);
-                }
                 SetCapture(hwnd);
                 InvalidateRect(hwnd, null_mut(), FALSE);
                 return 0;
@@ -4040,7 +4169,7 @@ fn main() {
         };
         RegisterClassExW(&wc);
         let hwnd = CreateWindowExW(
-            WS_EX_LAYERED,
+            0,
             cls.as_ptr(),
             wide("Glass Studio Settings").as_ptr(),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
