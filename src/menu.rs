@@ -457,7 +457,11 @@ unsafe fn create_popup_window(
         let mut anchor_y = y;
         if !parent.is_null() {
             let mut prc: RECT = std::mem::zeroed();
-            if GetWindowRect(parent, &mut prc) != 0 && prc.top > 0 && y >= prc.top {
+            if GetWindowRect(parent, &mut prc) != 0
+                && (prc.bottom - prc.top) <= 80
+                && prc.top > 0
+                && y >= prc.top
+            {
                 anchor_y = prc.top;
             }
         }
