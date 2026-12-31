@@ -45,13 +45,29 @@ const MENU_ITEMS: [(i32, &str); 6] = [
     (HOV_HELP, "Help"),
 ];
 
+fn measure_text_px(text: &str, bold: bool) -> i32 {
+    unsafe {
+        let dc = GetDC(null_mut());
+        let font = make_font(13, if bold { 700 } else { 400 }, "Segoe UI Variable Text");
+        let old = SelectObject(dc, font as HGDIOBJ);
+        let ws = wide(text);
+        let mut sz = SIZE { cx: 0, cy: 0 };
+        GetTextExtentPoint32W(dc, ws.as_ptr(), (ws.len() - 1) as i32, &mut sz);
+        SelectObject(dc, old);
+        DeleteObject(font as HGDIOBJ);
+        ReleaseDC(null_mut(), dc);
+        sz.cx
+    }
+}
+
 fn menu_rects(active_app: &str) -> [(i32, &'static str, RECT); 6] {
-    let mut mx = 48 + (active_app.chars().count() as i32 * 8).clamp(50, 150) + 18;
+    let app_w = measure_text_px(active_app, true).clamp(32, 160);
+    let mut mx = 46 + app_w + 16;
     let mut out = [(0, "", RECT { left: 0, top: 0, right: 0, bottom: 0 }); 6];
     for (idx, (id, lbl)) in MENU_ITEMS.iter().enumerate() {
-        let mw = lbl.len() as i32 * 8 + 14;
+        let mw = measure_text_px(lbl, false) + 18;
         out[idx] = (*id, *lbl, RECT { left: mx, top: 3, right: mx + mw, bottom: BAR_H - 3 });
-        mx += mw + 4;
+        mx += mw + 2;
     }
     out
 }
@@ -364,18 +380,34 @@ pub unsafe fn paint(st: &mut AppState) {
         draw_txt(canvas.dc, lbl, &mr, f_ui, th.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     }
 
-    // Right: Mission Control, Wi-Fi, Control Center (sliders), Spotlight, macOS Clock
+    // Right: Mission Control (crisp vector), Wi-Fi, Control Center (vector pills), Spotlight, macOS Clock
     let (mission, wifi, control, spotlight, clock) = right_rects(w);
     if st.menubar.hover == HOV_MISSION {
         canvas.blend_round_rect(&mission, 6, hov_fill, hov_a);
     }
-    draw_txt(canvas.dc, "\u{F0E2}", &mission, f_ic, th.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+    // Draw authentic 3-window macOS Mission Control icon (never missing glyph)
+    {
+        let mx = (mission.left + mission.right) / 2;
+        let my = (mission.top + mission.bottom) / 2;
+        canvas.stroke_round_rect_aa(&RECT { left: mx - 7, top: my - 5, right: mx - 1, bottom: my - 1 }, 1, th.text, 0.92);
+        canvas.stroke_round_rect_aa(&RECT { left: mx + 1, top: my - 5, right: mx + 7, bottom: my - 1 }, 1, th.text, 0.92);
+        canvas.stroke_round_rect_aa(&RECT { left: mx - 5, top: my + 1, right: mx + 5, bottom: my + 5 }, 1, th.text, 0.92);
+    }
+
     draw_txt(canvas.dc, "\u{E701}", &wifi, f_ic, th.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 
     if st.menubar.hover == HOV_CONTROL {
-        canvas.blend_round_rect(&control, 5, hov_fill, hov_a);
+        canvas.blend_round_rect(&control, 6, hov_fill, hov_a);
     }
-    draw_txt(canvas.dc, "\u{E9E9}", &control, f_ic, th.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+    // Draw authentic macOS dual-pill Control Center icon
+    {
+        let cx = (control.left + control.right) / 2;
+        let cy = (control.top + control.bottom) / 2;
+        canvas.stroke_round_rect_aa(&RECT { left: cx - 7, top: cy - 5, right: cx + 7, bottom: cy - 1 }, 2, th.text, 0.92);
+        canvas.blend_round_rect(&RECT { left: cx + 2, top: cy - 4, right: cx + 5, bottom: cy - 2 }, 2, th.text, 0.95);
+        canvas.stroke_round_rect_aa(&RECT { left: cx - 7, top: cy + 1, right: cx + 7, bottom: cy + 5 }, 2, th.text, 0.92);
+        canvas.blend_round_rect(&RECT { left: cx - 5, top: cy + 2, right: cx - 2, bottom: cy + 4 }, 2, th.text, 0.95);
+    }
 
     if st.menubar.hover == HOV_SPOTLIGHT {
         canvas.blend_round_rect(&spotlight, 5, hov_fill, hov_a);

@@ -199,13 +199,70 @@ unsafe fn draw_glass_card(dc: HDC, r: &RECT, rad: i32, r_rgb: u8, g_rgb: u8, b_r
 }
 
 unsafe fn draw_circle(dc: HDC, cx: i32, cy: i32, r: i32, col: u32) {
-    let br = CreateSolidBrush(col);
-    let ob = SelectObject(dc, br as HGDIOBJ);
-    let op = SelectObject(dc, GetStockObject(NULL_PEN));
-    Ellipse(dc, cx - r, cy - r, cx + r + 1, cy + r + 1);
-    SelectObject(dc, op);
-    SelectObject(dc, ob);
-    DeleteObject(br as HGDIOBJ);
+    // True anti-aliased SDF circle via AlphaBlend (zero jagged GDI Ellipse edges)
+    let pad = 2;
+    let d = (r + pad) * 2;
+    let tmp_dc = CreateCompatibleDC(dc);
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: d,
+            biHeight: -d,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..std::mem::zeroed()
+        },
+        bmiColors: [std::mem::zeroed(); 1],
+    };
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    let dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+    if !dib.is_null() && !bits.is_null() {
+        let old = SelectObject(tmp_dc, dib as HGDIOBJ);
+        let px = std::slice::from_raw_parts_mut(bits as *mut u32, (d * d) as usize);
+        let cr = (col & 0xFF) as f32;
+        let cg = ((col >> 8) & 0xFF) as f32;
+        let cb = ((col >> 16) & 0xFF) as f32;
+        let center = d as f32 * 0.5;
+        let rf = r as f32;
+        for y in 0..d {
+            let dy = y as f32 + 0.5 - center;
+            for x in 0..d {
+                let dx = x as f32 + 0.5 - center;
+                let dist = (dx * dx + dy * dy).sqrt();
+                let a = (rf + 0.6 - dist).clamp(0.0, 1.0);
+                if a <= 0.0 {
+                    px[(y * d + x) as usize] = 0;
+                } else {
+                    let pa = (a * 255.0) as u32;
+                    let pr = (cr * a) as u32;
+                    let pg = (cg * a) as u32;
+                    let pb = (cb * a) as u32;
+                    px[(y * d + x) as usize] = (pa << 24) | (pr << 16) | (pg << 8) | pb;
+                }
+            }
+        }
+        let bf = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        AlphaBlend(dc, cx - r - pad, cy - r - pad, d, d, tmp_dc, 0, 0, d, d, bf);
+        SelectObject(tmp_dc, old);
+        DeleteObject(dib as HGDIOBJ);
+    }
+    DeleteDC(tmp_dc);
+}
+
+unsafe fn draw_card_shadow(dc: HDC, r: &RECT, rad: i32) {
+    let sr = RECT {
+        left: r.left - 2,
+        top: r.top + 6,
+        right: r.right + 2,
+        bottom: r.bottom + 8,
+    };
+    draw_glass_card(dc, &sr, rad + 2, 0, 0, 0, 48, 0x00000000);
 }
 
 fn weekday_full(wd: u16) -> &'static str {
@@ -289,6 +346,7 @@ pub unsafe fn paint_desktop(dc: HDC, scr_w: i32, scr_h: i32) {
     };
 
     // ─── 1. Clock Widget (Blueprint 156x156 Liquid Glass card) ───────────────
+    draw_card_shadow(dc, &clock_r, 22);
     draw_glass_card(dc, &clock_r, 22, 34, 34, 42, 180, 0x00FFFFFF);
     let f_loc = make_font(11, 600, "Segoe UI Variable Text");
     let f_time = make_font(38, 600, "Segoe UI Variable Display");
@@ -328,6 +386,7 @@ pub unsafe fn paint_desktop(dc: HDC, scr_w: i32, scr_h: i32) {
     DeleteObject(f_sub as HGDIOBJ);
 
     // ─── 2. Weather Widget (Blueprint 156x156 Liquid Glass card) ─────────────
+    draw_card_shadow(dc, &wx_r, 22);
     draw_glass_card(dc, &wx_r, 22, 32, 74, 134, 186, 0x00FFFFFF);
     let wdata = weather_store().lock().unwrap().clone();
     let f_city = make_font(12, 600, "Segoe UI Variable Text");
@@ -392,6 +451,7 @@ pub unsafe fn paint_desktop(dc: HDC, scr_w: i32, scr_h: i32) {
     DeleteObject(f_ic as HGDIOBJ);
 
     // ─── 3. Calendar Widget (Blueprint Wide 326px Liquid Glass card) ─────────
+    draw_card_shadow(dc, &cal_r, 22);
     draw_glass_card(dc, &cal_r, 22, 34, 34, 42, 180, 0x00FFFFFF);
     let f_wd = make_font(11, 700, "Segoe UI Variable Text");
     let f_day_big = make_font(40, 600, "Segoe UI Variable Display");
