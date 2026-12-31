@@ -301,13 +301,13 @@ pub unsafe fn paint(st: &mut AppState) {
     let th = crate::theme::current();
     let _rc_pal = crate::theme::rim_colors();
 
-    // Translucent frosted glass background
+    // Authentic macOS Sonoma translucent frosted glass menu bar
     let bg_tint = if th.light {
-        (244u8, 246u8, 250u8)
+        (246u8, 247u8, 250u8)
     } else {
-        (20u8, 22u8, 28u8)
+        (22u8, 24u8, 30u8)
     };
-    let alpha = if th.light { 0.80 } else { 0.72 };
+    let alpha = if th.light { 0.78 } else { 0.64 };
     st.menubar.backdrop_age = st.menubar.backdrop_age.saturating_add(1);
     if st.menubar.backdrop.is_none() || st.menubar.backdrop_age > 30 {
         st.menubar.backdrop = crate::canvas::capture_blurred(0, 0, w, h, 14);
@@ -322,7 +322,8 @@ pub unsafe fn paint(st: &mut AppState) {
             rgb(bg_tint.0, bg_tint.1, bg_tint.2),
         );
     }
-    canvas.blend_hline(0, w, h - 1, rgb(255, 255, 255), if th.light { 0.32 } else { 0.14 });
+    canvas.blend_hline(0, w, 0, rgb(255, 255, 255), if th.light { 0.40 } else { 0.12 });
+    canvas.blend_hline(0, w, h - 1, if th.light { rgb(0, 0, 0) } else { rgb(255, 255, 255) }, if th.light { 0.10 } else { 0.16 });
 
     let f_logo = make_font(14, 700, "Segoe UI Variable Display");
     let f_bold = make_font(13, 700, "Segoe UI Variable Text");
@@ -351,9 +352,9 @@ pub unsafe fn paint(st: &mut AppState) {
     );
     for (id, lbl, mr) in menu_rects(&st.menubar.active_app) {
         if st.menubar.hover == id {
-            canvas.blend_round_rect(&mr, 5, hov_fill, hov_a);
+            canvas.blend_round_rect(&mr, 6, hov_fill, hov_a);
         }
-        draw_txt(canvas.dc, lbl, &mr, f_ui, th.text_secondary, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        draw_txt(canvas.dc, lbl, &mr, f_ui, th.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     }
 
     // Right: Wi-Fi, Control Center (sliders), Spotlight, macOS Clock

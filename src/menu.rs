@@ -17,7 +17,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::theme::{self, Theme};
-use crate::util::wide;
+use crate::util::{rgb, wide};
 
 const ROW_H: i32 = 34;
 const SEP_H: i32 = 9;
@@ -314,13 +314,23 @@ unsafe fn paint_level(hwnd: HWND) {
                         right: w - PAD,
                         bottom: y + ROW_H - 2,
                     };
+                    let mac_mode = crate::state::try_with_state(|st| st.menubar_mode).unwrap_or(false);
                     let hov = lv.hover == i as i32 && !it.disabled;
                     if hov {
-                        round_fill(mem, &row, 6, th.panel_item_hover);
+                        let hfill = if mac_mode { rgb(10, 132, 255) } else { th.panel_item_hover };
+                        round_fill(mem, &row, 6, hfill);
                     }
-                    let fg = if it.disabled { th.text_dim } else { th.text };
+                    let fg = if it.disabled {
+                        th.text_dim
+                    } else if hov && mac_mode {
+                        rgb(255, 255, 255)
+                    } else {
+                        th.text
+                    };
                     let ic_col = if it.disabled {
                         th.text_dim
+                    } else if hov && mac_mode {
+                        rgb(255, 255, 255)
                     } else if it.checked {
                         th.accent
                     } else {
@@ -507,7 +517,12 @@ unsafe fn create_popup_window(
         &round_pref as *const u32 as *const _,
         std::mem::size_of::<u32>() as u32,
     );
-    let bcol: u32 = crate::theme::rim_colors().dwm_border;
+    let mac_mode = crate::state::try_with_state(|st| st.menubar_mode).unwrap_or(false);
+    let bcol: u32 = if mac_mode {
+        rgb(86, 88, 96)
+    } else {
+        crate::theme::rim_colors().dwm_border
+    };
     let _ = DwmSetWindowAttribute(
         hwnd,
         34,

@@ -1525,13 +1525,21 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             canvas.stroke_round_rect_aa(isl, px(20), if is_h { rc_pal.rim_hover } else { rc_pal.rim }, if is_h { hov_rim_a } else { base_rim_a });
         }
     } else if dock_mode && menubar_mode {
-        // Authentic macOS Big Sur / Sonoma Dock: pure cool-white translucent
-        // frosted glass capsule with a razor-thin white optical rim.
-        let ice = rgb(245, 247, 255);
-        let sheen_a = if th.light { 0.48 } else { 0.18 };
-        canvas.blend_round_rect(&dock_pill, px(18), ice, sheen_a);
-        let rim_a = if th.light { 0.55 } else { 0.28 };
-        canvas.stroke_round_rect_aa(&dock_pill, px(18), rgb(255, 255, 255), rim_a);
+        // Authentic macOS Big Sur / Sonoma Dock: translucent frosted glass
+        // capsule with dual-layer optical rim and crisp inner top highlight.
+        let tint = if th.light { rgb(245, 247, 255) } else { rgb(36, 38, 46) };
+        let sheen_a = if th.light { 0.56 } else { 0.54 };
+        canvas.blend_round_rect(&dock_pill, px(20), tint, sheen_a);
+        // Subtle inner white top specular glow
+        canvas.blend_hline(
+            dock_pill.left + px(20),
+            dock_pill.right - px(20),
+            dock_pill.top + px(1),
+            rgb(255, 255, 255),
+            if th.light { 0.72 } else { 0.24 },
+        );
+        let rim_a = if th.light { 0.60 } else { 0.28 };
+        canvas.stroke_round_rect_aa(&dock_pill, px(20), rgb(255, 255, 255), rim_a);
         // Subtle vertical divider after Launchpad / Start button.
         let div_x = st.bars[index].start_rect.right + px(2);
         if div_x > dock_pill.left + px(12) && div_x < dock_pill.right - px(12) {
@@ -1539,8 +1547,8 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 div_x,
                 dock_pill.top + px(10),
                 dock_pill.bottom - px(10),
-                rgb(255, 255, 255),
-                if th.light { 0.40 } else { 0.22 },
+                if th.light { rgb(0, 0, 0) } else { rgb(255, 255, 255) },
+                if th.light { 0.14 } else { 0.20 },
             );
         }
     } else if dock_mode {
@@ -1829,20 +1837,26 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                     1.0,
                 );
             } else if dock_mode {
-                let dot_w = if entry.focused { px(6) } else { px(4) };
-                let dot_h = px(4).max(3);
+                let dot_d = if menubar_mode { px(4).max(4) } else if entry.focused { px(6) } else { px(4) };
                 let dot_y = dock_pill.bottom - px(5);
-                let dot_col = if entry.focused { th.accent_highlight } else { th.indicator_dim };
+                let dot_col = if menubar_mode {
+                    if th.light { rgb(40, 40, 46) } else { rgb(235, 238, 245) }
+                } else if entry.focused {
+                    th.accent_highlight
+                } else {
+                    th.indicator_dim
+                };
+                let dot_a = if menubar_mode && !entry.focused { 0.62 } else { 1.0 };
                 canvas.blend_round_rect(
                     &RECT {
-                        left: cx - dot_w / 2,
-                        top: dot_y - dot_h / 2,
-                        right: cx + dot_w / 2,
-                        bottom: dot_y + dot_h / 2,
+                        left: cx - dot_d / 2,
+                        top: dot_y - dot_d / 2,
+                        right: cx + dot_d / 2,
+                        bottom: dot_y + dot_d / 2,
                     },
-                    dot_h,
+                    dot_d,
                     dot_col,
-                    1.0,
+                    dot_a,
                 );
             } else {
                 let (w, color) = if entry.focused {
@@ -2169,7 +2183,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     if island_mode {
         canvas.apply_multi_pill_mask(&[left_island, dock_pill, right_island], px(20), 255);
     } else if dock_mode && menubar_mode {
-        canvas.apply_pill_mask(&dock_pill, px(18), 255);
+        canvas.apply_pill_mask(&dock_pill, px(20), 255);
     } else if dock_mode {
         canvas.apply_pill_mask(&dock_pill, px(16), 255);
     } else {
