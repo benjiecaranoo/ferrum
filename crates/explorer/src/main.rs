@@ -366,23 +366,23 @@ unsafe fn is_dark_theme() -> bool {
 
 fn palette_for(dark: bool) -> Palette {
     if dark {
-        // Lumina 11 Refractive Crystal Glass Explorer palette
+        // Lumina 11 Refractive Obsidian Glass Explorer palette (matches reference)
         Palette {
-            bg: rgb(18, 22, 32),        // spec glass_base #121620
-            surface: rgb(24, 30, 44),   // spec glass_elevated #181E2C
-            chrome: rgb(14, 18, 27),    // seamless titlebar chrome
-            cmdbar: rgb(20, 25, 37),    // frosted breadcrumb toolbar
-            row_alt: rgb(20, 25, 37),   // subtle alternating row
-            row_hov: rgb(32, 40, 58),   // soft glass hover
-            row_sel: rgb(28, 52, 86),   // #60A5FA selection tint
-            border: rgb(46, 56, 78),    // crisp specular hairline
+            bg: rgb(25, 31, 46),        // luminous slate-obsidian main canvas
+            surface: rgb(35, 43, 62),   // frosted floating glass cards
+            chrome: rgb(18, 23, 35),    // darker inset sidebar & titlebar
+            cmdbar: rgb(22, 28, 42),    // subtle toolbar strip
+            row_alt: rgb(28, 35, 51),   // subtle alternating row
+            row_hov: rgb(44, 54, 76),   // soft glass hover
+            row_sel: rgb(34, 58, 92),   // #60A5FA selection tint
+            border: rgb(58, 70, 96),    // crisp specular hairline
             text: rgb(248, 250, 252),   // #F8FAFC primary text
-            dim: rgb(173, 183, 198),    // spec secondary text
+            dim: rgb(164, 176, 196),    // spec secondary text
             accent: rgb(96, 165, 250),  // #60A5FA spec accent.primary
-            accent_bg: rgb(24, 48, 80), // soft #60A5FA pill
+            accent_bg: rgb(30, 52, 84), // soft #60A5FA pill
             danger: rgb(239, 68, 68),   // spec close red
             folder: rgb(251, 191, 36),  // warm amber folder hue
-            bar_bg: rgb(30, 38, 56),    // inset track/bar bg
+            bar_bg: rgb(38, 48, 70),    // inset track/bar bg
         }
     } else {
         // Lumina 11 Arctic Pearl (Light)
@@ -1484,6 +1484,8 @@ unsafe fn apply_theme(hwnd: HWND) {
         &corner_pref as *const i32 as *const core::ffi::c_void,
         4,
     );
+    // Subtle translucent glass finish so the Sapphire Aurora wallpaper softly glows through
+    let _ = SetLayeredWindowAttributes(hwnd, 0, if dark { 238 } else { 244 }, LWA_ALPHA);
 }
 
 unsafe fn copy_text_to_clipboard(text: &str) {
@@ -1703,22 +1705,17 @@ unsafe fn apply_snap_zone(hwnd: HWND, zone_idx: usize) {
 fn nav_rects(w: i32) -> (RECT, RECT, RECT, RECT, RECT, RECT) {
     let t = TITLE_H + TAB_BAR_H + 6;
     let b = TITLE_H + TAB_BAR_H + NAV_BAR_H - 6;
-    let search_w = 220.min((w / 4).max(140));
-    let r_search = RECT {
-        left: w - search_w - 10,
-        top: t,
-        right: w - 10,
-        bottom: b,
-    };
+    let base_x = SIDEBAR_W + 14;
+    let r_search = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     (
-        RECT { left: 10, top: t, right: 38, bottom: b },
-        RECT { left: 42, top: t, right: 70, bottom: b },
-        RECT { left: 74, top: t, right: 102, bottom: b },
-        RECT { left: 106, top: t, right: 134, bottom: b },
+        RECT { left: base_x, top: t, right: base_x + 28, bottom: b },
+        RECT { left: base_x + 32, top: t, right: base_x + 60, bottom: b },
+        RECT { left: base_x + 64, top: t, right: base_x + 92, bottom: b },
+        RECT { left: base_x + 96, top: t, right: base_x + 124, bottom: b },
         RECT {
-            left: 144,
+            left: base_x + 134,
             top: t,
-            right: (r_search.left - 8).max(240),
+            right: (w - 14).max(base_x + 220),
             bottom: b,
         },
         r_search,
@@ -1751,9 +1748,9 @@ fn get_thumb_cached(path: &Path, icon_key: &str) -> Option<ThumbEntry> {
 }
 
 fn cmd_rects(w: i32, view: ViewMode, show_hidden: bool) -> Vec<(RECT, String, i32)> {
-    let t = TITLE_H + TAB_BAR_H + NAV_BAR_H + 6;
-    let b = TITLE_H + TAB_BAR_H + NAV_BAR_H + CMD_BAR_H - 6;
-    let mut x = 12;
+    let t = TITLE_H + TAB_BAR_H + NAV_BAR_H + 5;
+    let b = TITLE_H + TAB_BAR_H + NAV_BAR_H + CMD_BAR_H - 5;
+    let mut x = SIDEBAR_W + 14;
     let view_lbl = if view == ViewMode::Details {
         "Cards"
     } else {
@@ -1846,33 +1843,34 @@ fn crumb_rects(path_r: &RECT, loc: &Location) -> Vec<(RECT, String, Location)> {
 }
 
 fn tab_rects(w: i32, count: usize) -> (Vec<(RECT, RECT)>, RECT) {
-    let max_avail = (w - 56).max(120);
-    let tw = (max_avail / count.max(1) as i32).clamp(110, 220);
+    let base_x = SIDEBAR_W + 14;
+    let max_avail = (w - base_x - 48).max(120);
+    let tw = (max_avail / count.max(1) as i32).clamp(110, 200);
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
-        let l = 10 + i as i32 * (tw + 4);
+        let l = base_x + i as i32 * (tw + 6);
         let r = l + tw;
         out.push((
             RECT {
                 left: l,
-                top: TITLE_H + 4,
+                top: TITLE_H + 6,
                 right: r,
                 bottom: TITLE_H + TAB_BAR_H,
             },
             RECT {
                 left: r - 24,
-                top: TITLE_H + 9,
+                top: TITLE_H + 10,
                 right: r - 6,
-                bottom: TITLE_H + TAB_BAR_H - 6,
+                bottom: TITLE_H + TAB_BAR_H - 5,
             },
         ));
     }
-    let pl = 10 + count as i32 * (tw + 4) + 2;
+    let pl = base_x + count as i32 * (tw + 6) + 2;
     (
         out,
         RECT {
             left: pl,
-            top: TITLE_H + 6,
+            top: TITLE_H + 8,
             right: pl + 28,
             bottom: TITLE_H + TAB_BAR_H - 4,
         },
@@ -1880,7 +1878,7 @@ fn tab_rects(w: i32, count: usize) -> (Vec<(RECT, RECT)>, RECT) {
 }
 
 fn side_rect(i: usize) -> RECT {
-    let top = TITLE_H + TAB_BAR_H + NAV_BAR_H + CMD_BAR_H + 10 + i as i32 * 30;
+    let top = TITLE_H + 14 + i as i32 * 32;
     RECT {
         left: 10,
         top,
@@ -1974,27 +1972,27 @@ fn item_rect(w: i32, h: i32, view: ViewMode, scroll: i32, fidx: usize) -> Option
 }
 
 fn home_qa_rect(w: i32, idx: usize) -> RECT {
-    let cols = 3;
-    let cw = ((w - SIDEBAR_W - 56) / cols).clamp(140, 250);
-    let gap = 12;
+    let cols = 2;
+    let gap = 14;
+    let cw = ((w - SIDEBAR_W - 44 - gap * (cols - 1)) / cols).clamp(180, 340);
     let r = (idx / cols as usize) as i32;
     let c = (idx % cols as usize) as i32;
-    let top = TITLE_H + TAB_BAR_H + NAV_BAR_H + CMD_BAR_H + 46 + r * 72;
+    let top = TITLE_H + TAB_BAR_H + NAV_BAR_H + CMD_BAR_H + 46 + r * 78;
     let left = SIDEBAR_W + 20 + c * (cw + gap);
     RECT {
         left,
         top,
         right: left + cw,
-        bottom: top + 60,
+        bottom: top + 66,
     }
 }
 
 fn home_drv_rect(w: i32, qa_count: usize, idx: usize) -> RECT {
-    let qa_rows = ((qa_count + 2) / 3) as i32;
-    let base_y = TITLE_H + TAB_BAR_H + NAV_BAR_H + CMD_BAR_H + 46 + qa_rows * 72 + 42;
+    let qa_rows = ((qa_count + 1) / 2) as i32;
+    let base_y = TITLE_H + TAB_BAR_H + NAV_BAR_H + CMD_BAR_H + 46 + qa_rows * 78 + 42;
     let cols = 2;
-    let cw = ((w - SIDEBAR_W - 52) / cols).clamp(190, 330);
     let gap = 14;
+    let cw = ((w - SIDEBAR_W - 44 - gap * (cols - 1)) / cols).clamp(190, 340);
     let r = (idx / cols as usize) as i32;
     let c = (idx % cols as usize) as i32;
     let top = base_y + r * 78;
@@ -2056,6 +2054,14 @@ fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
         }
         if pt_in(&r_search, x, y) {
             return HIT_TITLE_SEARCH;
+        }
+        return HIT_NONE;
+    }
+    if x < SIDEBAR_W && y < h - STATUS_H {
+        for i in 0..side_count {
+            if pt_in(&side_rect(i), x, y) {
+                return HIT_SIDE_BASE - i as i32;
+            }
         }
         return HIT_NONE;
     }
@@ -2624,59 +2630,33 @@ unsafe fn paint(hwnd: HWND) {
             );
         }
 
-        // Chrome backgrounds below titlebar
-        let cbr = CreateSolidBrush(pal.chrome);
-        FillRect(
-            mem,
-            &RECT {
-                left: 0,
-                top: TITLE_H,
-                right: w,
-                bottom: TITLE_H + TAB_BAR_H,
-            },
-            cbr,
-        );
-        DeleteObject(cbr as HGDIOBJ);
-
-        let nbr = CreateSolidBrush(pal.surface);
-        FillRect(
-            mem,
-            &RECT {
-                left: 0,
-                top: TITLE_H + TAB_BAR_H,
-                right: w,
-                bottom: TITLE_H + TAB_BAR_H + NAV_BAR_H,
-            },
-            nbr,
-        );
-        DeleteObject(nbr as HGDIOBJ);
-
-        let cmbr = CreateSolidBrush(pal.cmdbar);
-        FillRect(
-            mem,
-            &RECT {
-                left: 0,
-                top: TITLE_H + TAB_BAR_H + NAV_BAR_H,
-                right: w,
-                bottom: TITLE_H + TAB_BAR_H + NAV_BAR_H + CMD_BAR_H,
-            },
-            cmbr,
-        );
-        DeleteObject(cmbr as HGDIOBJ);
-
-        // Inset darker translucent sidebar background
+        // Full-height darker translucent inset sidebar (starts right below TITLE_H)
         let sbr = CreateSolidBrush(pal.chrome);
         FillRect(
             mem,
             &RECT {
                 left: 0,
-                top: TITLE_H + TAB_BAR_H + NAV_BAR_H + CMD_BAR_H,
+                top: TITLE_H,
                 right: SIDEBAR_W,
                 bottom: h - STATUS_H,
             },
             sbr,
         );
         DeleteObject(sbr as HGDIOBJ);
+
+        // Right-pane toolbar strip background (subtle, clean, no duplicate chrome over sidebar)
+        let cmbr = CreateSolidBrush(pal.cmdbar);
+        FillRect(
+            mem,
+            &RECT {
+                left: SIDEBAR_W,
+                top: TITLE_H + TAB_BAR_H,
+                right: w,
+                bottom: TITLE_H + TAB_BAR_H + NAV_BAR_H + CMD_BAR_H,
+            },
+            cmbr,
+        );
+        DeleteObject(cmbr as HGDIOBJ);
 
         // Tabs
         let (trs, plus_r) = tab_rects(w, s.tabs.len());
@@ -2864,62 +2844,64 @@ unsafe fn paint(hwnd: HWND) {
             }
         }
 
-        // Search box
-        let search_val = s
-            .tabs
-            .get(s.active_tab)
-            .map(|t| t.search.as_str())
-            .unwrap_or("");
-        let s_owned;
-        let s_txt = if s.focus == FocusMode::Search {
-            s_owned = format!("{}|", search_val);
-            &s_owned
-        } else if search_val.is_empty() {
-            "Search folder"
-        } else {
-            search_val
-        };
-        round_rect_fill(
-            mem,
-            &rs,
-            6,
-            pal.surface,
-            if s.focus == FocusMode::Search {
-                Some(pal.accent)
+        // Search box (skip if empty rect — search lives in the Glass Titlebar)
+        if rs.right > rs.left {
+            let search_val = s
+                .tabs
+                .get(s.active_tab)
+                .map(|t| t.search.as_str())
+                .unwrap_or("");
+            let s_owned;
+            let s_txt = if s.focus == FocusMode::Search {
+                s_owned = format!("{}|", search_val);
+                &s_owned
+            } else if search_val.is_empty() {
+                "Search folder"
             } else {
-                None
-            },
-        );
-        draw_text(
-            mem,
-            "\u{E721}",
-            &RECT {
-                left: rs.left + 8,
-                top: rs.top,
-                right: rs.left + 26,
-                bottom: rs.bottom,
-            },
-            f_icon,
-            pal.dim,
-            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
-        );
-        draw_text(
-            mem,
-            s_txt,
-            &RECT {
-                left: rs.left + 28,
-                top: rs.top,
-                right: rs.right - 10,
-                bottom: rs.bottom,
-            },
-            f_ui,
-            if search_val.is_empty() && s.focus != FocusMode::Search {
-                pal.dim
-            } else {
-                pal.text
-            },
-            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
-        );
+                search_val
+            };
+            round_rect_fill(
+                mem,
+                &rs,
+                6,
+                pal.surface,
+                if s.focus == FocusMode::Search {
+                    Some(pal.accent)
+                } else {
+                    None
+                },
+            );
+            draw_text(
+                mem,
+                "\u{E721}",
+                &RECT {
+                    left: rs.left + 8,
+                    top: rs.top,
+                    right: rs.left + 26,
+                    bottom: rs.bottom,
+                },
+                f_icon,
+                pal.dim,
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+            );
+            draw_text(
+                mem,
+                s_txt,
+                &RECT {
+                    left: rs.left + 28,
+                    top: rs.top,
+                    right: rs.right - 10,
+                    bottom: rs.bottom,
+                },
+                f_ui,
+                if search_val.is_empty() && s.focus != FocusMode::Search {
+                    pal.dim
+                } else {
+                    pal.text
+                },
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+            );
+        }
 
         // Command bar
         let has_sel = s
@@ -3025,15 +3007,15 @@ unsafe fn paint(hwnd: HWND) {
             }
         }
 
-        // Dividers
+        // Dividers (sidebar runs full height below TITLE_H; horizontal hairlines only in main pane)
         let top_y = TITLE_H + TAB_BAR_H + NAV_BAR_H + CMD_BAR_H;
         let dp = CreatePen(PS_SOLID, 1, pal.border);
         let op = SelectObject(mem, dp as HGDIOBJ);
-        MoveToEx(mem, 0, TITLE_H + TAB_BAR_H + NAV_BAR_H, null_mut());
-        LineTo(mem, w, TITLE_H + TAB_BAR_H + NAV_BAR_H);
-        MoveToEx(mem, 0, top_y, null_mut());
-        LineTo(mem, w, top_y);
+        MoveToEx(mem, SIDEBAR_W, TITLE_H + TAB_BAR_H, null_mut());
+        LineTo(mem, w, TITLE_H + TAB_BAR_H);
         MoveToEx(mem, SIDEBAR_W, top_y, null_mut());
+        LineTo(mem, w, top_y);
+        MoveToEx(mem, SIDEBAR_W, TITLE_H, null_mut());
         LineTo(mem, SIDEBAR_W, h - STATUS_H);
         MoveToEx(mem, 0, h - STATUS_H, null_mut());
         LineTo(mem, w, h - STATUS_H);
@@ -3217,8 +3199,8 @@ unsafe fn paint(hwnd: HWND) {
                     );
                 }
 
-                let qa_rows = ((s.home_qa.len() + 2) / 3) as i32;
-                let drv_hdr_y = top_y + 46 + qa_rows * 72 + 12;
+                let qa_rows = ((s.home_qa.len() + 1) / 2) as i32;
+                let drv_hdr_y = top_y + 46 + qa_rows * 78 + 12;
                 draw_text(
                     mem,
                     "Devices and drives",
@@ -5854,7 +5836,7 @@ fn main() {
         };
         RegisterClassExW(&wc);
         let hwnd = CreateWindowExW(
-            0,
+            WS_EX_LAYERED,
             cls.as_ptr(),
             wide("Glass Explorer — Ferrum Files").as_ptr(),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
