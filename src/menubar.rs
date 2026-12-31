@@ -161,11 +161,12 @@ pub fn update_active_app(st: &mut AppState) -> bool {
     }
 }
 
-fn right_rects(w: i32) -> (RECT, RECT, RECT) {
-    let clock = RECT { left: w - 156, top: 2, right: w - 8, bottom: BAR_H - 2 };
-    let spotlight = RECT { left: w - 190, top: 2, right: w - 160, bottom: BAR_H - 2 };
-    let control = RECT { left: w - 224, top: 2, right: w - 194, bottom: BAR_H - 2 };
-    (control, spotlight, clock)
+fn right_rects(w: i32) -> (RECT, RECT, RECT, RECT) {
+    let clock = RECT { left: w - 154, top: 2, right: w - 8, bottom: BAR_H - 2 };
+    let spotlight = RECT { left: w - 186, top: 2, right: w - 158, bottom: BAR_H - 2 };
+    let control = RECT { left: w - 218, top: 2, right: w - 190, bottom: BAR_H - 2 };
+    let wifi = RECT { left: w - 250, top: 2, right: w - 222, bottom: BAR_H - 2 };
+    (wifi, control, spotlight, clock)
 }
 
 fn hit_test(w: i32, x: i32, y: i32) -> i32 {
@@ -175,14 +176,14 @@ fn hit_test(w: i32, x: i32, y: i32) -> i32 {
     if x >= 6 && x < 42 {
         return HOV_LOGO;
     }
-    let (control, spotlight, clock) = right_rects(w);
+    let (wifi, control, spotlight, clock) = right_rects(w);
     if x >= clock.left && x < clock.right {
         return HOV_CLOCK;
     }
     if x >= spotlight.left && x < spotlight.right {
         return HOV_SPOTLIGHT;
     }
-    if x >= control.left && x < control.right {
+    if (x >= control.left && x < control.right) || (x >= wifi.left && x < wifi.right) {
         return HOV_CONTROL;
     }
     HOV_NONE
@@ -318,12 +319,14 @@ pub unsafe fn paint(st: &AppState) {
         mx += mw + 4;
     }
 
-    // Right: Control Center, Spotlight, macOS Clock
-    let (control, spotlight, clock) = right_rects(w);
+    // Right: Wi-Fi, Control Center (sliders), Spotlight, macOS Clock
+    let (wifi, control, spotlight, clock) = right_rects(w);
+    draw_txt(canvas.dc, "\u{E701}", &wifi, f_ic, th.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+
     if st.menubar.hover == HOV_CONTROL {
         canvas.blend_round_rect(&control, 5, hov_fill, hov_a);
     }
-    draw_txt(canvas.dc, "\u{E713}", &control, f_ic, th.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+    draw_txt(canvas.dc, "\u{E9E9}", &control, f_ic, th.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 
     if st.menubar.hover == HOV_SPOTLIGHT {
         canvas.blend_round_rect(&spotlight, 5, hov_fill, hov_a);

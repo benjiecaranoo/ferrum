@@ -397,6 +397,7 @@ pub fn layout(
     show_widgets: bool,
     dock_mode: bool,
     island_mode: bool,
+    menubar_mode: bool,
 ) -> RECT {
     let scale = bar.scale;
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
@@ -479,6 +480,41 @@ pub fn layout(
         bar.clock_rect = RECT { left: rx, top: 0, right: rx + clock_w, bottom: height };
 
         return RECT { left: cx0, top: px(1), right: cx0 + center_w, bottom: height - px(3) };
+    }
+
+    if dock_mode && menubar_mode {
+        // Pure minimal macOS Big Sur / Sonoma Dock: ONLY [Start | App Icons]
+        // centered inside a sleek floating glass pill (clock/tray/Control Center
+        // live cleanly in the Top Menu Bar!).
+        let pad_x = px(10);
+        let apps_w = bar.entries.len() as i32 * px(ENTRY_WIDTH);
+        let dock_w = (pad_x * 2 + px(START_BUTTON) + apps_w).min(width - px(16));
+        let dock_left = ((width - dock_w) / 2).max(px(8));
+        let dock_pill = RECT {
+            left: dock_left,
+            top: px(1),
+            right: dock_left + dock_w,
+            bottom: height - px(3),
+        };
+        bar.search_rect = empty;
+        bar.taskview_rect = empty;
+        bar.widgets_rect = empty;
+        bar.chevron_rect = empty;
+        bar.inline_rects.clear();
+        bar.quick_rect = empty;
+        bar.clock_rect = empty;
+        bar.bell_rect = empty;
+        bar.desktop_rect = empty;
+
+        let mut x = dock_pill.left + pad_x;
+        bar.start_rect = RECT { left: x, top: 0, right: x + px(START_BUTTON), bottom: height };
+        x += px(START_BUTTON);
+        bar.entry_rects.clear();
+        for _ in &bar.entries {
+            bar.entry_rects.push(RECT { left: x, top: 0, right: x + px(ENTRY_WIDTH), bottom: height });
+            x += px(ENTRY_WIDTH);
+        }
+        return dock_pill;
     }
 
     if dock_mode {
@@ -1371,6 +1407,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     let show_widgets = st.show_widgets;
     let dock_mode = st.dock_mode;
     let island_mode = st.island_mode;
+    let menubar_mode = st.menubar_mode;
     let dock_pill = layout(
         &mut st.bars[index],
         width,
@@ -1382,6 +1419,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         show_widgets,
         dock_mode,
         island_mode,
+        menubar_mode,
     );
     let scale = st.bars[index].scale;
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
