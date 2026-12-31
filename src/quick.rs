@@ -1882,7 +1882,7 @@ unsafe fn draw_slider(
         );
     }
 
-    let aether = crate::state::try_with_state(|st| st.menubar_mode).unwrap_or(false);
+    let aether = crate::theme::is_aether_active();
     let tk = crate::macwidgets::tokens();
     let eff_accent = if aether { rgb(tk.accent_rgb.0, tk.accent_rgb.1, tk.accent_rgb.2) } else { accent };
     let track_r = if aether {

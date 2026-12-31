@@ -160,9 +160,25 @@ fn cell() -> &'static Mutex<Theme> {
     THEME.get_or_init(|| Mutex::new(Theme::build(false, rgb(0, 120, 212), false)))
 }
 
+static AETHER_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_aether_active(on: bool) {
+    AETHER_ACTIVE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn is_aether_active() -> bool {
+    AETHER_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The palette currently in effect.
 pub fn current() -> Theme {
-    *cell().lock().unwrap_or_else(|e| e.into_inner())
+    let base = *cell().lock().unwrap_or_else(|e| e.into_inner());
+    if is_aether_active() {
+        let tk = crate::macwidgets::tokens();
+        let acc = rgb(tk.accent_rgb.0, tk.accent_rgb.1, tk.accent_rgb.2);
+        return Theme::build(tk.light, acc, false);
+    }
+    base
 }
 
 unsafe fn read_dword(subkey: &str, name: &str) -> Option<u32> {
@@ -266,6 +282,23 @@ pub fn set_rim_preset(preset: &str) {
 }
 
 pub fn rim_colors() -> RimColors {
+    if is_aether_active() {
+        let tk = crate::macwidgets::tokens();
+        let bcol = if tk.light {
+            rgb(203, 213, 225)
+        } else if crate::macwidgets::material() == crate::macwidgets::Material::Cyber {
+            rgb(36, 98, 78)
+        } else {
+            rgb(56, 60, 72)
+        };
+        let acc = rgb(tk.accent_rgb.0, tk.accent_rgb.1, tk.accent_rgb.2);
+        return RimColors {
+            rim: rgb(tk.border_rgb.0, tk.border_rgb.1, tk.border_rgb.2),
+            rim_hover: acc,
+            sheen: rgb(255, 255, 255),
+            dwm_border: bcol,
+        };
+    }
     match read_rim_preset().as_str() {
         "ice" => RimColors {
             rim: rgb(218, 230, 248),

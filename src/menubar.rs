@@ -222,6 +222,7 @@ pub fn set_visible(st: &mut AppState, show: bool) {
         return;
     }
     st.menubar.visible = show;
+    crate::theme::set_aether_active(show);
     unsafe {
         if show {
             let sx = GetSystemMetrics(SM_CXSCREEN).max(640);
