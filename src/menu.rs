@@ -467,12 +467,14 @@ unsafe fn create_popup_window(
         let mut anchor_y = y;
         if !parent.is_null() {
             let mut prc: RECT = std::mem::zeroed();
-            if GetWindowRect(parent, &mut prc) != 0
-                && (prc.bottom - prc.top) <= 80
-                && prc.top > 0
-                && y >= prc.top
-            {
-                anchor_y = prc.top;
+            if GetWindowRect(parent, &mut prc) != 0 && prc.top > 0 && y >= prc.top {
+                if (prc.bottom - prc.top) <= 80 {
+                    anchor_y = prc.top;
+                } else if y > prc.bottom - 64 {
+                    // Start Menu footer: sit cleanly above the footer so the
+                    // Power / Profile button remains visible underneath.
+                    anchor_y = prc.bottom - 64;
+                }
             }
         }
         (anchor_y - h - 8).clamp(6, (scr_h - h - 6).max(6))
