@@ -180,17 +180,17 @@ fn measure_text_px(text: &str, bold: bool) -> i32 {
 
 fn left_layout(active_app: &str) -> (RECT, RECT, RECT, [(i32, &'static str, RECT); 6]) {
     let lx = PILL_PAD_X;
-    let logo_r = RECT { left: lx + 6, top: PILL_TOP + 3, right: lx + 34, bottom: PILL_TOP + PILL_H - 3 };
+    let logo_r = RECT { left: lx + 6, top: PILL_TOP + 4, right: lx + 34, bottom: PILL_TOP + PILL_H - 4 };
     let app_w = measure_text_px(active_app, true).clamp(36, 150);
-    let app_r = RECT { left: logo_r.right + 4, top: PILL_TOP + 3, right: logo_r.right + 4 + app_w + 10, bottom: PILL_TOP + PILL_H - 3 };
-    let mut mx = app_r.right + 4;
+    let app_r = RECT { left: logo_r.right + 2, top: PILL_TOP + 4, right: logo_r.right + 2 + app_w + 14, bottom: PILL_TOP + PILL_H - 4 };
+    let mut mx = app_r.right + 2;
     let mut items = [(0, "", RECT { left: 0, top: 0, right: 0, bottom: 0 }); 6];
     for (idx, (id, lbl)) in MENU_ITEMS.iter().enumerate() {
         let mw = measure_text_px(lbl, false) + 16;
-        items[idx] = (*id, *lbl, RECT { left: mx, top: PILL_TOP + 3, right: mx + mw, bottom: PILL_TOP + PILL_H - 3 });
-        mx += mw + 1;
+        items[idx] = (*id, *lbl, RECT { left: mx, top: PILL_TOP + 4, right: mx + mw, bottom: PILL_TOP + PILL_H - 4 });
+        mx += mw;
     }
-    let island = RECT { left: lx, top: PILL_TOP, right: mx + 6, bottom: PILL_TOP + PILL_H };
+    let island = RECT { left: lx, top: PILL_TOP, right: mx + 8, bottom: PILL_TOP + PILL_H };
     (island, logo_r, app_r, items)
 }
 
@@ -198,19 +198,21 @@ fn pulse_rect(w: i32) -> RECT {
     if w < 1180 {
         return RECT { left: 0, top: 0, right: 0, bottom: 0 };
     }
-    let pw = 212;
+    let pw = 224;
     let left = (w - pw) / 2;
     RECT { left, top: PILL_TOP, right: left + pw, bottom: PILL_TOP + PILL_H }
 }
 
 fn right_layout(w: i32) -> (RECT, RECT, RECT, RECT, RECT, RECT, RECT, RECT) {
     let rx = w - PILL_PAD_X;
-    let clock = RECT { left: rx - 148, top: PILL_TOP + 3, right: rx - 6, bottom: PILL_TOP + PILL_H - 3 };
-    let control = RECT { left: clock.left - 30, top: PILL_TOP + 3, right: clock.left - 2, bottom: PILL_TOP + PILL_H - 3 };
-    let spotlight = RECT { left: control.left - 30, top: PILL_TOP + 3, right: control.left - 2, bottom: PILL_TOP + PILL_H - 3 };
-    let wifi = RECT { left: spotlight.left - 30, top: PILL_TOP + 3, right: spotlight.left - 2, bottom: PILL_TOP + PILL_H - 3 };
-    let theme = RECT { left: wifi.left - 30, top: PILL_TOP + 3, right: wifi.left - 2, bottom: PILL_TOP + PILL_H - 3 };
-    let mission = RECT { left: theme.left - 30, top: PILL_TOP + 3, right: theme.left - 2, bottom: PILL_TOP + PILL_H - 3 };
+    let clk = format_mac_clock();
+    let clock_w = (measure_text_px(&clk, false) + 20).clamp(112, 168);
+    let clock = RECT { left: rx - 6 - clock_w, top: PILL_TOP + 4, right: rx - 6, bottom: PILL_TOP + PILL_H - 4 };
+    let control = RECT { left: clock.left - 30, top: PILL_TOP + 4, right: clock.left - 2, bottom: PILL_TOP + PILL_H - 4 };
+    let spotlight = RECT { left: control.left - 30, top: PILL_TOP + 4, right: control.left - 2, bottom: PILL_TOP + PILL_H - 4 };
+    let wifi = RECT { left: spotlight.left - 30, top: PILL_TOP + 4, right: spotlight.left - 2, bottom: PILL_TOP + PILL_H - 4 };
+    let theme = RECT { left: wifi.left - 30, top: PILL_TOP + 4, right: wifi.left - 2, bottom: PILL_TOP + PILL_H - 4 };
+    let mission = RECT { left: theme.left - 30, top: PILL_TOP + 4, right: theme.left - 2, bottom: PILL_TOP + PILL_H - 4 };
     let bp_on = macwidgets::is_blueprint();
     let blueprint = if bp_on {
         RECT { left: mission.left - 88, top: PILL_TOP + 5, right: mission.left - 4, bottom: PILL_TOP + PILL_H - 5 }
@@ -405,30 +407,67 @@ pub unsafe fn paint(st: &mut AppState) {
     let f_clk = make_font(12, 500, ui_font());
     let f_ic = make_font(13, 400, "Segoe Fluent Icons");
 
-    // ─── Left Island: True Hexagon Aether Logo + App Name + Menus ───────────
+    // ─── Left Island: Anti-Aliased SDF Hexagon Emblem + App Name + Menus ────
     if st.menubar.hover == HOV_LOGO {
-        canvas.blend_round_rect(&logo_r, 12, hov_fill, hov_a);
+        canvas.blend_round_rect(&logo_r, 14, hov_fill, hov_a);
     }
     {
         let lx = (logo_r.left + logo_r.right) / 2;
         let ly = (logo_r.top + logo_r.bottom) / 2;
-        let r_hex = 7.5f32;
-        let mut pts = [POINT { x: 0, y: 0 }; 6];
-        for i in 0..6 {
-            let ang = (i as f32) * std::f32::consts::TAU / 6.0 - std::f32::consts::FRAC_PI_2;
-            pts[i] = POINT {
-                x: lx + (ang.cos() * r_hex).round() as i32,
-                y: ly + (ang.sin() * r_hex).round() as i32,
+        let d = 22i32;
+        let tmp_dc = CreateCompatibleDC(canvas.dc);
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: d,
+                biHeight: -d,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..std::mem::zeroed()
+            },
+            bmiColors: [std::mem::zeroed(); 1],
+        };
+        let mut bits: *mut core::ffi::c_void = null_mut();
+        let dib = CreateDIBSection(canvas.dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        if !dib.is_null() && !bits.is_null() {
+            let old = SelectObject(tmp_dc, dib as HGDIOBJ);
+            let px = std::slice::from_raw_parts_mut(bits as *mut u32, (d * d) as usize);
+            let (ar, ag, ab) = (tk.accent_rgb.0 as f32, tk.accent_rgb.1 as f32, tk.accent_rgb.2 as f32);
+            let half = d as f32 * 0.5;
+            let r_hex = 7.4f32;
+            for y in 0..d {
+                let py = y as f32 + 0.5 - half;
+                for x in 0..d {
+                    let qx = (x as f32 + 0.5 - half).abs();
+                    let qy = py.abs();
+                    // Pointy-top regular hexagon SDF
+                    let d_hex = (qx * 0.8660254 + qy * 0.5).max(qx) - r_hex;
+                    let stroke_cov = (1.15 - d_hex.abs()).clamp(0.0, 1.0);
+                    let dist_c = (qx * qx + qy * qy).sqrt();
+                    let dot_cov = (2.8 - dist_c).clamp(0.0, 1.0);
+                    let a = stroke_cov.max(dot_cov);
+                    if a > 0.0 {
+                        px[(y * d + x) as usize] = ((a * 255.0) as u32) << 24
+                            | ((ar * a) as u32) << 16
+                            | ((ag * a) as u32) << 8
+                            | (ab * a) as u32;
+                    } else {
+                        px[(y * d + x) as usize] = 0;
+                    }
+                }
+            }
+            let bf = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
             };
+            AlphaBlend(canvas.dc, lx - d / 2, ly - d / 2, d, d, tmp_dc, 0, 0, d, d, bf);
+            SelectObject(tmp_dc, old);
+            DeleteObject(dib as HGDIOBJ);
         }
-        let hex_pen = CreatePen(PS_SOLID, 2, tk.accent_bgr);
-        let old_p = SelectObject(canvas.dc, hex_pen as HGDIOBJ);
-        let old_b = SelectObject(canvas.dc, GetStockObject(NULL_BRUSH));
-        Polygon(canvas.dc, pts.as_ptr(), 6);
-        SelectObject(canvas.dc, old_b);
-        SelectObject(canvas.dc, old_p);
-        DeleteObject(hex_pen as HGDIOBJ);
-        canvas.blend_round_rect(&RECT { left: lx - 2, top: ly - 2, right: lx + 2, bottom: ly + 2 }, 2, accent_col, 1.0);
+        DeleteDC(tmp_dc);
     }
     draw_txt(canvas.dc, &st.menubar.active_app, &app_r, f_bold, tk.text_1, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS);
     for (id, lbl, mr) in menu_items {
