@@ -448,8 +448,9 @@ pub fn layout(
         // Right Wing:  [Chevron | Inline Tray | Quick Settings | Clock]
         let pad_x = px(12);
         let gap = px(12);
-        let left_w = if show_widgets { px(176) } else { 0 };
-        let center_w = pad_x * 2 + group_width;
+        let div_gap = px(10);
+        let left_w = if show_widgets { px(208) } else { 0 };
+        let center_w = pad_x * 2 + group_width + div_gap;
         let right_w = px(12) * 2 + tray_w;
         bar.desktop_rect = empty;
         bar.bell_rect = empty;
@@ -458,15 +459,15 @@ pub fn layout(
         if show_widgets {
             bar.widgets_rect = RECT {
                 left: px(14),
-                top: px(1),
+                top: px(2),
                 right: px(14) + left_w,
-                bottom: height - px(3),
+                bottom: height - px(4),
             };
         } else {
             bar.widgets_rect = empty;
         }
 
-        // Center dock: [Start Gem | Search pill | Task View | Pinned & Running Apps]
+        // Center dock: [Start Gem | Search pill | Task View | Divider | Pinned & Running Apps]
         let min_cx = if show_widgets { bar.widgets_rect.right + gap } else { px(14) };
         let max_cx = (width - px(14) - right_w - gap - center_w).max(min_cx);
         let cx0 = ((width - center_w) / 2).clamp(min_cx, max_cx);
@@ -485,6 +486,7 @@ pub fn layout(
         } else {
             bar.taskview_rect = empty;
         }
+        cx += div_gap;
         bar.entry_rects.clear();
         for _ in &bar.entries {
             bar.entry_rects.push(RECT { left: cx, top: 0, right: cx + px(ENTRY_WIDTH), bottom: height });
@@ -505,7 +507,7 @@ pub fn layout(
         rx += quick_w;
         bar.clock_rect = RECT { left: rx, top: 0, right: rx + clock_w, bottom: height };
 
-        return RECT { left: cx0, top: px(1), right: cx0 + center_w, bottom: height - px(3) };
+        return RECT { left: cx0, top: px(2), right: cx0 + center_w, bottom: height - px(4) };
     }
 
     if dock_mode && menubar_mode {
@@ -1527,16 +1529,17 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         let b = &st.bars[index];
         RECT {
             left: b.chevron_rect.left - px(12),
-            top: px(1),
+            top: px(2),
             right: (b.clock_rect.right + px(12)).min(width - px(4)),
-            bottom: height - px(3),
+            bottom: height - px(4),
         }
     } else {
         RECT { left: 0, top: 0, right: 0, bottom: 0 }
     };
     if island_mode {
-        // Lumina 11 obsidian glass capsules with crisp white specular top rim
-        let bg_col = rgb(18, 22, 32);
+        // Lumina 11 sleek 12px-radius obsidian glass wings with crisp 360-degree specular rim
+        let bg_col = rgb(20, 25, 38);
+        let rad = px(12);
         let cur_hov = st.bars[index].hover;
         let left_hov = matches!(cur_hov, Hover::Widgets);
         let center_hov = matches!(cur_hov, Hover::Start | Hover::Search | Hover::TaskView | Hover::Entry(_));
@@ -1545,20 +1548,33 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             if isl.right <= isl.left {
                 continue;
             }
-            canvas.blend_round_rect(isl, px(18), bg_col, if is_h { 0.62 } else { 0.50 });
+            canvas.blend_round_rect(isl, rad, bg_col, if is_h { 0.72 } else { 0.62 });
             canvas.blend_hline(
-                isl.left + px(18),
-                isl.right - px(18),
+                isl.left + rad,
+                isl.right - rad,
                 isl.top + px(1),
                 rgb(255, 255, 255),
-                if is_h { 0.34 } else { 0.24 },
+                if is_h { 0.32 } else { 0.24 },
             );
             canvas.stroke_round_rect_aa(
                 isl,
-                px(18),
+                rad,
                 rgb(255, 255, 255),
-                if is_h { 0.28 } else { 0.16 },
+                if is_h { 0.28 } else { 0.18 },
             );
+        }
+        // Subtle 1px vertical divider between Task View and App Icons
+        if let Some(first_app) = st.bars[index].entry_rects.first() {
+            let div_x = first_app.left - px(5);
+            if div_x > dock_pill.left + px(24) && div_x < dock_pill.right - px(24) {
+                canvas.blend_vline(
+                    div_x,
+                    dock_pill.top + px(9),
+                    dock_pill.bottom - px(9),
+                    rgb(255, 255, 255),
+                    0.16,
+                );
+            }
         }
     } else if dock_mode && menubar_mode {
         // AetherOS Floating Dock: synced to active material theme
@@ -1765,13 +1781,13 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         // behind the icon — no outline, no accent wash. The accent shows up
         // only in the running pill underneath.
         if entry.focused && !menubar_mode {
-            let focus_a = if th.light { 0.085 } else { 0.11 };
-            let r = if dock_mode {
+            let focus_a = if th.light { 0.085 } else { 0.12 };
+            let r = if island_mode || dock_mode {
                 RECT {
-                    left: rect.left + px(2),
-                    top: dock_pill.top + px(3),
-                    right: rect.right - px(2),
-                    bottom: dock_pill.bottom - px(3),
+                    left: rect.left + px(3),
+                    top: dock_pill.top + px(4),
+                    right: rect.right - px(3),
+                    bottom: dock_pill.bottom - px(4),
                 }
             } else {
                 RECT {
@@ -1782,6 +1798,9 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 }
             };
             canvas.blend_round_rect(&r, px(8), th.bar_hover, focus_a);
+            if island_mode {
+                canvas.stroke_round_rect_aa(&r, px(8), rgb(255, 255, 255), 0.14);
+            }
         }
 
         if !menubar_mode {
@@ -1966,17 +1985,22 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             right: bar.search_rect.right - pad_x,
             bottom: cy - pill_h / 2 + pill_h,
         };
-        let pill_rad = pill_h / 2;
-        let base_a = if th.light { 0.72 } else { 0.12 };
+        let pill_rad = if island_mode { px(10) } else { pill_h / 2 };
+        let base_a = if th.light { 0.72 } else if island_mode { 0.07 } else { 0.12 };
         let fill_a = base_a + alpha * 0.055 + if search_open { 0.05 } else { 0.0 };
         let pill_color = if th.light {
             rgb(255, 255, 255)
         } else {
             th.bar_hover
         };
-        let rim_a = if th.light { 0.34 } else { 0.32 } + alpha * 0.14;
+        let rim_a = if island_mode { 0.16 + alpha * 0.12 } else if th.light { 0.34 + alpha * 0.14 } else { 0.32 + alpha * 0.14 };
         canvas.blend_round_rect(&pill, pill_rad, pill_color, fill_a.clamp(0.0, 0.90));
-        canvas.stroke_round_rect_aa(&pill, pill_rad, crate::theme::rim_colors().rim, rim_a);
+        canvas.stroke_round_rect_aa(
+            &pill,
+            pill_rad,
+            if island_mode { rgb(255, 255, 255) } else { crate::theme::rim_colors().rim },
+            rim_a,
+        );
 
         // Clean Fluent outline magnifier inside the Search box pill.
         let icon_cx = pill.left + px(18);
@@ -1986,7 +2010,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             icon_cx,
             cy,
             px(14),
-            th.text,
+            if island_mode { rgb(148, 163, 184) } else { th.text },
         );
         let mut tr = RECT {
             left: pill.left + px(32),
@@ -1994,7 +2018,14 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             right: pill.right - px(46),
             bottom: pill.bottom,
         };
-        draw_text(dc, "Search", &mut tr, font, th.text_secondary, false);
+        draw_text(
+            dc,
+            if island_mode { "Search..." } else { "Search" },
+            &mut tr,
+            font,
+            if island_mode { rgb(148, 163, 184) } else { th.text_secondary },
+            false,
+        );
         let mut kr = RECT {
             left: pill.right - px(48),
             top: pill.top,
@@ -2054,18 +2085,24 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             canvas.blend_round_rect(&cloud, px(4), rgb(241, 245, 249), 0.92);
 
             let line1 = if temp_c == "—°" {
-                "28°C Partly Cloudy".to_string()
+                "28°C".to_string()
             } else {
-                format!("{} {}", temp_c, cond)
+                temp_c
             };
-            let line2 = if city == "Local" {
+            let short_cond = if cond.len() > 14 {
+                cond.split_whitespace().take(2).collect::<Vec<_>>().join(" ")
+            } else {
+                cond
+            };
+            let city_lbl = if city == "Local" {
                 "Kananga".to_string()
             } else {
                 city
             };
+            let line2 = format!("{}  |  {}", short_cond, city_lbl);
             let mut r1 = RECT {
                 left: wr.left + px(38),
-                top: wr.top + px(6),
+                top: wr.top + px(5),
                 right: wr.right - px(12),
                 bottom: cy + px(1),
             };
@@ -2073,7 +2110,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 left: wr.left + px(38),
                 top: cy,
                 right: wr.right - px(12),
-                bottom: wr.bottom - px(5),
+                bottom: wr.bottom - px(4),
             };
             draw_text(dc, &line1, &mut r1, font, rgb(248, 250, 252), false);
             draw_text(dc, &line2, &mut r2, font, rgb(148, 163, 184), false);
@@ -2403,7 +2440,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         } else {
             vec![dock_pill, right_island]
         };
-        canvas.apply_multi_pill_mask(&pills, px(18), 255);
+        canvas.apply_multi_pill_mask(&pills, px(12), 255);
     } else if dock_mode && menubar_mode {
         canvas.apply_multi_pill_mask(&[aether_left_cap, dock_pill, aether_right_cap], px(18), 255);
     } else if dock_mode {
