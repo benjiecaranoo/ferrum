@@ -266,7 +266,7 @@ pub unsafe fn paint(st: &AppState) {
         return;
     };
     let th = crate::theme::current();
-    let rc_pal = crate::theme::rim_colors();
+    let _rc_pal = crate::theme::rim_colors();
 
     // Translucent frosted glass background
     let bg_tint = if th.light {
@@ -284,7 +284,7 @@ pub unsafe fn paint(st: &AppState) {
             rgb(bg_tint.0, bg_tint.1, bg_tint.2),
         );
     }
-    canvas.blend_hline(0, w, h - 1, rc_pal.rim, if th.light { 0.30 } else { 0.24 });
+    canvas.blend_hline(0, w, h - 1, rgb(255, 255, 255), if th.light { 0.32 } else { 0.14 });
 
     let f_logo = make_font(14, 700, "Segoe UI Variable Display");
     let f_bold = make_font(13, 700, "Segoe UI Variable Text");
@@ -294,12 +294,12 @@ pub unsafe fn paint(st: &AppState) {
     let hov_fill = if th.light { rgb(0, 0, 0) } else { rgb(255, 255, 255) };
     let hov_a = if th.light { 0.08 } else { 0.14 };
 
-    // Left: Ferrum logo button
+    // Left: sleek crisp white macOS-style emblem
     let logo_r = RECT { left: 8, top: 3, right: 40, bottom: h - 3 };
     if st.menubar.hover == HOV_LOGO {
         canvas.blend_round_rect(&logo_r, 5, hov_fill, hov_a);
     }
-    draw_txt(canvas.dc, "F", &logo_r, f_logo, rc_pal.rim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+    draw_txt(canvas.dc, "\u{E700}", &logo_r, f_ic, th.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 
     // Active app name (bold) + subtle macOS menu hints
     let app_r = RECT { left: 48, top: 0, right: 200, bottom: h };

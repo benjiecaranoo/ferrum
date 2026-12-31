@@ -32,7 +32,7 @@ use crate::util::wide;
 
 const WM_DESK_CHANGED: u32 = WM_APP + 0x71;
 const GRID_PAD_X: i32 = 8;
-const GRID_PAD_Y: i32 = 8;
+const GRID_PAD_Y: i32 = 40; // Keep top icons cleanly below the 28px macOS Menu Bar
 
 const CMD_OPEN: usize = 1;
 const CMD_OPEN_LOC: usize = 2;

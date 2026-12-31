@@ -1516,8 +1516,10 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             canvas.stroke_round_rect_aa(isl, px(20), if is_h { rc_pal.rim_hover } else { rc_pal.rim }, if is_h { hov_rim_a } else { base_rim_a });
         }
     } else if dock_mode {
-        // macOS Floating Dock dynamic rim + subtle vertical divider
+        // macOS Floating Dock dynamic frosted glass sheen + rim + subtle divider
         let rc_pal = crate::theme::rim_colors();
+        let sheen_a = if th.light { 0.14 } else { 0.08 };
+        canvas.blend_round_rect(&dock_pill, px(16), rgb(242, 246, 255), sheen_a);
         let rim_a = if th.light { 0.46 } else { 0.38 };
         canvas.stroke_round_rect_aa(&dock_pill, px(16), rc_pal.rim, rim_a);
         let div_x = st.bars[index].chevron_rect.left - px(7);
