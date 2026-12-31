@@ -442,44 +442,57 @@ pub fn layout(
 
     let tray_w = chev_w + inline_n as i32 * inline_w + quick_w + clock_w;
     if island_mode {
-        let pad_x = px(14);
+        // Lumina 11 Tri-Glass Floating Taskbar:
+        // Left Wing:   [Weather 28°C / City] (opens Widgets)
+        // Center Dock: [Start Gem | Search Ctrl+K | Task View | Apps...]
+        // Right Wing:  [Chevron | Inline Tray | Quick Settings | Clock]
+        let pad_x = px(12);
         let gap = px(12);
-        let left_w = px(10) * 2 + px(START_BUTTON) + search_w + tv_w;
-        let center_w = pad_x * 2 + bar.entries.len() as i32 * px(ENTRY_WIDTH);
+        let left_w = if show_widgets { px(176) } else { 0 };
+        let center_w = pad_x * 2 + group_width;
         let right_w = px(12) * 2 + tray_w;
         bar.desktop_rect = empty;
         bar.bell_rect = empty;
-        bar.widgets_rect = empty;
 
-        // Left island: [Start | Search | Task View]
-        let mut lx = px(12) + px(10);
-        bar.start_rect = RECT { left: lx, top: 0, right: lx + px(START_BUTTON), bottom: height };
-        lx += px(START_BUTTON);
+        // Left wing: Weather widget trigger pill
+        if show_widgets {
+            bar.widgets_rect = RECT {
+                left: px(14),
+                top: px(1),
+                right: px(14) + left_w,
+                bottom: height - px(3),
+            };
+        } else {
+            bar.widgets_rect = empty;
+        }
+
+        // Center dock: [Start Gem | Search pill | Task View | Pinned & Running Apps]
+        let min_cx = if show_widgets { bar.widgets_rect.right + gap } else { px(14) };
+        let max_cx = (width - px(14) - right_w - gap - center_w).max(min_cx);
+        let cx0 = ((width - center_w) / 2).clamp(min_cx, max_cx);
+        let mut cx = cx0 + pad_x;
+        bar.start_rect = RECT { left: cx, top: 0, right: cx + px(START_BUTTON), bottom: height };
+        cx += px(START_BUTTON);
         if search_w > 0 {
-            bar.search_rect = RECT { left: lx, top: 0, right: lx + search_w, bottom: height };
-            lx += search_w;
+            bar.search_rect = RECT { left: cx, top: 0, right: cx + search_w, bottom: height };
+            cx += search_w;
         } else {
             bar.search_rect = empty;
         }
         if tv_w > 0 {
-            bar.taskview_rect = RECT { left: lx, top: 0, right: lx + tv_w, bottom: height };
+            bar.taskview_rect = RECT { left: cx, top: 0, right: cx + tv_w, bottom: height };
+            cx += tv_w;
         } else {
             bar.taskview_rect = empty;
         }
-
-        // Center island: [Pinned & Running Apps]
-        let min_cx = px(12) + left_w + gap;
-        let max_cx = (width - px(12) - right_w - gap - center_w).max(min_cx);
-        let cx0 = ((width - center_w) / 2).clamp(min_cx, max_cx);
-        let mut cx = cx0 + pad_x;
         bar.entry_rects.clear();
         for _ in &bar.entries {
             bar.entry_rects.push(RECT { left: cx, top: 0, right: cx + px(ENTRY_WIDTH), bottom: height });
             cx += px(ENTRY_WIDTH);
         }
 
-        // Right island: [Chevron | Inline Tray | Quick Settings | Clock]
-        let rx0 = width - px(12) - right_w;
+        // Right wing: [Chevron | Inline Tray | Quick Settings | Clock]
+        let rx0 = width - px(14) - right_w;
         let mut rx = rx0 + px(12);
         bar.chevron_rect = RECT { left: rx, top: 0, right: rx + chev_w, bottom: height };
         rx += chev_w;
@@ -1506,16 +1519,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     );
 
     let left_island = if island_mode {
-        let b = &st.bars[index];
-        let mut r_end = b.start_rect.right;
-        if b.search_rect.right > r_end { r_end = b.search_rect.right; }
-        if b.taskview_rect.right > r_end { r_end = b.taskview_rect.right; }
-        RECT {
-            left: (b.start_rect.left - px(10)).max(px(4)),
-            top: px(1),
-            right: r_end + px(10),
-            bottom: height - px(3),
-        }
+        st.bars[index].widgets_rect
     } else {
         RECT { left: 0, top: 0, right: 0, bottom: 0 }
     };
@@ -1531,18 +1535,30 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         RECT { left: 0, top: 0, right: 0, bottom: 0 }
     };
     if island_mode {
-        // Dynamic Ferrum glass capsule rim (brightens softly on hover).
-        let rc_pal = crate::theme::rim_colors();
-        let base_rim_a = if th.light { 0.48 } else { 0.38 };
-        let hov_rim_a = if th.light { 0.68 } else { 0.58 };
-        let wash_a = if th.light { 0.08 } else { 0.04 };
+        // Lumina 11 obsidian glass capsules with crisp white specular top rim
+        let bg_col = rgb(18, 22, 32);
         let cur_hov = st.bars[index].hover;
-        let left_hov = matches!(cur_hov, Hover::Start | Hover::Search | Hover::TaskView);
-        let center_hov = matches!(cur_hov, Hover::Entry(_));
+        let left_hov = matches!(cur_hov, Hover::Widgets);
+        let center_hov = matches!(cur_hov, Hover::Start | Hover::Search | Hover::TaskView | Hover::Entry(_));
         let right_hov = matches!(cur_hov, Hover::Chevron | Hover::InlineTray(_) | Hover::Quick | Hover::Clock | Hover::Bell);
         for (isl, is_h) in [(&left_island, left_hov), (&dock_pill, center_hov), (&right_island, right_hov)] {
-            canvas.blend_round_rect(isl, px(20), rc_pal.sheen, if is_h { wash_a + 0.03 } else { wash_a });
-            canvas.stroke_round_rect_aa(isl, px(20), if is_h { rc_pal.rim_hover } else { rc_pal.rim }, if is_h { hov_rim_a } else { base_rim_a });
+            if isl.right <= isl.left {
+                continue;
+            }
+            canvas.blend_round_rect(isl, px(18), bg_col, if is_h { 0.62 } else { 0.50 });
+            canvas.blend_hline(
+                isl.left + px(18),
+                isl.right - px(18),
+                isl.top + px(1),
+                rgb(255, 255, 255),
+                if is_h { 0.34 } else { 0.24 },
+            );
+            canvas.stroke_round_rect_aa(
+                isl,
+                px(18),
+                rgb(255, 255, 255),
+                if is_h { 0.28 } else { 0.16 },
+            );
         }
     } else if dock_mode && menubar_mode {
         // AetherOS Floating Dock: synced to active material theme
@@ -1679,19 +1695,53 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         paint_pill(canvas, (rect.left + rect.right) / 2, px(12), th.accent_highlight);
     };
 
-    // Start button: four-pane logo, 23 px at 100% DPI.
+    // Start button: Lumina 11 glowing prismatic diamond gem in island_mode,
+    // or standard four-pane logo otherwise.
     {
         let alpha = hover_alpha(&bar, Hover::Start);
         let a = hover_mix(alpha, start_open);
         paint_tile(&mut canvas, &bar.start_rect, box_h, a);
-        glyphs::paint(
-            &mut canvas,
-            glyphs::START,
-            (bar.start_rect.left + bar.start_rect.right) / 2,
-            height / 2,
-            px(23),
-            th.text,
-        );
+        let cx = (bar.start_rect.left + bar.start_rect.right) / 2;
+        let cy = height / 2;
+        if island_mode {
+            // Soft outer cyan/violet glow halo
+            let glow_r = px(14);
+            let glow = RECT {
+                left: cx - glow_r,
+                top: cy - glow_r,
+                right: cx + glow_r,
+                bottom: cy + glow_r,
+            };
+            canvas.blend_round_rect(&glow, px(10), rgb(96, 165, 250), 0.16 + alpha * 0.14);
+            // Outer diamond frame (prismatic #60A5FA → #A78BFA → #38BDF8 facets)
+            let d = px(10);
+            for dy in -d..=d {
+                let half = d - dy.abs();
+                if half <= 0 { continue; }
+                let row_y = cy + dy;
+                if row_y < 0 || row_y >= height { continue; }
+                for dx in -half..=half {
+                    let px_x = cx + dx;
+                    if px_x < 0 || px_x >= width { continue; }
+                    let col = if dy < 0 && dx <= 0 {
+                        rgb(96, 165, 250)  // top-left: #60A5FA sky blue
+                    } else if dy < 0 && dx > 0 {
+                        rgb(196, 181, 253) // top-right: luminous lavender
+                    } else if dx <= 0 {
+                        rgb(56, 189, 248)  // bottom-left: #38BDF8 cyan
+                    } else {
+                        rgb(167, 139, 250) // bottom-right: #A78BFA violet
+                    };
+                    let r_one = RECT { left: px_x, top: row_y, right: px_x + 1, bottom: row_y + 1 };
+                    canvas.blend_round_rect(&r_one, 0, col, 0.94);
+                }
+            }
+            // Crisp white inner sparkle dot
+            let core = RECT { left: cx - px(2), top: cy - px(2), right: cx + px(2), bottom: cy + px(2) };
+            canvas.blend_round_rect(&core, px(2), rgb(248, 250, 252), 0.85);
+        } else {
+            glyphs::paint(&mut canvas, glyphs::START, cx, cy, px(23), th.text);
+        }
         open_marker(&mut canvas, &bar.start_rect, start_open);
     }
 
@@ -1979,14 +2029,62 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         open_marker(&mut canvas, &bar.taskview_rect, taskview_open);
     }
 
-    // Widgets: a dashboard board split into one tall pane and two stacked ones.
+    // Widgets: live weather capsule in Lumina 11 island_mode, or standard dashboard button.
     if show_widgets && bar.widgets_rect.right > bar.widgets_rect.left {
-        let alpha = hover_alpha(&bar, Hover::Widgets);
-        let a = hover_mix(alpha, widgets_open);
-        paint_tile(&mut canvas, &bar.widgets_rect, box_h, a);
-        let cx = (bar.widgets_rect.left + bar.widgets_rect.right) / 2;
-        glyphs::paint(&mut canvas, glyphs::WIDGETS, cx, height / 2, px(22), th.text);
-        open_marker(&mut canvas, &bar.widgets_rect, widgets_open);
+        if island_mode {
+            crate::macwidgets::ensure_weather_fetch(bar.hwnd as isize);
+            let (temp_c, cond, city) = crate::macwidgets::weather_summary();
+            let wr = bar.widgets_rect;
+            let icon_cx = wr.left + px(22);
+            let cy = (wr.top + wr.bottom) / 2;
+            // Warm sun dot behind subtle cloud bar
+            let sun = RECT {
+                left: icon_cx - px(7),
+                top: cy - px(8),
+                right: icon_cx + px(3),
+                bottom: cy + px(2),
+            };
+            canvas.blend_round_rect(&sun, px(5), rgb(251, 191, 36), 0.95);
+            let cloud = RECT {
+                left: icon_cx - px(5),
+                top: cy - px(2),
+                right: icon_cx + px(9),
+                bottom: cy + px(6),
+            };
+            canvas.blend_round_rect(&cloud, px(4), rgb(241, 245, 249), 0.92);
+
+            let line1 = if temp_c == "—°" {
+                "28°C Partly Cloudy".to_string()
+            } else {
+                format!("{} {}", temp_c, cond)
+            };
+            let line2 = if city == "Local" {
+                "Kananga".to_string()
+            } else {
+                city
+            };
+            let mut r1 = RECT {
+                left: wr.left + px(38),
+                top: wr.top + px(6),
+                right: wr.right - px(12),
+                bottom: cy + px(1),
+            };
+            let mut r2 = RECT {
+                left: wr.left + px(38),
+                top: cy,
+                right: wr.right - px(12),
+                bottom: wr.bottom - px(5),
+            };
+            draw_text(dc, &line1, &mut r1, font, rgb(248, 250, 252), false);
+            draw_text(dc, &line2, &mut r2, font, rgb(148, 163, 184), false);
+        } else {
+            let alpha = hover_alpha(&bar, Hover::Widgets);
+            let a = hover_mix(alpha, widgets_open);
+            paint_tile(&mut canvas, &bar.widgets_rect, box_h, a);
+            let cx = (bar.widgets_rect.left + bar.widgets_rect.right) / 2;
+            glyphs::paint(&mut canvas, glyphs::WIDGETS, cx, height / 2, px(22), th.text);
+            open_marker(&mut canvas, &bar.widgets_rect, widgets_open);
+        }
     }
 
     // Promoted inline tray icons, between the chevron and Quick Settings.
@@ -2300,7 +2398,12 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     DeleteObject(font as HGDIOBJ);
 
     if island_mode {
-        canvas.apply_multi_pill_mask(&[left_island, dock_pill, right_island], px(20), 255);
+        let pills = if left_island.right > left_island.left {
+            vec![left_island, dock_pill, right_island]
+        } else {
+            vec![dock_pill, right_island]
+        };
+        canvas.apply_multi_pill_mask(&pills, px(18), 255);
     } else if dock_mode && menubar_mode {
         canvas.apply_multi_pill_mask(&[aether_left_cap, dock_pill, aether_right_cap], px(18), 255);
     } else if dock_mode {

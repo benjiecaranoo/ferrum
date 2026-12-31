@@ -55,6 +55,8 @@ const HOVER_ALL_APPS: i32 = -14;
 const HOVER_BACK: i32 = -15;
 /// "More >" / "Less <" toggle in the Recommended header.
 const HOVER_REC_MORE: i32 = -16;
+/// Settings gear button next to Power in the Lumina 11 footer.
+const HOVER_SETTINGS_BTN: i32 = -17;
 const HOVER_REC_BASE: i32 = 10000;
 const HOVER_SETTING_BASE: i32 = 40000;
 
@@ -208,6 +210,7 @@ struct Layout {
     rec_more_btn: RECT,
     footer: RECT,
     power: RECT,
+    settings: RECT,
     avatar: RECT,
     name_rect: RECT,
     back_btn: RECT,
@@ -500,18 +503,23 @@ fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
         right: margin + avatar_s,
         bottom: cy - avatar_s / 2 + avatar_s,
     };
-    // Windows 11 22H2+ has exactly one footer control on the right: power.
     let btn_s = px(34);
-    let power = RECT {
+    let settings = RECT {
         left: width - margin - btn_s,
         top: cy - btn_s / 2,
         right: width - margin,
         bottom: cy - btn_s / 2 + btn_s,
     };
+    let power = RECT {
+        left: settings.left - px(6) - btn_s,
+        top: cy - btn_s / 2,
+        right: settings.left - px(6),
+        bottom: cy - btn_s / 2 + btn_s,
+    };
     let name_rect = RECT {
         left: avatar.right + px(12),
         top: footer.top,
-        right: (avatar.right + px(12) + px(150)).min(power.left - px(16)),
+        right: (avatar.right + px(12) + px(210)).min(power.left - px(16)),
         bottom: footer.bottom,
     };
     let cell_w = ((content.right - content.left - pad * 2) / grid_cols).max(px(40));
@@ -529,6 +537,7 @@ fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
         rec_content,
         footer,
         power,
+        settings,
         avatar,
         name_rect,
         pad,
@@ -759,6 +768,9 @@ fn hit(lay: &Layout, st: &AppState, x: i32, y: i32) -> i32 {
     }
     if point_in(&lay.power, x, y) {
         return HOVER_POWER;
+    }
+    if point_in(&lay.settings, x, y) {
+        return HOVER_SETTINGS_BTN;
     }
 
     let count = match_count(st);
@@ -1277,6 +1289,18 @@ pub unsafe fn on_left_down(st: &mut AppState, x: i32, y: i32) -> StartAction {
             // The modal menu pumps messages, so release the state borrow
             // before showing it.
             return StartAction::Power;
+        }
+        HOVER_SETTINGS_BTN => {
+            hide(st);
+            if let Some(p) = std::env::current_exe()
+                .ok()
+                .and_then(|e| e.parent().map(|d| d.join("winrust-settings.exe")))
+                .filter(|p| p.exists())
+            {
+                return StartAction::Launch(p.to_string_lossy().to_string());
+            }
+            open_uri("ms-settings:personalization");
+            return StartAction::None;
         }
         p if p >= HOVER_REC_BASE + 500 && p < HOVER_REC_BASE + 600 => {
             let slot = (p - HOVER_REC_BASE - 500) as usize;
@@ -1917,10 +1941,26 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let font_semi = make_font(10, dpi, 600, "Segoe UI Semibold");
     let font_head = make_font(12, dpi, 600, "Segoe UI Semibold");
 
-    // Acrylic frosted-glass backdrop matching Windows 11 Start menu.
-    canvas.paint_acrylic_panel(hwnd, &client, px(10), 0.72, 0.80);
+    let is_lumina = st.island_mode;
+    let panel_r = if is_lumina { px(18) } else { px(10) };
 
-    // Top search pill: "Search for apps, settings, and documents".
+    // Frosted-glass backdrop: Lumina 11 glass_elevated (#181E2C) with specular rim.
+    if is_lumina {
+        canvas.paint_acrylic_panel(hwnd, &client, panel_r, 0.80, 0.86);
+        canvas.blend_round_rect(&client, panel_r, rgb(24, 30, 44), 0.72);
+        canvas.blend_hline(
+            panel_r,
+            width - panel_r,
+            px(1),
+            rgb(255, 255, 255),
+            0.28,
+        );
+        canvas.stroke_round_rect_aa(&client, panel_r, rgb(255, 255, 255), 0.18);
+    } else {
+        canvas.paint_acrylic_panel(hwnd, &client, panel_r, 0.72, 0.80);
+    }
+
+    // Top search pill: "Type here to search apps, files, settings..." (Lumina 11).
     {
         let pill_r = px(18);
         let hovered = st.start.hover == HOVER_SEARCH;
@@ -1928,18 +1968,46 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         let fill_a = if th.light {
             if focused { 0.98 } else if hovered { 0.95 } else { 0.90 }
         } else {
-            if focused { 0.16 } else if hovered { 0.14 } else { 0.11 }
+            if focused { 0.16 } else if hovered { 0.12 } else { 0.08 }
         };
-        let pill_col = if th.light { rgb(255, 255, 255) } else { th.bar_hover };
+        let pill_col = if th.light {
+            rgb(255, 255, 255)
+        } else if is_lumina {
+            rgb(255, 255, 255)
+        } else {
+            th.bar_hover
+        };
         canvas.blend_round_rect(&lay.search, pill_r, pill_col, fill_a);
         if focused {
-            canvas.stroke_round_rect_aa(&lay.search, pill_r, th.accent, 0.85);
+            canvas.stroke_round_rect_aa(
+                &lay.search,
+                pill_r,
+                if is_lumina { rgb(96, 165, 250) } else { th.accent },
+                0.85,
+            );
         } else {
-            canvas.stroke_round_rect_aa(&lay.search, pill_r, th.bar_top_border, if hovered { 0.22 } else { 0.16 });
+            canvas.stroke_round_rect_aa(
+                &lay.search,
+                pill_r,
+                if is_lumina { rgb(255, 255, 255) } else { th.bar_top_border },
+                if hovered { 0.22 } else { 0.14 },
+            );
         }
         let scx = lay.search.left + px(20);
         let scy = (lay.search.top + lay.search.bottom) / 2;
-        glyphs::paint(&mut canvas, glyphs::MAGNIFY, scx, scy, px(15), th.accent);
+        glyphs::paint(
+            &mut canvas,
+            glyphs::MAGNIFY,
+            scx,
+            scy,
+            px(15),
+            if is_lumina { rgb(148, 163, 184) } else { th.accent },
+        );
+        let placeholder = if is_lumina {
+            "Type here to search apps, files, settings..."
+        } else {
+            "Search for apps, settings, and documents"
+        };
         let mut tr = RECT {
             left: lay.search.left + px(40),
             top: lay.search.top,
@@ -1961,19 +2029,19 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 ph.left += px(3);
                 draw_text_flags(
                     dc,
-                    "Search for apps, settings, and documents",
+                    placeholder,
                     &mut ph,
                     font_med,
-                    th.text_dim,
+                    if is_lumina { rgb(148, 163, 184) } else { th.text_dim },
                     DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
                 );
             } else {
                 draw_text_flags(
                     dc,
-                    "Search for apps, settings, and documents",
+                    placeholder,
                     &mut tr,
                     font_med,
-                    th.text_dim,
+                    if is_lumina { rgb(148, 163, 184) } else { th.text_dim },
                     DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
                 );
             }
@@ -2580,20 +2648,25 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         DT_SINGLELINE | DT_VCENTER | DT_CENTER,
     );
     let mut nr = lay.name_rect;
-    let user = st.start.user.clone();
+    let user_label = if is_lumina {
+        format!("{}  ·  Admin", st.start.user)
+    } else {
+        st.start.user.clone()
+    };
     draw_text_flags(
         dc,
-        &user,
+        &user_label,
         &mut nr,
         font_semi,
         th.text,
         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
     );
 
-    // The only footer control on the right: the power button.
-    {
-        let rect = lay.power;
-        let hov = st.start.hover == HOVER_POWER;
+    // Right footer controls: Power button and Settings gear button.
+    for (rect, hov, glyph) in [
+        (lay.power, st.start.hover == HOVER_POWER, glyphs::POWER),
+        (lay.settings, st.start.hover == HOVER_SETTINGS_BTN, glyphs::GEAR),
+    ] {
         if hov {
             let r = RECT {
                 left: rect.left + px(1),
@@ -2601,12 +2674,12 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 right: rect.right - px(1),
                 bottom: rect.bottom - px(1),
             };
-            canvas.blend_round_rect(&r, px(6), th.bar_hover, 0.12);
-            canvas.stroke_round_rect_aa(&r, px(6), th.bar_top_border, 0.12);
+            canvas.blend_round_rect(&r, px(8), th.bar_hover, 0.14);
+            canvas.stroke_round_rect_aa(&r, px(8), rgb(255, 255, 255), 0.18);
         }
         glyphs::paint(
             &mut canvas,
-            glyphs::POWER,
+            glyph,
             (rect.left + rect.right) / 2,
             (rect.top + rect.bottom) / 2,
             px(16),

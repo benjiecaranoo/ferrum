@@ -40,6 +40,7 @@ pub struct MaterialTokens {
     pub text_1: u32, // BGR
     pub text_2: u32, // BGR
     pub text_3: u32, // BGR
+    #[allow(dead_code)]
     pub accent_bgr: u32,
 }
 
@@ -142,6 +143,11 @@ fn weather_store() -> &'static Mutex<WeatherData> {
             city: "Local".to_string(),
         })
     })
+}
+
+pub fn weather_summary() -> (String, String, String) {
+    let w = weather_store().lock().unwrap();
+    (w.temp_c.clone(), w.cond.clone(), w.city.clone())
 }
 
 pub fn is_enabled() -> bool {

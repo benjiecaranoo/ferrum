@@ -439,12 +439,12 @@ unsafe fn apply_geometry(st: &mut AppState) {
         .min(px(PANEL_MAX_HEIGHT))
         .min(avail);
 
-    let (mut x, mut y) = if st.menubar_mode {
+    let (mut x, mut y) = if st.menubar_mode || st.island_mode {
         let mon_w = work.right - work.left;
         let mon_h = work.bottom - work.top;
         (
             work.left + (mon_w - width) / 2,
-            work.top + (mon_h / 5).max(px(48)),
+            work.top + (mon_h / 6).max(px(48)),
         )
     } else {
         let center = bar_rect.left + (st.bars[bar_index].search_rect.left + st.bars[bar_index].search_rect.right) / 2;
@@ -1263,8 +1263,31 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let font_semi = make_font(10, dpi, 600, "Segoe UI Semibold");
     let font_head = make_font(10, dpi, 600, "Segoe UI Semibold");
 
-    // Panel background: Windows 11 Acrylic frosted glass + 1 px rim border.
-    canvas.paint_acrylic_panel(hwnd, &client, px(8), 0.76, 0.82);
+    let is_lumina = st.island_mode;
+    let corner_r = if is_lumina { px(16) } else { px(8) };
+
+    // Panel background: Lumina 11 glass_elevated (#181E2C) with specular rim.
+    if is_lumina {
+        let bg = rgb(24, 30, 44);
+        canvas.paint_acrylic_panel(hwnd, &client, corner_r, 0.84, 0.90);
+        canvas.blend_round_rect(&client, corner_r, bg, 0.72);
+        // Subtle luminous top rim highlight
+        canvas.blend_hline(
+            corner_r,
+            width - corner_r,
+            px(1),
+            rgb(255, 255, 255),
+            0.30,
+        );
+        // Soft top-edge cyan tint sheen
+        let top_glow = RECT { left: px(2), top: px(1), right: width - px(2), bottom: px(3) };
+        canvas.blend_round_rect(&top_glow, px(2), rgb(96, 165, 250), 0.16);
+        canvas.stroke_round_rect_aa(&client, corner_r, rgb(255, 255, 255), 0.20);
+        // Subtle divider below header
+        canvas.blend_hline(px(14), width - px(14), px(HEADER_H) - px(1), rgb(255, 255, 255), 0.10);
+    } else {
+        canvas.paint_acrylic_panel(hwnd, &client, corner_r, 0.76, 0.82);
+    }
 
     // Search field.
     let field = RECT {
@@ -1273,24 +1296,57 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         right: width - px(20),
         bottom: px(50),
     };
-    fill_round_rect(dc, &field, px(18), th.panel_field);
-    let fcx = field.left + px(20);
+    if !is_lumina {
+        fill_round_rect(dc, &field, px(18), th.panel_field);
+    }
+    let fcx = field.left + px(16);
     let fcy = (field.top + field.bottom) / 2;
-    glyphs::paint(&mut canvas, glyphs::MAGNIFY, fcx, fcy, px(16), th.text_dim);
+    glyphs::paint(
+        &mut canvas,
+        glyphs::MAGNIFY,
+        fcx,
+        fcy,
+        px(16),
+        if is_lumina { rgb(148, 163, 184) } else { th.text_dim },
+    );
+    let badge_w = if is_lumina { px(62) } else { 0 };
+    if is_lumina {
+        let badge = RECT {
+            left: field.right - badge_w,
+            top: fcy - px(12),
+            right: field.right - px(4),
+            bottom: fcy + px(12),
+        };
+        canvas.blend_round_rect(&badge, px(6), rgb(255, 255, 255), 0.06);
+        canvas.stroke_round_rect_aa(&badge, px(6), rgb(255, 255, 255), 0.14);
+        let mut br = badge;
+        draw_text_flags(
+            dc,
+            "[Ctrl+K]",
+            &mut br,
+            font_small,
+            rgb(148, 163, 184),
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+        );
+    }
     let text_left = field.left + px(38);
     let mut tr = RECT {
         left: text_left,
         top: field.top,
-        right: field.right - px(14),
+        right: field.right - px(14) - badge_w,
         bottom: field.bottom,
     };
     if st.search.query.is_empty() {
         draw_text_flags(
             dc,
-            "Search for apps, settings, and documents",
+            if is_lumina {
+                "Search apps, commands, files, or calculate..."
+            } else {
+                "Search for apps, settings, and documents"
+            },
             &mut tr,
             font_med,
-            th.text_dim,
+            if is_lumina { rgb(148, 163, 184) } else { th.text_dim },
             DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
         );
     } else {
@@ -1308,12 +1364,12 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         let mut sz: SIZE = std::mem::zeroed();
         GetTextExtentPoint32W(dc, wq.as_ptr(), wq.len() as i32 - 1, &mut sz);
         SelectObject(dc, old_font);
-        let caret_x = (text_left + sz.cx + px(1)).min(field.right - px(12));
-        let caret_brush = CreateSolidBrush(th.text);
+        let caret_x = (text_left + sz.cx + px(1)).min(field.right - px(12) - badge_w);
+        let caret_brush = CreateSolidBrush(if is_lumina { rgb(96, 165, 250) } else { th.text });
         let caret = RECT {
             left: caret_x,
             top: field.top + px(9),
-            right: caret_x + px(1).max(1),
+            right: caret_x + px(2).max(1),
             bottom: field.bottom - px(9),
         };
         FillRect(dc, &caret, caret_brush);
@@ -1342,46 +1398,128 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 section_title(sec, q_empty),
                 &mut hr,
                 font_head,
-                th.heading,
+                if is_lumina { rgb(148, 163, 184) } else { th.heading },
                 DT_SINGLELINE | DT_VCENTER | DT_LEFT,
             );
         }
-        let lit = i as i32 == st.search.selected || i as i32 == st.search.hover;
-        if lit {
-            fill_round_rect(dc, &g.rect, px(6), th.panel_item_hover);
+        let is_selected = i as i32 == st.search.selected;
+        let is_hover = i as i32 == st.search.hover;
+        if is_selected && is_lumina {
+            // Luminous glowing sky-blue / cyan selection pill + crisp border
+            canvas.blend_round_rect(&g.rect, px(10), rgb(56, 189, 248), 0.16);
+            let inner = RECT {
+                left: g.rect.left + px(1),
+                top: g.rect.top + px(1),
+                right: g.rect.right - px(1),
+                bottom: g.rect.bottom - px(1),
+            };
+            canvas.blend_round_rect(&inner, px(9), rgb(96, 165, 250), 0.10);
+            canvas.blend_hline(
+                g.rect.left + px(14),
+                g.rect.right - px(14),
+                g.rect.top + px(1),
+                rgb(186, 230, 253),
+                0.35,
+            );
+            canvas.stroke_round_rect_aa(&g.rect, px(10), rgb(96, 165, 250), 0.72);
+        } else if is_selected || is_hover {
+            if is_lumina {
+                canvas.blend_round_rect(&g.rect, px(10), rgb(255, 255, 255), 0.07);
+            } else {
+                fill_round_rect(dc, &g.rect, px(6), th.panel_item_hover);
+            }
         }
         let icon_size = px(24);
         let icon_x = g.rect.left + px(12);
         let icon_y = (g.rect.top + g.rect.bottom) / 2 - icon_size / 2;
         row_icon(&mut canvas, row, st, &th, icon_x, icon_y, icon_size, &px);
-        let mut lr = RECT {
-            left: icon_x + icon_size + px(12),
-            top: g.rect.top,
-            right: g.rect.right - px(196),
-            bottom: g.rect.bottom,
-        };
-        draw_text_flags(
-            dc,
-            &row.label,
-            &mut lr,
-            font_med,
-            th.text_item,
-            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
-        );
-        let mut sr = RECT {
-            left: g.rect.right - px(196),
-            top: g.rect.top,
-            right: g.rect.right - px(14),
-            bottom: g.rect.bottom,
-        };
-        draw_text_flags(
-            dc,
-            &row.sub,
-            &mut sr,
-            font_small,
-            th.text_dim,
-            DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS,
-        );
+        if is_lumina {
+            // Inline "Title · Type" formatting matching the Lumina 11 Command Palette
+            let text_x = icon_x + icon_size + px(12);
+            let right_limit = g.rect.right - if is_selected { px(36) } else { px(14) };
+            let mut lr = RECT {
+                left: text_x,
+                top: g.rect.top,
+                right: right_limit,
+                bottom: g.rect.bottom,
+            };
+            draw_text_flags(
+                dc,
+                &row.label,
+                &mut lr,
+                if is_selected { font_semi } else { font_med },
+                rgb(248, 250, 252),
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+            );
+            let old_f = SelectObject(dc, (if is_selected { font_semi } else { font_med }) as HGDIOBJ);
+            let wlbl = wide(&row.label);
+            let mut sz: SIZE = std::mem::zeroed();
+            GetTextExtentPoint32W(dc, wlbl.as_ptr(), wlbl.len() as i32 - 1, &mut sz);
+            SelectObject(dc, old_f);
+            let sub_x = text_x + sz.cx + px(8);
+            if sub_x + px(24) < right_limit && !row.sub.is_empty() {
+                let mut sr = RECT {
+                    left: sub_x,
+                    top: g.rect.top,
+                    right: right_limit,
+                    bottom: g.rect.bottom,
+                };
+                let sub_txt = format!("·  {}", row.sub);
+                draw_text_flags(
+                    dc,
+                    &sub_txt,
+                    &mut sr,
+                    font_body,
+                    if is_selected { rgb(186, 230, 253) } else { rgb(148, 163, 184) },
+                    DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+                );
+            }
+            if is_selected {
+                let mut ret = RECT {
+                    left: g.rect.right - px(32),
+                    top: g.rect.top,
+                    right: g.rect.right - px(12),
+                    bottom: g.rect.bottom,
+                };
+                draw_text_flags(
+                    dc,
+                    "↵",
+                    &mut ret,
+                    font_med,
+                    rgb(186, 230, 253),
+                    DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
+                );
+            }
+        } else {
+            let mut lr = RECT {
+                left: icon_x + icon_size + px(12),
+                top: g.rect.top,
+                right: g.rect.right - px(196),
+                bottom: g.rect.bottom,
+            };
+            draw_text_flags(
+                dc,
+                &row.label,
+                &mut lr,
+                font_med,
+                th.text_item,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+            );
+            let mut sr = RECT {
+                left: g.rect.right - px(196),
+                top: g.rect.top,
+                right: g.rect.right - px(14),
+                bottom: g.rect.bottom,
+            };
+            draw_text_flags(
+                dc,
+                &row.sub,
+                &mut sr,
+                font_small,
+                th.text_dim,
+                DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS,
+            );
+        }
     }
     RestoreDC(dc, saved);
 
@@ -1413,32 +1551,55 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         );
     }
 
-    // Windows 11's search flyout has no instructional strip at the bottom,
-    // so the result list simply runs to the edge of the panel.
+    // Footer bar: subtle keyboard navigation hints in Lumina 11 mode.
     let footer = RECT {
         left: 0,
         top: height - px(FOOTER_H),
         right: width,
         bottom: height,
     };
-    let fb = CreateSolidBrush(th.panel_footer);
-    FillRect(dc, &footer, fb);
-    DeleteObject(fb as HGDIOBJ);
-    if rows.is_empty() {
+    if is_lumina {
+        canvas.blend_round_rect(&footer, 0, rgb(10, 14, 22), 0.38);
+        canvas.blend_hline(px(14), width - px(14), footer.top, rgb(255, 255, 255), 0.10);
         let mut fr = RECT {
-            left: px(24),
+            left: px(22),
             top: footer.top,
-            right: width - px(24),
+            right: width - px(22),
             bottom: footer.bottom,
+        };
+        let hint = if rows.is_empty() {
+            "No matches"
+        } else {
+            "↑↓ Navigate    ↵ Open    Esc Close"
         };
         draw_text_flags(
             dc,
-            "No matches",
+            hint,
             &mut fr,
-            font_body,
-            th.text_dim,
+            font_small,
+            rgb(148, 163, 184),
             DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
         );
+    } else {
+        let fb = CreateSolidBrush(th.panel_footer);
+        FillRect(dc, &footer, fb);
+        DeleteObject(fb as HGDIOBJ);
+        if rows.is_empty() {
+            let mut fr = RECT {
+                left: px(24),
+                top: footer.top,
+                right: width - px(24),
+                bottom: footer.bottom,
+            };
+            draw_text_flags(
+                dc,
+                "No matches",
+                &mut fr,
+                font_body,
+                th.text_dim,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+            );
+        }
     }
     let _ = font_semi;
 
