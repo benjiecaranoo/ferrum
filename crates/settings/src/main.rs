@@ -1804,7 +1804,7 @@ unsafe fn refresh_state(hwnd: HWND) {
     );
     let ferrum = load_ferrum_settings();
     let opacity_pct = STATE.with(|s| s.borrow().studio_opacity);
-    let win_alpha = (196 + ((opacity_pct - 20).clamp(0, 65) * 52) / 65).clamp(196, 248) as u8;
+    let win_alpha = (218 + ((opacity_pct - 20).clamp(0, 65) * 34) / 65).clamp(218, 252) as u8;
     let _ = SetLayeredWindowAttributes(hwnd, 0, win_alpha, LWA_ALPHA);
     let info = gather_sys_info();
     let page = STATE.with(|s| s.borrow().page);
@@ -2878,86 +2878,9 @@ unsafe fn paint(hwnd: HWND) {
             }
         }
 
-        // Windows 11 Desktop & Theme preview banner on Personalization page
-        if s.page == Page::Personalization && search_empty {
-            let tray = RECT {
-                left: SIDEBAR_W + 28,
-                top: 78 - s.scroll,
-                right: w - 28,
-                bottom: 78 + PERSONALIZE_HERO_H - s.scroll,
-            };
-            round_fill(mem, &tray, 8, pal.card, Some(pal.border));
-            // Mini monitor frame
-            let screen = RECT {
-                left: tray.left + 20,
-                top: tray.top + 14,
-                right: tray.left + 196,
-                bottom: tray.bottom - 14,
-            };
-            round_fill(mem, &screen, 6, pal.accent, Some(pal.border));
-            // Mini open window
-            let win = RECT {
-                left: screen.left + 28,
-                top: screen.top + 16,
-                right: screen.right - 28,
-                bottom: screen.bottom - 22,
-            };
-            round_fill(mem, &win, 4, pal.bg, Some(pal.border));
-            // Mini floating taskbar dock
-            let dock = RECT {
-                left: screen.left + 44,
-                top: screen.bottom - 14,
-                right: screen.right - 44,
-                bottom: screen.bottom - 5,
-            };
-            round_fill(mem, &dock, 4, pal.sidebar, None);
-            // Text summary beside preview
-            let mode_str = if is_dark_theme() { "Dark mode" } else { "Light mode" };
-            let wp_name = current_wallpaper_name();
-            draw_text(
-                mem,
-                "Current desktop theme",
-                &RECT {
-                    left: screen.right + 22,
-                    top: tray.top + 28,
-                    right: tray.right - 20,
-                    bottom: tray.top + 54,
-                },
-                f_semi,
-                pal.text,
-                DT_SINGLELINE | DT_VCENTER | DT_LEFT,
-            );
-            draw_text(
-                mem,
-                &format!("{}  ·  Wallpaper: {}", mode_str, wp_name),
-                &RECT {
-                    left: screen.right + 22,
-                    top: tray.top + 56,
-                    right: tray.right - 20,
-                    bottom: tray.top + 80,
-                },
-                f_sm,
-                pal.dim,
-                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
-            );
-            draw_text(
-                mem,
-                "Pick an accent color below or cycle your wallpaper",
-                &RECT {
-                    left: screen.right + 22,
-                    top: tray.top + 78,
-                    right: tray.right - 20,
-                    bottom: tray.top + 100,
-                },
-                f_sm,
-                pal.dim,
-                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
-            );
-        }
-
         // Accent color swatches on Personalization page
         if s.page == Page::Personalization && s.search.trim().is_empty() {
-            let lbl_y = 78 + PERSONALIZE_HERO_H + PERSONALIZE_HERO_GAP + 6 * (CARD_H + CARD_GAP) + 12 - s.scroll;
+            let lbl_y = TITLE_H + 86 + STUDIO_PANEL_H + 20 + 6 * (CARD_H + CARD_GAP) + 12 - s.scroll;
             draw_text(
                 mem,
                 "Accent color",
@@ -3273,7 +3196,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 } else {
                     let v = (20.0 + frac * 65.0).round() as i32;
                     STATE.with(|s| s.borrow_mut().studio_opacity = v);
-                    let win_alpha = (196 + ((v - 20).clamp(0, 65) * 52) / 65).clamp(196, 248) as u8;
+                    let win_alpha = (218 + ((v - 20).clamp(0, 65) * 34) / 65).clamp(218, 252) as u8;
                     let _ = SetLayeredWindowAttributes(hwnd, 0, win_alpha, LWA_ALPHA);
                 }
                 InvalidateRect(hwnd, null_mut(), FALSE);
@@ -3446,7 +3369,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 });
                 if !is_blur {
                     let v = STATE.with(|s| s.borrow().studio_opacity);
-                    let win_alpha = (196 + ((v - 20).clamp(0, 65) * 52) / 65).clamp(196, 248) as u8;
+                    let win_alpha = (218 + ((v - 20).clamp(0, 65) * 34) / 65).clamp(218, 252) as u8;
                     let _ = SetLayeredWindowAttributes(hwnd, 0, win_alpha, LWA_ALPHA);
                 }
                 SetCapture(hwnd);
