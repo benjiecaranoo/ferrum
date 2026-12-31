@@ -146,6 +146,8 @@ fn glyph_for(label: &str) -> &'static str {
     else if l.starts_with("manage") { "\u{E90F}" }
     else if l.starts_with("search") { "\u{E721}" }
     else if l.starts_with("lock") { "\u{E72E}" }
+    else if l.starts_with("sleep") { "\u{E708}" }
+    else if l.starts_with("restart") { "\u{E777}" }
     else if l.starts_with("shut down") || l.starts_with("sign out") || l.starts_with("power") { "\u{E7E8}" }
     else if l.starts_with("large icons") || l.starts_with("medium icons") || l.starts_with("small icons") { "\u{E8A9}" }
     else if l.starts_with("auto arrange") || l.starts_with("reset icon") { "\u{E8CB}" }
@@ -452,7 +454,15 @@ unsafe fn create_popup_window(
     let (w, h) = measure_menu(&items);
     let scr_w = GetSystemMetrics(SM_CXSCREEN);
     let scr_h = GetSystemMetrics(SM_CYSCREEN);
-    let px = if x + w > scr_w - 6 { (x - w).max(6) } else { x.max(6) };
+    let mut px = if x + w > scr_w - 6 { (x - w).max(6) } else { x.max(6) };
+    if bottom_align && !parent.is_null() {
+        let mut prc: RECT = std::mem::zeroed();
+        if GetWindowRect(parent, &mut prc) != 0 && (prc.bottom - prc.top) > 80 {
+            if px + w > prc.right - 12 {
+                px = (prc.right - w - 12).max(6);
+            }
+        }
+    }
     let py = if bottom_align {
         let mut anchor_y = y;
         if !parent.is_null() {
