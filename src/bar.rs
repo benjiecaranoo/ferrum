@@ -1515,6 +1515,25 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             canvas.blend_round_rect(isl, px(20), rc_pal.sheen, if is_h { wash_a + 0.03 } else { wash_a });
             canvas.stroke_round_rect_aa(isl, px(20), if is_h { rc_pal.rim_hover } else { rc_pal.rim }, if is_h { hov_rim_a } else { base_rim_a });
         }
+    } else if dock_mode && menubar_mode {
+        // Authentic macOS Big Sur / Sonoma Dock: pure cool-white translucent
+        // frosted glass capsule with a razor-thin white optical rim.
+        let ice = rgb(245, 247, 255);
+        let sheen_a = if th.light { 0.48 } else { 0.18 };
+        canvas.blend_round_rect(&dock_pill, px(18), ice, sheen_a);
+        let rim_a = if th.light { 0.55 } else { 0.28 };
+        canvas.stroke_round_rect_aa(&dock_pill, px(18), rgb(255, 255, 255), rim_a);
+        // Subtle vertical divider after Launchpad / Start button.
+        let div_x = st.bars[index].start_rect.right + px(2);
+        if div_x > dock_pill.left + px(12) && div_x < dock_pill.right - px(12) {
+            canvas.blend_vline(
+                div_x,
+                dock_pill.top + px(10),
+                dock_pill.bottom - px(10),
+                rgb(255, 255, 255),
+                if th.light { 0.40 } else { 0.22 },
+            );
+        }
     } else if dock_mode {
         // macOS Floating Dock dynamic frosted glass sheen + rim + subtle divider
         let rc_pal = crate::theme::rim_colors();
@@ -1674,11 +1693,25 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             canvas.blend_round_rect(&r, px(8), th.bar_hover, focus_a);
         }
 
-        paint_tile(&mut canvas, &rect, box_h, lift);
+        if !menubar_mode {
+            paint_tile(&mut canvas, &rect, box_h, lift);
+        }
 
-        let s = if pressed { px(22) } else { px(24) };
+        let s = if menubar_mode {
+            if pressed { px(26) } else { (px(30) as f32 + alpha * px(4) as f32).round() as i32 }
+        } else if pressed {
+            px(22)
+        } else {
+            px(24)
+        };
         let ix = (rect.left + rect.right) / 2 - s / 2;
-        let lift_y = if dock_mode { (alpha * px(3) as f32).round() as i32 } else { 0 };
+        let lift_y = if menubar_mode {
+            (alpha * px(5) as f32).round() as i32
+        } else if dock_mode {
+            (alpha * px(3) as f32).round() as i32
+        } else {
+            0
+        };
         let iy = height / 2 - s / 2 - lift_y - if island_mode || dock_mode { px(1) } else { 0 };
         let is_store = entry
             .pin
@@ -2076,6 +2109,8 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
 
     if island_mode {
         canvas.apply_multi_pill_mask(&[left_island, dock_pill, right_island], px(20), 255);
+    } else if dock_mode && menubar_mode {
+        canvas.apply_pill_mask(&dock_pill, px(18), 255);
     } else if dock_mode {
         canvas.apply_pill_mask(&dock_pill, px(16), 255);
     } else {
