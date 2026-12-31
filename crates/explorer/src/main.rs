@@ -359,40 +359,42 @@ unsafe fn is_dark_theme() -> bool {
 
 fn palette_for(dark: bool) -> Palette {
     if dark {
+        // AetherOS Obsidian Glass Vault palette (matched to blueprint HTML)
         Palette {
-            bg: rgb(24, 25, 29),
-            surface: rgb(33, 35, 41),
-            chrome: rgb(19, 20, 24),
-            cmdbar: rgb(28, 30, 35),
-            row_alt: rgb(28, 30, 35),
-            row_hov: rgb(43, 46, 54),
-            row_sel: rgb(35, 52, 74),
-            border: rgb(42, 45, 53),
-            text: rgb(238, 240, 245),
-            dim: rgb(148, 154, 166),
-            accent: rgb(86, 168, 250),
-            accent_bg: rgb(33, 50, 72),
-            danger: rgb(236, 98, 102),
-            folder: rgb(242, 198, 92),
-            bar_bg: rgb(46, 49, 58),
+            bg: rgb(17, 19, 26),        // #11131A window canvas
+            surface: rgb(22, 25, 34),   // #161922 inset sidebar / cards
+            chrome: rgb(14, 16, 22),    // #0E1016 top chrome
+            cmdbar: rgb(20, 22, 30),    // #14161E command/breadcrumb bar
+            row_alt: rgb(20, 22, 30),   // subtle alternating row
+            row_hov: rgb(32, 36, 48),   // soft glass hover
+            row_sel: rgb(58, 44, 24),   // warm amber selection tint
+            border: rgb(39, 43, 54),    // crisp hairline border
+            text: rgb(244, 245, 247),   // #F4F5F7 primary text
+            dim: rgb(161, 167, 179),    // #A1A7B3 secondary text
+            accent: rgb(245, 158, 11),  // #F59E0B AetherOS amber accent
+            accent_bg: rgb(54, 41, 20), // soft amber pill highlight
+            danger: rgb(251, 113, 133), // #FB7185 rose close/delete
+            folder: rgb(245, 178, 52),  // warm amber folder hue
+            bar_bg: rgb(34, 38, 49),    // inset track/bar bg
         }
     } else {
+        // AetherOS Nordic Frost palette
         Palette {
-            bg: rgb(243, 243, 245),
-            surface: rgb(252, 252, 253),
-            chrome: rgb(232, 236, 242),
-            cmdbar: rgb(247, 248, 250),
-            row_alt: rgb(248, 249, 251),
-            row_hov: rgb(234, 238, 245),
-            row_sel: rgb(208, 228, 252),
-            border: rgb(214, 218, 224),
-            text: rgb(28, 28, 30),
-            dim: rgb(96, 100, 110),
-            accent: rgb(0, 103, 192),
-            accent_bg: rgb(218, 236, 255),
-            danger: rgb(196, 43, 28),
-            folder: rgb(214, 158, 30),
-            bar_bg: rgb(222, 226, 232),
+            bg: rgb(250, 251, 254),
+            surface: rgb(242, 245, 250),
+            chrome: rgb(232, 237, 245),
+            cmdbar: rgb(244, 246, 250),
+            row_alt: rgb(245, 247, 251),
+            row_hov: rgb(232, 238, 248),
+            row_sel: rgb(219, 234, 254),
+            border: rgb(214, 222, 234),
+            text: rgb(15, 23, 42),
+            dim: rgb(71, 85, 105),
+            accent: rgb(37, 99, 235),   // #2563EB cobalt accent
+            accent_bg: rgb(219, 234, 254),
+            danger: rgb(225, 29, 72),
+            folder: rgb(56, 148, 246),
+            bar_bg: rgb(226, 232, 240),
         }
     }
 }
@@ -1450,11 +1452,18 @@ unsafe fn apply_theme(hwnd: HWND) {
         &backdrop as *const i32 as *const core::ffi::c_void,
         std::mem::size_of::<i32>() as u32,
     );
-    let rust_border: u32 = rim::dwm_border_color(); // synced Ferrum rim
+    let cap_col: u32 = if dark { rgb(14, 16, 22) } else { rgb(232, 237, 245) };
     let _ = DwmSetWindowAttribute(
         hwnd,
-        34,
-        &rust_border as *const u32 as *const core::ffi::c_void,
+        35, // DWMWA_CAPTION_COLOR
+        &cap_col as *const u32 as *const core::ffi::c_void,
+        4,
+    );
+    let border_col: u32 = if dark { rgb(56, 60, 72) } else { rgb(203, 213, 225) };
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        34, // DWMWA_BORDER_COLOR
+        &border_col as *const u32 as *const core::ffi::c_void,
         4,
     );
 }
@@ -5240,7 +5249,7 @@ fn main() {
         let hwnd = CreateWindowExW(
             0,
             cls.as_ptr(),
-            wide("Ferrum Files").as_ptr(),
+            wide("Vault — Ferrum Files").as_ptr(),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
