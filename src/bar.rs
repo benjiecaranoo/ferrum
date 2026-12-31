@@ -1673,7 +1673,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         // Windows 11 marks the focused app with a neutral filled rounded square
         // behind the icon — no outline, no accent wash. The accent shows up
         // only in the running pill underneath.
-        if entry.focused {
+        if entry.focused && !menubar_mode {
             let focus_a = if th.light { 0.085 } else { 0.11 };
             let r = if dock_mode {
                 RECT {
@@ -1697,8 +1697,21 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             paint_tile(&mut canvas, &rect, box_h, lift);
         }
 
+        let wave = if menubar_mode {
+            match bar.hover {
+                Hover::Entry(hi) => match (i as i32 - hi as i32).abs() {
+                    0 => alpha.max(0.85),
+                    1 => 0.46,
+                    2 => 0.18,
+                    _ => 0.0,
+                },
+                _ => 0.0,
+            }
+        } else {
+            0.0
+        };
         let s = if menubar_mode {
-            if pressed { px(26) } else { (px(30) as f32 + alpha * px(4) as f32).round() as i32 }
+            if pressed { px(26) } else { (px(30) as f32 + wave * px(10) as f32).round() as i32 }
         } else if pressed {
             px(22)
         } else {
@@ -1706,13 +1719,13 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         };
         let ix = (rect.left + rect.right) / 2 - s / 2;
         let lift_y = if menubar_mode {
-            (alpha * px(5) as f32).round() as i32
+            (wave * px(7) as f32).round() as i32
         } else if dock_mode {
             (alpha * px(3) as f32).round() as i32
         } else {
             0
         };
-        let iy = height / 2 - s / 2 - lift_y - if island_mode || dock_mode { px(1) } else { 0 };
+        let iy = (height / 2 - s / 2 - lift_y - if island_mode || dock_mode { px(1) } else { 0 }).max(px(1));
         let is_store = entry
             .pin
             .and_then(|pi| st.pins.get(pi))
@@ -1781,7 +1794,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                     (px(6), th.indicator_dim)
                 };
                 let dot_h = if st.menubar_mode { dot_w } else { px(3).max(2) };
-                if entry.focused {
+                if entry.focused && !menubar_mode {
                     // Soft ambient glow halo behind the active pill
                     canvas.blend_round_rect(
                         &RECT {
