@@ -22,6 +22,8 @@ const TASK_VIEW: i32 = 44;
 const WIDGET_BUTTON: i32 = 44;
 const ENTRY_WIDTH: i32 = 44;
 static ACTIVE_WS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static FOCUS_RUNNING: AtomicBool = AtomicBool::new(false);
+static FOCUS_END_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const CHEVRON: i32 = 32;
 const INLINE_ICON: i32 = 32;
 const QUICK_SETTINGS: i32 = 56;
@@ -159,15 +161,25 @@ fn hover_tip_text(st: &AppState, h: Hover) -> String {
             )
         },
         Hover::Bell => {
-            let n: usize = st.flyout.groups.iter().map(|g| g.items.len()).sum();
-            if n == 0 {
-                "Notifications".to_string()
+            if st.island_mode {
+                if FOCUS_RUNNING.load(Ordering::Relaxed) {
+                    "Click to stop Focus timer".to_string()
+                } else {
+                    "Click to start 25:00 Focus timer".to_string()
+                }
             } else {
-                format!("{} notification{}", n, if n == 1 { "" } else { "s" })
+                let n: usize = st.flyout.groups.iter().map(|g| g.items.len()).sum();
+                if n == 0 {
+                    "Notifications".to_string()
+                } else {
+                    format!("{} notification{}", n, if n == 1 { "" } else { "s" })
+                }
             }
         }
         Hover::Desktop => {
-            if st.dock_mode && st.menubar_mode {
+            if st.island_mode {
+                "Toggle Drop Shelf (Ctrl+Shift+D)".to_string()
+            } else if st.dock_mode && st.menubar_mode {
                 "Trash".to_string()
             } else {
                 "Show desktop".to_string()
@@ -449,13 +461,13 @@ pub fn layout(
         let pad_x = px(12);
         let gap = px(12);
         let div_gap = px(10);
-        let left_w = if show_widgets { px(208) } else { 0 };
+        let left_w = if show_widgets { px(296) } else { 0 };
+        let focus_w = px(94);
+        let shelf_w = px(32);
         let center_w = pad_x * 2 + group_width + div_gap;
-        let right_w = px(12) * 2 + tray_w;
-        bar.desktop_rect = empty;
-        bar.bell_rect = empty;
+        let right_w = px(10) * 2 + focus_w + shelf_w + tray_w;
 
-        // Left wing: Weather widget trigger pill
+        // Left wing: Weather + Watchdog Active sparkline
         if show_widgets {
             bar.widgets_rect = RECT {
                 left: px(14),
@@ -493,9 +505,13 @@ pub fn layout(
             cx += px(ENTRY_WIDTH);
         }
 
-        // Right wing: [Chevron | Inline Tray | Quick Settings | Clock]
+        // Right wing: [Focus Timer | Drop Shelf | Chevron | Inline Tray | Quick Settings | Clock]
         let rx0 = width - px(14) - right_w;
-        let mut rx = rx0 + px(12);
+        let mut rx = rx0 + px(10);
+        bar.bell_rect = RECT { left: rx, top: 0, right: rx + focus_w, bottom: height };
+        rx += focus_w;
+        bar.desktop_rect = RECT { left: rx, top: 0, right: rx + shelf_w, bottom: height };
+        rx += shelf_w;
         bar.chevron_rect = RECT { left: rx, top: 0, right: rx + chev_w, bottom: height };
         rx += chev_w;
         bar.inline_rects.clear();
@@ -1527,8 +1543,13 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     };
     let right_island = if island_mode {
         let b = &st.bars[index];
+        let left_edge = if b.bell_rect.right > b.bell_rect.left {
+            b.bell_rect.left - px(10)
+        } else {
+            b.chevron_rect.left - px(12)
+        };
         RECT {
-            left: b.chevron_rect.left - px(12),
+            left: left_edge,
             top: px(2),
             right: (b.clock_rect.right + px(12)).min(width - px(4)),
             bottom: height - px(4),
@@ -1543,7 +1564,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         let cur_hov = st.bars[index].hover;
         let left_hov = matches!(cur_hov, Hover::Widgets);
         let center_hov = matches!(cur_hov, Hover::Start | Hover::Search | Hover::TaskView | Hover::Entry(_));
-        let right_hov = matches!(cur_hov, Hover::Chevron | Hover::InlineTray(_) | Hover::Quick | Hover::Clock | Hover::Bell);
+        let right_hov = matches!(cur_hov, Hover::Chevron | Hover::InlineTray(_) | Hover::Quick | Hover::Clock | Hover::Bell | Hover::Desktop);
         for (isl, is_h) in [(&left_island, left_hov), (&dock_pill, center_hov), (&right_island, right_hov)] {
             if isl.right <= isl.left {
                 continue;
@@ -2093,28 +2114,61 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 city
             };
             let line2 = format!("{}  |  {}", short_cond, city_lbl);
+            let div_x = wr.left + px(142);
             let mut r1 = RECT {
-                left: wr.left + px(38),
+                left: wr.left + px(36),
                 top: wr.top + px(5),
-                right: wr.right - px(12),
+                right: div_x - px(6),
                 bottom: cy + px(1),
             };
             let mut r2 = RECT {
-                left: wr.left + px(38),
+                left: wr.left + px(36),
                 top: cy,
-                right: wr.right - px(12),
+                right: div_x - px(6),
                 bottom: wr.bottom - px(4),
             };
-            draw_text(dc, &line1, &mut r1, font, rgb(248, 250, 252), false);
-            draw_text(dc, &line2, &mut r2, font, rgb(148, 163, 184), false);
-            // Live green Watchdog heartbeat dot on right side of the Left Wing
+            draw_text(dc, &format!("{} {}", line1, city_lbl), &mut r1, font, rgb(248, 250, 252), false);
+            draw_text(dc, &short_cond, &mut r2, font, rgb(148, 163, 184), false);
+
+            // Subtle divider + Watchdog: Active + green sparkline wave
+            canvas.blend_vline(div_x, wr.top + px(10), wr.bottom - px(10), rgb(255, 255, 255), 0.14);
             let dot_r = RECT {
-                left: wr.right - px(16),
+                left: div_x + px(9),
                 top: cy - px(3),
-                right: wr.right - px(10),
+                right: div_x + px(15),
                 bottom: cy + px(3),
             };
             canvas.blend_round_rect(&dot_r, px(3), rgb(74, 222, 128), 0.95);
+            let mut wr1 = RECT {
+                left: div_x + px(21),
+                top: wr.top + px(5),
+                right: wr.right - px(44),
+                bottom: cy + px(1),
+            };
+            let mut wr2 = RECT {
+                left: div_x + px(21),
+                top: cy,
+                right: wr.right - px(44),
+                bottom: wr.bottom - px(4),
+            };
+            draw_text(dc, "Watchdog", &mut wr1, font, rgb(226, 232, 240), false);
+            draw_text(dc, "Active", &mut wr2, font, rgb(74, 222, 128), false);
+
+            // Mini green sparkline wave on far right of Left Wing
+            let sp_x0 = wr.right - px(42);
+            let sp_x1 = wr.right - px(10);
+            let sp_y0 = cy - px(7);
+            let sp_y1 = cy + px(7);
+            let pts: [f32; 7] = [0.25, 0.55, 0.35, 0.72, 0.45, 0.85, 0.60];
+            let pen = CreatePen(PS_SOLID, px(2).max(1), rgb(74, 222, 128));
+            let op = SelectObject(dc, pen as HGDIOBJ);
+            for (pi, &v) in pts.iter().enumerate() {
+                let px_x = sp_x0 + (pi as i32 * (sp_x1 - sp_x0)) / (pts.len() as i32 - 1);
+                let px_y = sp_y1 - ((sp_y1 - sp_y0) as f32 * v).round() as i32;
+                if pi == 0 { MoveToEx(dc, px_x, px_y, null_mut()); } else { LineTo(dc, px_x, px_y); }
+            }
+            SelectObject(dc, op);
+            DeleteObject(pen as HGDIOBJ);
         } else {
             let alpha = hover_alpha(&bar, Hover::Widgets);
             let a = hover_mix(alpha, widgets_open);
@@ -2170,6 +2224,63 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             );
             SelectObject(dc, old_font);
             SetTextColor(dc, old_color);
+        }
+    }
+
+    // Lumina 11 Right Wing: Focus Timer pill (bar.bell_rect) + Drop Shelf toggle (bar.desktop_rect)
+    if island_mode && bar.bell_rect.right > bar.bell_rect.left {
+        let running = FOCUS_RUNNING.load(Ordering::Relaxed);
+        let now_ms = GetTickCount64();
+        let end_ms = FOCUS_END_MS.load(Ordering::Relaxed);
+        let rem_secs = if running && end_ms > now_ms {
+            ((end_ms - now_ms) / 1000) as u64
+        } else {
+            if running && end_ms <= now_ms {
+                FOCUS_RUNNING.store(false, Ordering::Relaxed);
+            }
+            25 * 60
+        };
+        let label = format!("{:02}:{:02} Focus", rem_secs / 60, rem_secs % 60);
+        let pill = RECT {
+            left: bar.bell_rect.left + px(2),
+            top: height / 2 - px(13),
+            right: bar.bell_rect.right - px(4),
+            bottom: height / 2 + px(13),
+        };
+        let hov = hover_alpha(&bar, Hover::Bell);
+        canvas.blend_round_rect(
+            &pill,
+            px(6),
+            if running { rgb(56, 189, 248) } else { rgb(255, 255, 255) },
+            if running { 0.22 } else { 0.07 + hov * 0.06 },
+        );
+        canvas.stroke_round_rect_aa(
+            &pill,
+            px(6),
+            if running { rgb(96, 165, 250) } else { rgb(148, 163, 184) },
+            if running { 0.65 } else { 0.24 },
+        );
+        let mut fr = pill;
+        let old_f = SelectObject(dc, font as HGDIOBJ);
+        SetTextColor(dc, if running { rgb(125, 211, 252) } else { rgb(226, 232, 240) });
+        SetBkMode(dc, TRANSPARENT as i32);
+        let wf = wide(&label);
+        DrawTextW(dc, wf.as_ptr(), wf.len() as i32 - 1, &mut fr, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+        SelectObject(dc, old_f);
+
+        // Drop Shelf toggle button (bar.desktop_rect)
+        let dr = bar.desktop_rect;
+        if dr.right > dr.left {
+            let dhov = hover_alpha(&bar, Hover::Desktop);
+            paint_tile(&mut canvas, &dr, px(28), dhov * 0.11);
+            glyphs::paint(
+                &mut canvas,
+                glyphs::WIDGETS,
+                (dr.left + dr.right) / 2,
+                height / 2,
+                px(16),
+                if dhov > 0.1 { rgb(125, 211, 252) } else { rgb(226, 232, 240) },
+            );
         }
     }
 
@@ -2425,7 +2536,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             SelectObject(canvas.dc, of);
             DeleteObject(ic_font as HGDIOBJ);
         }
-    } else {
+    } else if !island_mode {
         let alpha = hover_alpha(&bar, Hover::Desktop);
         if alpha > 0.01 {
             canvas.blend_vline(bar.desktop_rect.left, px(10), height - px(10), th.bar_top_border, 0.35 * alpha);
@@ -2645,9 +2756,29 @@ pub unsafe fn on_left_down(hwnd: HWND, st: &mut AppState, bar_index: usize, x: i
             }
         }
         Hover::Quick => crate::quick::toggle(st, bar_index),
-        Hover::Clock | Hover::Bell => flyout::toggle_flyout(st, bar_index),
+        Hover::Clock => flyout::toggle_flyout(st, bar_index),
+        Hover::Bell => {
+            if st.island_mode {
+                let was_running = FOCUS_RUNNING.load(Ordering::Relaxed);
+                if was_running {
+                    FOCUS_RUNNING.store(false, Ordering::Relaxed);
+                } else {
+                    FOCUS_END_MS.store(GetTickCount64() + 25 * 60 * 1000, Ordering::Relaxed);
+                    FOCUS_RUNNING.store(true, Ordering::Relaxed);
+                }
+                if let Some(b) = st.bars.get(bar_index) {
+                    if !b.hwnd.is_null() {
+                        InvalidateRect(b.hwnd, null_mut(), FALSE);
+                    }
+                }
+            } else {
+                flyout::toggle_flyout(st, bar_index);
+            }
+        }
         Hover::Desktop => {
-            if st.dock_mode && st.menubar_mode {
+            if st.island_mode {
+                crate::shelf::toggle();
+            } else if st.dock_mode && st.menubar_mode {
                 let _ = std::process::Command::new("explorer.exe")
                     .arg("shell:RecycleBinFolder")
                     .spawn();
