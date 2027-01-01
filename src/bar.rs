@@ -1552,8 +1552,8 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             canvas.stroke_round_rect_aa(
                 isl,
                 rad,
-                rgb(255, 255, 255),
-                if is_h { 0.30 } else { 0.20 },
+                if is_h { rgb(186, 214, 250) } else { rgb(138, 162, 198) },
+                if is_h { 0.52 } else { 0.34 },
             );
         }
         // Subtle 1px vertical divider between Task View and App Icons

@@ -178,9 +178,10 @@ impl Canvas {
             let py = y as f32 + 0.5;
             for x in x0..x1 {
                 let d = Self::round_rect_sdf(x as f32 + 0.5, py, l, t, ri, bo, rad);
-                // Band from d = -1.0 to d = 0.0 (inner 1 px stroke).
-                let outer = (0.5 - d).clamp(0.0, 1.0);
-                let inner = (-0.5 - d).clamp(0.0, 1.0);
+                // Uniform 1px inner stroke centered at d = -0.55 so curved corners
+                // keep the exact same brightness as straight edges when masked.
+                let outer = (0.15 - d).clamp(0.0, 1.0);
+                let inner = (-1.05 - d).clamp(0.0, 1.0);
                 let cov = (outer - inner).clamp(0.0, 1.0);
                 if cov > 0.0 {
                     self.blend_px(x, y, r, g, b, alpha * cov);
@@ -410,16 +411,11 @@ impl Canvas {
                     let y0 = pill.top as f32;
                     let x1 = pill.right as f32;
                     let y1 = pill.bottom as f32;
-                    if px >= x0 && px <= x1 && py >= y0 && py <= y1 {
-                        let cx = ((x0 + r).max(px)).min(x1 - r);
-                        let cy = ((y0 + r).max(py)).min(y1 - r);
-                        let dx = (px - cx).abs();
-                        let dy = (py - cy).abs();
-                        let cov = if dx > 0.0 && dy > 0.0 {
-                            (r - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0.0, 1.0)
-                        } else {
-                            1.0
-                        };
+                    if px >= x0 - 1.0 && px <= x1 + 1.0 && py >= y0 - 1.0 && py <= y1 + 1.0 {
+                        let min_dim = (x1 - x0).min(y1 - y0).max(1.0);
+                        let rad_c = r.min(min_dim * 0.5);
+                        let d = Self::round_rect_sdf(px, py, x0, y0, x1, y1, rad_c);
+                        let cov = (0.5 - d).clamp(0.0, 1.0);
                         if cov > best {
                             best = cov;
                             if best >= 1.0 {
