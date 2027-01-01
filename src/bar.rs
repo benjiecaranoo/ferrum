@@ -452,22 +452,28 @@ pub fn layout(
         + tv_w
         + bar.entries.len() as i32 * px(ENTRY_WIDTH);
 
-    let tray_w = chev_w + inline_n as i32 * inline_w + quick_w + clock_w;
+    let _tray_w = chev_w + inline_n as i32 * inline_w + quick_w + clock_w;
     if island_mode {
-        // Lumina 11 Tri-Glass Floating Taskbar:
-        // Left Wing:   [Weather 28°C / City] (opens Widgets)
-        // Center Dock: [Start Gem | Search Ctrl+K | Task View | Apps...]
-        // Right Wing:  [Chevron | Inline Tray | Quick Settings | Clock]
-        let pad_x = px(12);
+        // Obsidian Frosted Glass Tri-Wing Floating Taskbar:
+        // Left Wing:   [Dev | Game | Web | +] Workspace Switcher
+        // Center Dock: [Start Gem | Search icon | Divider | Apps...]
+        // Right Wing:  [25:00 | Chevron | Network & Volume | 11:35 AM · 1/1/2027]
+        let pad_x = px(10);
         let gap = px(12);
         let div_gap = px(10);
-        let left_w = if show_widgets { px(296) } else { 0 };
-        let focus_w = px(94);
-        let shelf_w = px(32);
-        let center_w = pad_x * 2 + group_width + div_gap;
-        let right_w = px(10) * 2 + focus_w + shelf_w + tray_w;
+        let left_w = if show_widgets { px(244) } else { 0 };
+        let focus_w = px(68);
+        let shelf_w = 0;
+        let compact_search_w = if search_w > 0 { px(38) } else { 0 };
+        let compact_clock_w = px(136);
+        let compact_group_w = px(START_BUTTON)
+            + compact_search_w
+            + bar.entries.len() as i32 * px(ENTRY_WIDTH);
+        let center_w = pad_x * 2 + compact_group_w + div_gap;
+        let compact_tray_w = chev_w + inline_n as i32 * inline_w + quick_w + compact_clock_w;
+        let right_w = px(10) * 2 + focus_w + shelf_w + compact_tray_w;
 
-        // Left wing: Weather + Watchdog Active sparkline
+        // Left wing: Workspace Switcher [Dev | Game | Web | +]
         if show_widgets {
             bar.widgets_rect = RECT {
                 left: px(14),
@@ -479,25 +485,20 @@ pub fn layout(
             bar.widgets_rect = empty;
         }
 
-        // Center dock: [Start Gem | Search pill | Task View | Divider | Pinned & Running Apps]
+        // Center dock: [Start Gem | Search icon | Divider | Pinned & Running Apps]
         let min_cx = if show_widgets { bar.widgets_rect.right + gap } else { px(14) };
         let max_cx = (width - px(14) - right_w - gap - center_w).max(min_cx);
         let cx0 = ((width - center_w) / 2).clamp(min_cx, max_cx);
         let mut cx = cx0 + pad_x;
         bar.start_rect = RECT { left: cx, top: 0, right: cx + px(START_BUTTON), bottom: height };
         cx += px(START_BUTTON);
-        if search_w > 0 {
-            bar.search_rect = RECT { left: cx, top: 0, right: cx + search_w, bottom: height };
-            cx += search_w;
+        if compact_search_w > 0 {
+            bar.search_rect = RECT { left: cx, top: 0, right: cx + compact_search_w, bottom: height };
+            cx += compact_search_w;
         } else {
             bar.search_rect = empty;
         }
-        if tv_w > 0 {
-            bar.taskview_rect = RECT { left: cx, top: 0, right: cx + tv_w, bottom: height };
-            cx += tv_w;
-        } else {
-            bar.taskview_rect = empty;
-        }
+        bar.taskview_rect = empty;
         cx += div_gap;
         bar.entry_rects.clear();
         for _ in &bar.entries {
@@ -505,13 +506,12 @@ pub fn layout(
             cx += px(ENTRY_WIDTH);
         }
 
-        // Right wing: [Focus Timer | Drop Shelf | Chevron | Inline Tray | Quick Settings | Clock]
+        // Right wing: [25:00 Focus | Chevron | Inline Tray | Quick Settings | Clock · Date]
         let rx0 = width - px(14) - right_w;
         let mut rx = rx0 + px(10);
         bar.bell_rect = RECT { left: rx, top: 0, right: rx + focus_w, bottom: height };
         rx += focus_w;
-        bar.desktop_rect = RECT { left: rx, top: 0, right: rx + shelf_w, bottom: height };
-        rx += shelf_w;
+        bar.desktop_rect = empty;
         bar.chevron_rect = RECT { left: rx, top: 0, right: rx + chev_w, bottom: height };
         rx += chev_w;
         bar.inline_rects.clear();
@@ -521,7 +521,7 @@ pub fn layout(
         }
         bar.quick_rect = RECT { left: rx, top: 0, right: rx + quick_w, bottom: height };
         rx += quick_w;
-        bar.clock_rect = RECT { left: rx, top: 0, right: rx + clock_w, bottom: height };
+        bar.clock_rect = RECT { left: rx, top: 0, right: rx + compact_clock_w, bottom: height };
 
         return RECT { left: cx0, top: px(2), right: cx0 + center_w, bottom: height - px(4) };
     }
@@ -1435,9 +1435,12 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
     }
 }
 
+#[allow(dead_code)]
 static MEDIA_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[allow(dead_code)]
 static MEDIA_PLAYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
+#[allow(dead_code)]
 unsafe fn send_media_vk(vk: u8) {
     windows_sys::Win32::UI::Input::KeyboardAndMouse::keybd_event(vk, 0, 0, 0);
     windows_sys::Win32::UI::Input::KeyboardAndMouse::keybd_event(
@@ -1603,8 +1606,8 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         RECT { left: 0, top: 0, right: 0, bottom: 0 }
     };
     if island_mode {
-        // Lumina 11 solid obsidian capsules with subtle 6px corners and a crisp 1px rim
-        let bg_col = rgb(24, 30, 44);
+        // Obsidian Frosted Glass solid #181B22 capsules with subtle 6px corners and crisp 1px rim
+        let bg_col = rgb(24, 27, 34);
         let rad = px(6);
         let cur_hov = st.bars[index].hover;
         let left_hov = matches!(cur_hov, Hover::Widgets);
@@ -1618,8 +1621,8 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             canvas.stroke_round_rect_aa(
                 isl,
                 rad,
-                if is_h { rgb(186, 214, 250) } else { rgb(138, 162, 198) },
-                if is_h { 0.52 } else { 0.34 },
+                if is_h { rgb(104, 232, 250) } else { rgb(255, 255, 255) },
+                if is_h { 0.45 } else { 0.20 },
             );
         }
         // Subtle 1px vertical divider between Task View and App Icons
@@ -2034,7 +2037,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     }
 
     // Search: rounded Windows 11 Search box pill, icon only, or hidden.
-    if search_mode == 1 && bar.search_rect.right > bar.search_rect.left {
+    if !island_mode && search_mode == 1 && bar.search_rect.right > bar.search_rect.left {
         let alpha = hover_alpha(&bar, Hover::Search);
         let pad_x = px(6);
         let pill_h = px(30);
@@ -2093,7 +2096,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             bottom: pill.bottom,
         };
         draw_text(dc, "Ctrl+K", &mut kr, font_sm, th.text_dim, true);
-    } else if search_mode == 0 && bar.search_rect.right > bar.search_rect.left {
+    } else if (island_mode || search_mode == 0) && bar.search_rect.right > bar.search_rect.left {
         let alpha = hover_alpha(&bar, Hover::Search);
         let a = hover_mix(alpha, search_open);
         paint_tile(&mut canvas, &bar.search_rect, box_h, a);
@@ -2120,7 +2123,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         open_marker(&mut canvas, &bar.taskview_rect, taskview_open);
     }
 
-    // Widgets: live weather + watchdog capsule, or interactive Media Mode in Lumina 11 island_mode.
+    // Left Wing: Workspace Switcher [Dev | Game | Web | +] in island_mode
     if show_widgets && bar.widgets_rect.right > bar.widgets_rect.left {
         if island_mode {
             let wr = bar.widgets_rect;
@@ -2137,184 +2140,73 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 DEFAULT_CHARSET as u32,
                 OUT_DEFAULT_PRECIS as u32,
                 CLIP_DEFAULT_PRECIS as u32,
-                6,
+                4,
                 DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
                 wide("Segoe Fluent Icons").as_ptr(),
             );
-            if MEDIA_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-                // Media Mode: album badge + title + cyan waveform bars + Prev/Play/Next + back
-                let art = RECT {
-                    left: wr.left + px(8),
-                    top: cy - px(13),
-                    right: wr.left + px(34),
-                    bottom: cy + px(13),
+            let active_ws = ACTIVE_WS.load(std::sync::atomic::Ordering::Relaxed);
+            let pill_w = px(66);
+            let pill_h = px(26);
+            let gap_w = px(4);
+            let mut x = wr.left + px(6);
+            for (wi, (glyph, label)) in [
+                ("\u{E7F4}", "Dev"),
+                ("\u{E7FC}", "Game"),
+                ("\u{E774}", "Web"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let pr = RECT {
+                    left: x,
+                    top: cy - pill_h / 2,
+                    right: x + pill_w,
+                    bottom: cy + pill_h / 2,
                 };
-                canvas.blend_round_rect(&art, px(6), rgb(44, 72, 132), 1.0);
-                canvas.stroke_round_rect_aa(&art, px(6), rgb(96, 165, 250), 0.55);
-                let mut art_ic = art;
-                draw_text(dc, "\u{E8D6}", &mut art_ic, f_ic_m, rgb(125, 211, 252), true);
-
-                let mut t1 = RECT {
-                    left: art.right + px(8),
-                    top: wr.top + px(5),
-                    right: art.right + px(88),
-                    bottom: cy + px(1),
+                let act = wi == active_ws;
+                if act {
+                    canvas.blend_round_rect(&pr, px(6), rgb(43, 46, 54), 1.0);
+                    canvas.stroke_round_rect_aa(&pr, px(6), rgb(106, 168, 255), 0.78);
+                }
+                let mut ir = RECT {
+                    left: pr.left + px(6),
+                    top: pr.top,
+                    right: pr.left + px(22),
+                    bottom: pr.bottom,
                 };
-                let mut t2 = RECT {
-                    left: art.right + px(8),
-                    top: cy,
-                    right: art.right + px(88),
-                    bottom: wr.bottom - px(4),
+                let mut tr = RECT {
+                    left: pr.left + px(24),
+                    top: pr.top,
+                    right: pr.right - px(4),
+                    bottom: pr.bottom,
                 };
-                draw_text(dc, "Media Mode", &mut t1, font_semi, rgb(248, 250, 252), false);
                 draw_text(
                     dc,
-                    if MEDIA_PLAYING.load(std::sync::atomic::Ordering::Relaxed) {
-                        "Now Playing"
-                    } else {
-                        "Paused"
-                    },
-                    &mut t2,
-                    font_sm,
-                    rgb(125, 211, 252),
+                    glyph,
+                    &mut ir,
+                    f_ic_m,
+                    if act { rgb(104, 232, 250) } else { rgb(164, 174, 192) },
                     false,
                 );
-
-                // Cyan waveform bars
-                let wf_x0 = art.right + px(90);
-                let wf_bars: [i32; 11] = [4, 9, 6, 13, 10, 15, 8, 12, 6, 10, 5];
-                let playing = MEDIA_PLAYING.load(std::sync::atomic::Ordering::Relaxed);
-                for (bi, &bh_base) in wf_bars.iter().enumerate() {
-                    let bh = if playing { px(bh_base) } else { px(3) };
-                    let bx = wf_x0 + bi as i32 * px(5);
-                    if bx + px(3) < wr.right - px(102) {
-                        let br = RECT {
-                            left: bx,
-                            top: cy - bh / 2,
-                            right: bx + px(2).max(2),
-                            bottom: cy + bh / 2,
-                        };
-                        canvas.blend_round_rect(&br, px(1), rgb(96, 165, 250), if playing { 0.92 } else { 0.40 });
-                    }
-                }
-
-                // Transport buttons: Prev, Play/Pause, Next, Back-to-Weather
-                let btn_w = px(22);
-                let back_r = RECT { left: wr.right - px(24), top: cy - px(11), right: wr.right - px(6), bottom: cy + px(11) };
-                let next_r = RECT { left: back_r.left - btn_w - px(2), top: cy - px(11), right: back_r.left - px(2), bottom: cy + px(11) };
-                let play_r = RECT { left: next_r.left - btn_w - px(2), top: cy - px(11), right: next_r.left - px(2), bottom: cy + px(11) };
-                let prev_r = RECT { left: play_r.left - btn_w - px(2), top: cy - px(11), right: play_r.left - px(2), bottom: cy + px(11) };
-                canvas.blend_round_rect(&play_r, px(5), rgb(96, 165, 250), 0.22);
-                let mut pr = prev_r;
-                let mut plr = play_r;
-                let mut nr = next_r;
-                let mut br = back_r;
-                draw_text(dc, "\u{E892}", &mut pr, f_ic_m, rgb(226, 232, 240), true);
-                draw_text(dc, if playing { "\u{E769}" } else { "\u{E768}" }, &mut plr, f_ic_m, rgb(248, 250, 252), true);
-                draw_text(dc, "\u{E893}", &mut nr, f_ic_m, rgb(226, 232, 240), true);
-                draw_text(dc, "\u{E711}", &mut br, f_ic_m, rgb(148, 163, 184), true);
-            } else {
-                crate::macwidgets::ensure_weather_fetch(bar.hwnd as isize);
-                let (temp_c, cond, city) = crate::macwidgets::weather_summary();
-                let icon_cx = wr.left + px(22);
-                // Warm sun dot behind subtle cloud bar
-                let sun = RECT {
-                    left: icon_cx - px(7),
-                    top: cy - px(8),
-                    right: icon_cx + px(3),
-                    bottom: cy + px(2),
-                };
-                canvas.blend_round_rect(&sun, px(5), rgb(251, 191, 36), 0.95);
-                let cloud = RECT {
-                    left: icon_cx - px(5),
-                    top: cy - px(2),
-                    right: icon_cx + px(9),
-                    bottom: cy + px(6),
-                };
-                canvas.blend_round_rect(&cloud, px(4), rgb(241, 245, 249), 0.92);
-
-                let line1 = if temp_c == "—°" {
-                    "28°C".to_string()
-                } else {
-                    temp_c
-                };
-                let short_cond = if cond.len() > 14 {
-                    cond.split_whitespace().take(2).collect::<Vec<_>>().join(" ")
-                } else {
-                    cond
-                };
-                let city_lbl = if city == "Local" {
-                    "Kananga".to_string()
-                } else {
-                    city
-                };
-                let div_x = wr.left + px(136);
-                let mut r1 = RECT {
-                    left: wr.left + px(36),
-                    top: wr.top + px(5),
-                    right: div_x - px(4),
-                    bottom: cy + px(1),
-                };
-                let mut r2 = RECT {
-                    left: wr.left + px(36),
-                    top: cy,
-                    right: div_x - px(4),
-                    bottom: wr.bottom - px(4),
-                };
-                draw_text(dc, &format!("{} {}", line1, city_lbl), &mut r1, font_semi, rgb(248, 250, 252), false);
-                draw_text(dc, &short_cond, &mut r2, font_sm, rgb(148, 163, 184), false);
-
-                // Subtle divider + Watchdog: Active + green sparkline + Media Mode button
-                canvas.blend_vline(div_x, wr.top + px(10), wr.bottom - px(10), rgb(255, 255, 255), 0.14);
-                let dot_r = RECT {
-                    left: div_x + px(8),
-                    top: cy - px(3),
-                    right: div_x + px(14),
-                    bottom: cy + px(3),
-                };
-                canvas.blend_round_rect(&dot_r, px(3), rgb(74, 222, 128), 0.95);
-                let mut wr1 = RECT {
-                    left: div_x + px(19),
-                    top: wr.top + px(5),
-                    right: wr.right - px(62),
-                    bottom: cy + px(1),
-                };
-                let mut wr2 = RECT {
-                    left: div_x + px(19),
-                    top: cy,
-                    right: wr.right - px(62),
-                    bottom: wr.bottom - px(4),
-                };
-                draw_text(dc, "Watchdog", &mut wr1, font_semi, rgb(226, 232, 240), false);
-                draw_text(dc, "Active", &mut wr2, font_sm, rgb(74, 222, 128), false);
-
-                // Mini green sparkline wave
-                let sp_x0 = wr.right - px(60);
-                let sp_x1 = wr.right - px(32);
-                let sp_y0 = cy - px(7);
-                let sp_y1 = cy + px(7);
-                let pts: [f32; 7] = [0.25, 0.55, 0.35, 0.72, 0.45, 0.85, 0.60];
-                let pen = CreatePen(PS_SOLID, px(2).max(1), rgb(74, 222, 128));
-                let op = SelectObject(dc, pen as HGDIOBJ);
-                for (pi, &v) in pts.iter().enumerate() {
-                    let px_x = sp_x0 + (pi as i32 * (sp_x1 - sp_x0)) / (pts.len() as i32 - 1);
-                    let px_y = sp_y1 - ((sp_y1 - sp_y0) as f32 * v).round() as i32;
-                    if pi == 0 { MoveToEx(dc, px_x, px_y, null_mut()); } else { LineTo(dc, px_x, px_y); }
-                }
-                SelectObject(dc, op);
-                DeleteObject(pen as HGDIOBJ);
-
-                // Compact Media Mode switch icon on far right of Left Wing
-                let mb = RECT {
-                    left: wr.right - px(26),
-                    top: cy - px(11),
-                    right: wr.right - px(6),
-                    bottom: cy + px(11),
-                };
-                canvas.blend_round_rect(&mb, px(5), rgb(255, 255, 255), 0.08);
-                let mut mbr = mb;
-                draw_text(dc, "\u{E8D6}", &mut mbr, f_ic_m, rgb(125, 211, 252), true);
+                draw_text(
+                    dc,
+                    label,
+                    &mut tr,
+                    if act { font_semi } else { font },
+                    if act { rgb(248, 250, 252) } else { rgb(164, 174, 192) },
+                    false,
+                );
+                x += pill_w + gap_w;
             }
+            // "+" New Workspace button
+            let plus_r = RECT {
+                left: x + px(2),
+                top: cy - pill_h / 2,
+                right: (wr.right - px(6)).max(x + px(24)),
+                bottom: cy + pill_h / 2,
+            };
+            let mut pr = plus_r;
+            draw_text(dc, "\u{E710}", &mut pr, f_ic_m, rgb(164, 174, 192), true);
             DeleteObject(f_ic_m as HGDIOBJ);
         } else {
             let alpha = hover_alpha(&bar, Hover::Widgets);
@@ -2387,7 +2279,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             }
             25 * 60
         };
-        let label = format!("{:02}:{:02} Focus", rem_secs / 60, rem_secs % 60);
+        let label = format!("{:02}:{:02}", rem_secs / 60, rem_secs % 60);
         let pill = RECT {
             left: bar.bell_rect.left + px(2),
             top: height / 2 - px(13),
@@ -2398,21 +2290,40 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         canvas.blend_round_rect(
             &pill,
             px(6),
-            if running { rgb(56, 189, 248) } else { rgb(255, 255, 255) },
-            if running { 0.22 } else { 0.07 + hov * 0.06 },
+            if running { rgb(43, 62, 92) } else { rgb(43, 46, 54) },
+            if running { 1.0 } else { 0.85 + hov * 0.15 },
         );
         canvas.stroke_round_rect_aa(
             &pill,
             px(6),
-            if running { rgb(96, 165, 250) } else { rgb(148, 163, 184) },
-            if running { 0.65 } else { 0.24 },
+            if running { rgb(104, 232, 250) } else { rgb(255, 255, 255) },
+            if running { 0.72 } else { 0.18 },
         );
-        let mut fr = pill;
+        let f_tm = CreateFontW(
+            -(11 * dpi as i32 / 72),
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET as u32,
+            OUT_DEFAULT_PRECIS as u32,
+            CLIP_DEFAULT_PRECIS as u32,
+            4,
+            DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
+            wide("Segoe Fluent Icons").as_ptr(),
+        );
+        let mut ir = RECT { left: pill.left + px(6), top: pill.top, right: pill.left + px(20), bottom: pill.bottom };
+        draw_text(dc, "\u{E916}", &mut ir, f_tm, if running { rgb(104, 232, 250) } else { rgb(164, 174, 192) }, false);
+        DeleteObject(f_tm as HGDIOBJ);
+        let mut fr = RECT { left: pill.left + px(21), top: pill.top, right: pill.right - px(4), bottom: pill.bottom };
         let old_f = SelectObject(dc, font_semi as HGDIOBJ);
-        SetTextColor(dc, if running { rgb(125, 211, 252) } else { rgb(226, 232, 240) });
+        SetTextColor(dc, if running { rgb(104, 232, 250) } else { rgb(226, 232, 240) });
         SetBkMode(dc, TRANSPARENT as i32);
         let wf = wide(&label);
-        DrawTextW(dc, wf.as_ptr(), wf.len() as i32 - 1, &mut fr, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+        DrawTextW(dc, wf.as_ptr(), wf.len() as i32 - 1, &mut fr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
         SelectObject(dc, old_f);
 
         // Drop Shelf toggle button (bar.desktop_rect)
@@ -2541,20 +2452,30 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         let clock = format_local_time(&now);
         let date = format_local_date(&now);
         let right = bar.clock_rect.right - px(8);
-        let mut r1 = RECT {
-            left: bar.clock_rect.left,
-            top: px(6),
-            right,
-            bottom: px(23),
-        };
-        draw_text(dc, &clock, &mut r1, font_semi, th.text, true);
-        let mut r2 = RECT {
-            left: bar.clock_rect.left,
-            top: px(22),
-            right,
-            bottom: px(39),
-        };
-        draw_text(dc, &date, &mut r2, font_sm, th.text_secondary, true);
+        if island_mode {
+            let mut r_one = RECT {
+                left: bar.clock_rect.left + px(4),
+                top: 0,
+                right,
+                bottom: height,
+            };
+            draw_text(dc, &format!("{} · {}", clock, date), &mut r_one, font_semi, th.text, true);
+        } else {
+            let mut r1 = RECT {
+                left: bar.clock_rect.left,
+                top: px(6),
+                right,
+                bottom: px(23),
+            };
+            draw_text(dc, &clock, &mut r1, font_semi, th.text, true);
+            let mut r2 = RECT {
+                left: bar.clock_rect.left,
+                top: px(22),
+                right,
+                bottom: px(39),
+            };
+            draw_text(dc, &date, &mut r2, font_sm, th.text_secondary, true);
+        }
     }
 
     // Notification badge on the clock. Windows 11 24H2 removed the standalone
@@ -2878,37 +2799,28 @@ pub unsafe fn on_left_down(hwnd: HWND, st: &mut AppState, bar_index: usize, x: i
                 let mut pt = POINT { x: 0, y: 0 };
                 GetCursorPos(&mut pt);
                 ScreenToClient(bar.hwnd, &mut pt);
-                if MEDIA_MODE.load(std::sync::atomic::Ordering::Relaxed) {
-                    let btn_w = px(22);
-                    let back_l = wr.right - px(24);
-                    let next_l = back_l - btn_w - px(2);
-                    let play_l = next_l - btn_w - px(2);
-                    let prev_l = play_l - btn_w - px(2);
-                    if pt.x >= back_l {
-                        MEDIA_MODE.store(false, std::sync::atomic::Ordering::Relaxed);
-                        let bh = st.bars[bar_index].hwnd;
-                        render(bh, st);
-                    } else if pt.x >= next_l {
-                        send_media_vk(0xB0); // VK_MEDIA_NEXT_TRACK
-                    } else if pt.x >= play_l {
-                        let prev = MEDIA_PLAYING.load(std::sync::atomic::Ordering::Relaxed);
-                        MEDIA_PLAYING.store(!prev, std::sync::atomic::Ordering::Relaxed);
-                        send_media_vk(0xB3); // VK_MEDIA_PLAY_PAUSE
-                        let bh = st.bars[bar_index].hwnd;
-                        render(bh, st);
-                    } else if pt.x >= prev_l {
-                        send_media_vk(0xB1); // VK_MEDIA_PREV_TRACK
-                    } else {
-                        MEDIA_MODE.store(false, std::sync::atomic::Ordering::Relaxed);
-                        let bh = st.bars[bar_index].hwnd;
-                        render(bh, st);
+                let pill_w = px(66);
+                let gap_w = px(4);
+                let x0 = wr.left + px(6);
+                let rel = pt.x - x0;
+                let step = pill_w + gap_w;
+                if rel >= 0 && rel < step * 3 {
+                    let target_ws = (rel / step) as usize;
+                    let cur_ws = ACTIVE_WS.swap(target_ws, std::sync::atomic::Ordering::Relaxed);
+                    if target_ws > cur_ws {
+                        for _ in cur_ws..target_ws {
+                            press_keys(&[VK_LWIN, VK_CONTROL, VK_RIGHT]);
+                        }
+                    } else if cur_ws > target_ws {
+                        for _ in target_ws..cur_ws {
+                            press_keys(&[VK_LWIN, VK_CONTROL, VK_LEFT]);
+                        }
                     }
-                } else if pt.x >= wr.right - px(28) {
-                    MEDIA_MODE.store(true, std::sync::atomic::Ordering::Relaxed);
                     let bh = st.bars[bar_index].hwnd;
                     render(bh, st);
                 } else {
-                    crate::widgets::toggle(st, bar_index);
+                    // "+" button creates a new Virtual Desktop
+                    press_keys(&[VK_LWIN, VK_CONTROL, b'D' as u16]);
                 }
             } else if st.dock_mode && st.menubar_mode {
                 if let Ok(profile) = std::env::var("USERPROFILE") {
