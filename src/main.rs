@@ -23,9 +23,11 @@ mod menu;
 mod mft;
 mod osd;
 mod preview;
+mod quake;
 mod quick;
 mod run;
 mod search;
+mod shelf;
 mod snap;
 mod snip;
 mod start;
@@ -830,6 +832,14 @@ unsafe extern "system" fn controller_wnd_proc(
         }
         winkey::WM_WINKEY_SNAP => {
             snap::toggle();
+            0
+        }
+        winkey::WM_WINKEY_QUAKE => {
+            quake::toggle();
+            0
+        }
+        winkey::WM_WINKEY_SHELF => {
+            shelf::toggle();
             0
         }
         winkey::WM_WINKEY_SNAP_LEFT => {

@@ -2107,6 +2107,14 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             };
             draw_text(dc, &line1, &mut r1, font, rgb(248, 250, 252), false);
             draw_text(dc, &line2, &mut r2, font, rgb(148, 163, 184), false);
+            // Live green Watchdog heartbeat dot on right side of the Left Wing
+            let dot_r = RECT {
+                left: wr.right - px(16),
+                top: cy - px(3),
+                right: wr.right - px(10),
+                bottom: cy + px(3),
+            };
+            canvas.blend_round_rect(&dot_r, px(3), rgb(74, 222, 128), 0.95);
         } else {
             let alpha = hover_alpha(&bar, Hover::Widgets);
             let a = hover_mix(alpha, widgets_open);

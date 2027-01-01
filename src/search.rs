@@ -75,6 +75,9 @@ const SETTINGS: &[(&str, &str, &str)] = &[
 const COMMANDS: &[(&str, &str, &str, &str)] = &[
     ("glass studio", "Glass Studio", "System App", "__GLASS_STUDIO__"),
     ("settings", "Glass Studio", "System App", "__GLASS_STUDIO__"),
+    ("quake", "Quake Terminal", "Ctrl+~ Drop-Down Shell", "__QUAKE_TERM__"),
+    ("drop shelf", "Drop Shelf", "Ctrl+Shift+D File Staging", "__DROP_SHELF__"),
+    ("shelf", "Drop Shelf", "Ctrl+Shift+D File Staging", "__DROP_SHELF__"),
     ("ferrum files", "Glass Explorer", "System App", "__FERRUM_FILES__"),
     ("file explorer", "Glass Explorer", "System App", "__FERRUM_FILES__"),
     ("ferrum tasks", "Ferrum Tasks", "System App", "__FERRUM_TASKS__"),
@@ -770,6 +773,14 @@ unsafe fn activate(st: &mut AppState, row: &Row) -> SearchAction {
             let uri = uri.to_string();
             hide(st);
             match uri.as_str() {
+                "__QUAKE_TERM__" => {
+                    crate::quake::toggle();
+                    SearchAction::None
+                }
+                "__DROP_SHELF__" => {
+                    crate::shelf::toggle();
+                    SearchAction::None
+                }
                 "__GLASS_STUDIO__" => std::env::current_exe()
                     .ok()
                     .and_then(|e| e.parent().map(|d| d.join("winrust-settings.exe")))
