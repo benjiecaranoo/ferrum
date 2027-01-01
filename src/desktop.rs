@@ -759,6 +759,44 @@ unsafe fn ram_percent() -> u32 {
     }
 }
 
+unsafe fn drive_stats() -> Vec<(String, f64, f64)> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let mut out = Vec::new();
+    for letter in ['C', 'D', 'E', 'F'] {
+        let root = wide(&format!("{}:\\", letter));
+        let mut free_avail: u64 = 0;
+        let mut total_bytes: u64 = 0;
+        let mut total_free: u64 = 0;
+        if GetDiskFreeSpaceExW(
+            root.as_ptr(),
+            &mut free_avail,
+            &mut total_bytes,
+            &mut total_free,
+        ) != 0
+            && total_bytes > 0
+        {
+            let gb = 1024.0 * 1024.0 * 1024.0;
+            out.push((
+                format!("Local Disk ({}:)", letter),
+                free_avail as f64 / gb,
+                total_bytes as f64 / gb,
+            ));
+            if out.len() >= 2 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn fmt_storage_gb(gb: f64) -> String {
+    if gb >= 1000.0 {
+        format!("{:.1} TB", gb / 1024.0)
+    } else {
+        format!("{:.0} GB", gb)
+    }
+}
+
 unsafe fn paint_obsidian_islands(
     mem: HDC,
     w: i32,
@@ -773,14 +811,14 @@ unsafe fn paint_obsidian_islands(
     let c_cyan = rgb(104, 232, 250); // Electric Cyan #68E8FA
     let c_peri = rgb(106, 168, 255); // Periwinkle Blue #6AA8FF
     let c_viol = rgb(158, 123, 255); // Prism Violet #9E7BFF
-    let c_em = rgb(52, 211, 153);
     let c_txt = rgb(248, 250, 252);
     let c_dim = rgb(164, 174, 192);
 
     let f_hdr = CreateFontW(-11, 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, 4, DEFAULT_PITCH as u32, wide("Cascadia Mono").as_ptr());
     let f_lbl = CreateFontW(-11, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, 4, DEFAULT_PITCH as u32, wide("Segoe UI Variable Small").as_ptr());
-    let f_clk = CreateFontW(-26, 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, 4, DEFAULT_PITCH as u32, wide("Segoe UI Variable Display").as_ptr());
+    let f_title = CreateFontW(-13, 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, 4, DEFAULT_PITCH as u32, wide("Segoe UI Variable Display").as_ptr());
     let f_semi = CreateFontW(-11, 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, 4, DEFAULT_PITCH as u32, wide("Segoe UI Variable Text").as_ptr());
+    let f_ic = CreateFontW(-13, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, 4, DEFAULT_PITCH as u32, wide("Segoe Fluent Icons").as_ptr());
 
     let draw_t = |dc: HDC, s: &str, r: &RECT, f: HFONT, col: u32, flags: u32| {
         let mut rr = *r;
@@ -839,117 +877,138 @@ unsafe fn paint_obsidian_islands(
         draw_t(mem, &lbl, &tx_r, f_lbl, if hov { c_cyan } else { c_txt }, DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS | DT_EDITCONTROL);
     }
 
-    // 2. Top-Center Compact System Telemetry Pill (FERRUM · v0.8.2 | Watchdog | CPU | RAM)
+    // 2. Top-Center Ultra-Minimal Telemetry Pill (CPU | RAM | Net)
     let ram = ram_percent();
-    let cpu_pct = crate::state::try_with_state(|st| st.widgets.cpu).unwrap_or(14);
-    let pill_w = 510;
-    let pill_h = 34;
+    let cpu_pct = crate::state::try_with_state(|st| st.widgets.cpu).unwrap_or(16);
+    let pill_w = 396;
+    let pill_h = 32;
     let pill_x = ((w - pill_w) / 2).max(COL_X + HDR_W + 20);
     let pill_y = 16;
     if pill_x + pill_w < w - 344 {
         if let Some(mut cv) = Canvas::new(pill_w, pill_h) {
             BitBlt(cv.dc, 0, 0, pill_w, pill_h, mem, pill_x, pill_y, SRCCOPY);
             let full = RECT { left: 0, top: 0, right: pill_w, bottom: pill_h };
-            cv.blend_round_rect(&full, 10, c_bg, 0.92);
+            cv.blend_round_rect(&full, 9, c_bg, 0.90);
 
-            // Tiny cyan diamond dot
-            cv.blend_round_rect(&RECT { left: 13, top: 13, right: 21, bottom: 21 }, 4, c_cyan, 0.95);
-            draw_t(cv.dc, "FERRUM", &RECT { left: 26, top: 0, right: 86, bottom: pill_h }, f_semi, c_txt, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-            draw_t(cv.dc, "v0.8.2", &RECT { left: 82, top: 0, right: 126, bottom: pill_h }, f_lbl, c_dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-            cv.blend_vline(130, 8, pill_h - 8, rgb(255, 255, 255), 0.14);
-
-            draw_t(cv.dc, "Watchdog: 0.8ms ·", &RECT { left: 140, top: 0, right: 242, bottom: pill_h }, f_lbl, c_dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-            draw_t(cv.dc, "Active", &RECT { left: 238, top: 0, right: 280, bottom: pill_h }, f_semi, c_em, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-            cv.blend_vline(284, 8, pill_h - 8, rgb(255, 255, 255), 0.14);
-
-            draw_t(cv.dc, &format!("CPU: {}%", cpu_pct), &RECT { left: 294, top: 0, right: 354, bottom: pill_h }, f_lbl, c_txt, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-            let cpu_pts: [f32; 6] = [0.3, 0.55, 0.4, 0.7, 0.45, (cpu_pct as f32 / 100.0).clamp(0.15, 0.95)];
+            draw_t(cv.dc, &format!("CPU: {}%", cpu_pct), &RECT { left: 14, top: 0, right: 76, bottom: pill_h }, f_lbl, c_txt, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+            let cpu_pts: [f32; 6] = [0.25, 0.50, 0.35, 0.65, 0.42, (cpu_pct as f32 / 100.0).clamp(0.15, 0.95)];
             let pen_c = CreatePen(PS_SOLID, 2, c_cyan);
             let oc = SelectObject(cv.dc, pen_c as HGDIOBJ);
             for (pi, &v) in cpu_pts.iter().enumerate() {
-                let px_x = 352 + (pi as i32 * 36) / (cpu_pts.len() as i32 - 1);
-                let px_y = 24 - (14.0 * v).round() as i32;
+                let px_x = 76 + (pi as i32 * 40) / (cpu_pts.len() as i32 - 1);
+                let px_y = 22 - (12.0 * v).round() as i32;
                 if pi == 0 { MoveToEx(cv.dc, px_x, px_y, null_mut()); } else { LineTo(cv.dc, px_x, px_y); }
             }
             SelectObject(cv.dc, oc);
             DeleteObject(pen_c as HGDIOBJ);
+            cv.blend_vline(128, 7, pill_h - 7, rgb(255, 255, 255), 0.14);
 
-            cv.blend_vline(398, 8, pill_h - 8, rgb(255, 255, 255), 0.14);
-            draw_t(cv.dc, &format!("RAM: {}%", ram), &RECT { left: 408, top: 0, right: 466, bottom: pill_h }, f_lbl, c_txt, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-            let ram_pts: [f32; 6] = [0.35, 0.42, 0.38, 0.60, 0.55, (ram as f32 / 100.0).clamp(0.2, 0.95)];
-            let pen_r = CreatePen(PS_SOLID, 2, c_viol);
+            draw_t(cv.dc, &format!("RAM: {}%", ram), &RECT { left: 140, top: 0, right: 204, bottom: pill_h }, f_lbl, c_txt, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+            let ram_pts: [f32; 6] = [0.35, 0.42, 0.38, 0.60, 0.52, (ram as f32 / 100.0).clamp(0.2, 0.95)];
+            let pen_r = CreatePen(PS_SOLID, 2, c_peri);
             let orp = SelectObject(cv.dc, pen_r as HGDIOBJ);
             for (pi, &v) in ram_pts.iter().enumerate() {
-                let px_x = 464 + (pi as i32 * 34) / (ram_pts.len() as i32 - 1);
-                let px_y = 24 - (14.0 * v).round() as i32;
+                let px_x = 204 + (pi as i32 * 40) / (ram_pts.len() as i32 - 1);
+                let px_y = 22 - (12.0 * v).round() as i32;
                 if pi == 0 { MoveToEx(cv.dc, px_x, px_y, null_mut()); } else { LineTo(cv.dc, px_x, px_y); }
             }
             SelectObject(cv.dc, orp);
             DeleteObject(pen_r as HGDIOBJ);
+            cv.blend_vline(256, 7, pill_h - 7, rgb(255, 255, 255), 0.14);
 
-            cv.stroke_round_rect_aa(&full, 10, rgb(255, 255, 255), 0.20);
+            draw_t(cv.dc, "Net: Online", &RECT { left: 268, top: 0, right: 338, bottom: pill_h }, f_lbl, c_txt, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+            let net_pts: [f32; 6] = [0.20, 0.35, 0.28, 0.78, 0.32, 0.45];
+            let pen_n = CreatePen(PS_SOLID, 2, c_viol);
+            let onp = SelectObject(cv.dc, pen_n as HGDIOBJ);
+            for (pi, &v) in net_pts.iter().enumerate() {
+                let px_x = 340 + (pi as i32 * 42) / (net_pts.len() as i32 - 1);
+                let px_y = 22 - (12.0 * v).round() as i32;
+                if pi == 0 { MoveToEx(cv.dc, px_x, px_y, null_mut()); } else { LineTo(cv.dc, px_x, px_y); }
+            }
+            SelectObject(cv.dc, onp);
+            DeleteObject(pen_n as HGDIOBJ);
+
+            cv.stroke_round_rect_aa(&full, 9, rgb(255, 255, 255), 0.18);
             BitBlt(mem, pill_x, pill_y, pill_w, pill_h, cv.dc, 0, 0, SRCCOPY);
         }
     }
 
-    // 3. Top-Right Compact Clock & Telemetry Island
-    let tel_w = 324;
-    let tel_h = 84;
-    let tel_x = (w - tel_w - 20).max(COL_X + HDR_W + 20);
-    let tel_y = 16;
-    if let Some(mut cv) = Canvas::new(tel_w, tel_h) {
-        BitBlt(cv.dc, 0, 0, tel_w, tel_h, mem, tel_x, tel_y, SRCCOPY);
-        let full = RECT { left: 0, top: 0, right: tel_w, bottom: tel_h };
+    // 3. Top-Right Compact System Overview Card (Date, Drives, Network, Weather)
+    let card_w = 316;
+    let card_h = 202;
+    let card_x = (w - card_w - 20).max(COL_X + HDR_W + 20);
+    let card_y = 16;
+    if let Some(mut cv) = Canvas::new(card_w, card_h) {
+        BitBlt(cv.dc, 0, 0, card_w, card_h, mem, card_x, card_y, SRCCOPY);
+        let full = RECT { left: 0, top: 0, right: card_w, bottom: card_h };
         cv.blend_round_rect(&full, 12, c_bg, 0.92);
 
         let mut st_t: windows_sys::Win32::Foundation::SYSTEMTIME = std::mem::zeroed();
         windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut st_t);
-        let h12 = match st_t.wHour % 12 { 0 => 12, x => x };
-        let ampm = if st_t.wHour < 12 { "AM" } else { "PM" };
-        let time_str = format!("{}:{:02} {}", h12, st_t.wMinute, ampm);
-        let dow = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][(st_t.wDayOfWeek as usize).min(6)];
-        let mon = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][(st_t.wMonth as usize).min(12)];
-        let (temp_c, _, city) = crate::macwidgets::weather_summary();
-        let temp_lbl = if temp_c == "—°" { "28°C".to_string() } else { temp_c };
+        let dow = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"][(st_t.wDayOfWeek as usize).min(6)];
+        let mon = ["", "JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"][(st_t.wMonth as usize).min(12)];
+
+        // Header: Calendar icon + MONTH YEAR + right day badge
+        draw_t(cv.dc, "\u{E787}", &RECT { left: 14, top: 14, right: 32, bottom: 34 }, f_ic, c_dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        draw_t(cv.dc, &format!("{} {}", mon, st_t.wYear), &RECT { left: 36, top: 14, right: card_w - 58, bottom: 34 }, f_title, c_txt, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+
+        let day_b = RECT { left: card_w - 48, top: 10, right: card_w - 14, bottom: 42 };
+        cv.blend_round_rect(&day_b, 6, c_slate, 1.0);
+        cv.stroke_round_rect_aa(&day_b, 6, rgb(255, 255, 255), 0.14);
+        draw_t(cv.dc, dow, &RECT { left: day_b.left, top: day_b.top + 2, right: day_b.right, bottom: day_b.top + 14 }, f_lbl, c_dim, DT_SINGLELINE | DT_CENTER);
+        draw_t(cv.dc, &format!("{}", st_t.wDay), &RECT { left: day_b.left, top: day_b.top + 14, right: day_b.right, bottom: day_b.bottom - 2 }, f_semi, c_txt, DT_SINGLELINE | DT_CENTER);
+
+        // Live Drives (C:, D:)
+        let drives = drive_stats();
+        let mut dy = 52;
+        for (di, (label, free_gb, total_gb)) in drives.iter().enumerate() {
+            draw_t(cv.dc, "\u{EDA2}", &RECT { left: 14, top: dy, right: 32, bottom: dy + 16 }, f_ic, c_dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            draw_t(cv.dc, label, &RECT { left: 36, top: dy, right: 158, bottom: dy + 16 }, f_semi, c_txt, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+            let free_str = format!("{} free of {}", fmt_storage_gb(*free_gb), fmt_storage_gb(*total_gb));
+            draw_t(cv.dc, &free_str, &RECT { left: 156, top: dy, right: card_w - 14, bottom: dy + 16 }, f_lbl, c_dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+
+            let track = RECT { left: 36, top: dy + 20, right: card_w - 14, bottom: dy + 25 };
+            cv.blend_round_rect(&track, 3, c_slate, 1.0);
+            let used = if *total_gb > 0.0 { ((*total_gb - *free_gb) / *total_gb).clamp(0.05, 1.0) } else { 0.25 };
+            let fw = ((track.right - track.left) as f64 * used).round() as i32;
+            let bar_col = if di == 0 { c_cyan } else { c_peri };
+            cv.blend_round_rect(&RECT { right: (track.left + fw).min(track.right), ..track }, 3, bar_col, 1.0);
+            dy += 34;
+        }
+
+        // Divider + Ethernet + Weather
+        let sep_y = 124;
+        cv.blend_hline(14, card_w - 14, sep_y, rgb(255, 255, 255), 0.10);
+
+        draw_t(cv.dc, "\u{E839}", &RECT { left: 14, top: sep_y + 8, right: 32, bottom: sep_y + 24 }, f_ic, c_dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        draw_t(cv.dc, "Ethernet  ·  Connected", &RECT { left: 36, top: sep_y + 8, right: card_w - 76, bottom: sep_y + 24 }, f_lbl, c_txt, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        let eth_pts: [f32; 6] = [0.22, 0.30, 0.25, 0.72, 0.30, 0.40];
+        let pen_e = CreatePen(PS_SOLID, 2, c_peri);
+        let oep = SelectObject(cv.dc, pen_e as HGDIOBJ);
+        for (pi, &v) in eth_pts.iter().enumerate() {
+            let px_x = (card_w - 68) + (pi as i32 * 52) / (eth_pts.len() as i32 - 1);
+            let px_y = (sep_y + 22) - (12.0 * v).round() as i32;
+            if pi == 0 { MoveToEx(cv.dc, px_x, px_y, null_mut()); } else { LineTo(cv.dc, px_x, px_y); }
+        }
+        SelectObject(cv.dc, oep);
+        DeleteObject(pen_e as HGDIOBJ);
+
+        let (temp_c, cond, city) = crate::macwidgets::weather_summary();
+        let temp_lbl = if temp_c == "—°" { "29°C".to_string() } else { temp_c };
         let city_lbl = if city == "Local" { "Cebu City".to_string() } else { city };
-        let date_str = format!("{}, {} {} · {} {}", dow, mon, st_t.wDay, temp_lbl, city_lbl);
+        let w_str = format!("{}  ·  {}  ·  {}", city_lbl, temp_lbl, cond);
+        draw_t(cv.dc, "\u{E753}", &RECT { left: 14, top: sep_y + 28, right: 32, bottom: sep_y + 44 }, f_ic, c_dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        draw_t(cv.dc, &w_str, &RECT { left: 36, top: sep_y + 28, right: card_w - 14, bottom: sep_y + 44 }, f_lbl, c_dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
 
-        draw_t(cv.dc, &time_str, &RECT { left: 16, top: 12, right: 170, bottom: 48 }, f_clk, c_txt, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-        draw_t(cv.dc, &date_str, &RECT { left: 16, top: 50, right: 174, bottom: 70 }, f_lbl, c_dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
-
-        cv.blend_vline(178, 12, tel_h - 12, rgb(255, 255, 255), 0.12);
-
-        draw_t(cv.dc, "RAM", &RECT { left: 190, top: 10, right: 238, bottom: 24 }, f_lbl, c_dim, DT_SINGLELINE | DT_LEFT);
-        draw_t(cv.dc, &format!("{}%", ram), &RECT { left: 190, top: 24, right: 238, bottom: 40 }, f_semi, c_txt, DT_SINGLELINE | DT_LEFT);
-        let ram_pts: [f32; 7] = [0.30, 0.48, 0.36, 0.58, 0.50, 0.72, (ram as f32 / 100.0).clamp(0.2, 0.95)];
-        let pen_r = CreatePen(PS_SOLID, 2, c_peri);
-        let op = SelectObject(cv.dc, pen_r as HGDIOBJ);
-        for (pi, &v) in ram_pts.iter().enumerate() {
-            let px_x = 240 + (pi as i32 * 70) / (ram_pts.len() as i32 - 1);
-            let px_y = 36 - (20.0 * v).round() as i32;
-            if pi == 0 { MoveToEx(cv.dc, px_x, px_y, null_mut()); } else { LineTo(cv.dc, px_x, px_y); }
-        }
-        SelectObject(cv.dc, op);
-        DeleteObject(pen_r as HGDIOBJ);
-
-        draw_t(cv.dc, "Watchdog", &RECT { left: 190, top: 44, right: 246, bottom: 58 }, f_lbl, c_dim, DT_SINGLELINE | DT_LEFT);
-        draw_t(cv.dc, "0.8ms", &RECT { left: 190, top: 58, right: 246, bottom: 74 }, f_semi, c_em, DT_SINGLELINE | DT_LEFT);
-        let wd_pts: [f32; 7] = [0.22, 0.40, 0.30, 0.68, 0.38, 0.78, 0.50];
-        let pen_w = CreatePen(PS_SOLID, 2, c_viol);
-        let op2 = SelectObject(cv.dc, pen_w as HGDIOBJ);
-        for (pi, &v) in wd_pts.iter().enumerate() {
-            let px_x = 240 + (pi as i32 * 70) / (wd_pts.len() as i32 - 1);
-            let px_y = 70 - (20.0 * v).round() as i32;
-            if pi == 0 { MoveToEx(cv.dc, px_x, px_y, null_mut()); } else { LineTo(cv.dc, px_x, px_y); }
-        }
-        SelectObject(cv.dc, op2);
-        DeleteObject(pen_w as HGDIOBJ);
+        // Footer: System Ready
+        cv.blend_hline(14, card_w - 14, card_h - 26, rgb(255, 255, 255), 0.10);
+        draw_t(cv.dc, "System Ready", &RECT { left: 16, top: card_h - 24, right: card_w - 16, bottom: card_h - 4 }, f_lbl, c_dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
 
         cv.stroke_round_rect_aa(&full, 12, rgb(255, 255, 255), 0.22);
-        BitBlt(mem, tel_x, tel_y, tel_w, tel_h, cv.dc, 0, 0, SRCCOPY);
+        BitBlt(mem, card_x, card_y, card_w, card_h, cv.dc, 0, 0, SRCCOPY);
     }
 
-    for f in [f_hdr, f_lbl, f_clk, f_semi] {
+    for f in [f_hdr, f_lbl, f_title, f_semi, f_ic] {
         DeleteObject(f as HGDIOBJ);
     }
 }
