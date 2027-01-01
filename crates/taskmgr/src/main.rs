@@ -1050,6 +1050,7 @@ unsafe fn grad_h(dc: HDC, r: &RECT, left: u32, right: u32) {
     GradientFill(dc, vs.as_mut_ptr(), 2, mesh.as_ptr() as *const core::ffi::c_void, 1, GRADIENT_FILL_RECT_H);
 }
 
+
 unsafe fn round_stroke(dc: HDC, r: &RECT, rad: i32, col: u32) {
     let pen = CreatePen(PS_SOLID, 1, col);
     let op = SelectObject(dc, pen as HGDIOBJ);
@@ -1357,9 +1358,9 @@ unsafe fn paint(hwnd: HWND) {
             // Ferrum navy canvas with soft teal / indigo ambient light.
             grad_v(mem, &rc, rgb(18, 31, 44), rgb(21, 34, 46));
             let tl = RECT { left: 0, top: 0, right: w * 48 / 100, bottom: h * 42 / 100 };
-            grad_h(mem, &tl, blend(rgb(45, 212, 191), pal.bg, 0.14), pal.bg);
+            grad_h(mem, &tl, blend(rgb(45, 212, 191), pal.bg, 0.17), pal.bg);
             let tr = RECT { left: w * 58 / 100, top: 0, right: w, bottom: h * 58 / 100 };
-            grad_h(mem, &tr, pal.bg, blend(rgb(129, 140, 248), pal.bg, 0.12));
+            grad_h(mem, &tr, pal.bg, blend(rgb(129, 140, 248), pal.bg, 0.15));
             let bt = RECT { left: 0, top: (h - 150).max(0), right: w, bottom: h };
             grad_v(mem, &bt, pal.bg, blend(rgb(56, 189, 248), pal.bg, 0.06));
         } else {
@@ -1375,18 +1376,22 @@ unsafe fn paint(hwnd: HWND) {
             let is_hov = d.hover == HIT_CARD_BASE - i;
             let is_act = matches!(d.view, ViewMode::Perf(k) if k.idx() as i32 == i);
             let acc = match i { 0 => pal.cpu, 1 => pal.accent, 2 => pal.disk, 3 => pal.net, _ => pal.gpu };
-            let card_top = blend(acc, pal.card, if is_act { 0.24 } else if is_hov { 0.16 } else { 0.10 });
-            let border = if is_act { acc } else if is_hov { blend(acc, pal.card, 0.8) } else { blend(acc, pal.border, 0.22) };
+            let card_top = blend(acc, pal.card, if is_act { 0.32 } else if is_hov { 0.24 } else { 0.17 });
+            let border = if is_act { acc } else if is_hov { blend(acc, pal.card, 0.8) } else { blend(acc, pal.border, 0.35) };
             if pal.dark {
-                // Soft ambient glow hugging the top edge of the card.
-                let halo = RECT { left: c.left + 8, top: c.top - 2, right: c.right - 8, bottom: c.bottom - 12 };
-                round_rect_fill(mem, &halo, 12, blend(acc, pal.bg, if is_act || is_hov { 0.30 } else { 0.16 }), None);
+                // Layered ambient glow hugging the top edge of the card.
+                let glow_a = RECT { left: c.left + 2, top: c.top - 5, right: c.right - 2, bottom: c.bottom - 14 };
+                let glow_b = RECT { left: c.left + 7, top: c.top - 2, right: c.right - 7, bottom: c.bottom - 12 };
+                let ga = if is_act || is_hov { 0.18 } else { 0.10 };
+                let gb = if is_act || is_hov { 0.34 } else { 0.20 };
+                round_rect_fill(mem, &glow_a, 15, blend(acc, pal.bg, ga), None);
+                round_rect_fill(mem, &glow_b, 13, blend(acc, pal.bg, gb), None);
             }
             round_grad_v(mem, &c, 12, card_top, pal.card, Some(border));
             // Bright top rim highlight.
-            let rim = RECT { left: c.left + 14, top: c.top + 1, right: c.right - 14, bottom: c.top + 3 };
+            let rim = RECT { left: c.left + 6, top: c.top + 1, right: c.right - 6, bottom: c.top + 3 };
             if rim.right > rim.left {
-                round_rect_fill(mem, &rim, 1, blend(acc, rgb(255, 255, 255), if is_act { 0.45 } else { 0.18 }), None);
+                round_rect_fill(mem, &rim, 1, blend(acc, rgb(255, 255, 255), if is_act { 0.50 } else { 0.26 }), None);
             }
             let label_col = if pal.dark { blend(pal.text, pal.dim, 0.42) } else { pal.dim };
             let sp_r = RECT { left: c.left + 72, top: c.top + 30, right: c.right - 10, bottom: c.bottom - 10 };
@@ -1540,7 +1545,73 @@ unsafe fn paint(hwnd: HWND) {
                 let panel = RECT { left: 16, top: th_top, right: w - 16, bottom: list_bot };
                 let panel_top = if pal.dark { rgb(35, 49, 65) } else { blend(pal.accent, pal.card, 0.02) };
                 let panel_border = if pal.dark { rgb(55, 73, 96) } else { pal.border };
-                round_grad_v(mem, &panel, 12, panel_top, pal.card, Some(panel_border));
+                if pal.dark {
+                    let base = rgb(31, 46, 62);
+                    round_rect_fill(mem, &panel, 12, base, Some(panel_border));
+                    // Translucent atmospheric light inside the glass table (computed
+                    // per pixel so overlapping glows blend without seams).
+                    let rows_top = th_top + TBL_HDR_H;
+                    let pw = (panel.right - panel.left - 2).max(1) as f32;
+                    let ph = (list_bot - rows_top).max(1) as f32;
+                    let lights: [(f32, f32, f32, f32, u32, f32); 3] = [
+                        (0.38, 0.34, 0.58, 0.38, rgb(120, 150, 200), 0.24),
+                        (0.14, 0.02, 0.40, 0.26, rgb(45, 212, 191), 0.14),
+                        (0.70, 0.78, 0.50, 0.28, rgb(129, 140, 248), 0.15),
+                    ];
+                    let (ptr, bw, bh) = PAINT_BUF.with(|bb| bb.get());
+                    if !ptr.is_null() {
+                        let l = panel.left + 1;
+                        let r = panel.right - 1;
+                        let t = panel.top + 1;
+                        let b = panel.bottom - 1;
+                        let rad = 11.0f32;
+                        for y in rows_top..list_bot {
+                            if y < 0 || y >= bh { continue; }
+                            for x in (panel.left + 1)..panel.right {
+                                if x < 0 || x >= bw { continue; }
+                                let mut inside = true;
+                                let near_l = x < l + rad as i32;
+                                let near_r = x > r - rad as i32;
+                                let near_t = y < t + rad as i32;
+                                let near_b = y > b - rad as i32;
+                                if near_l && near_t {
+                                    let dx = (l + rad as i32 - x) as f32;
+                                    let dy = (t + rad as i32 - y) as f32;
+                                    inside = dx * dx + dy * dy <= (rad + 0.5).powi(2);
+                                } else if near_r && near_t {
+                                    let dx = (x - (r - rad as i32)) as f32;
+                                    let dy = (t + rad as i32 - y) as f32;
+                                    inside = dx * dx + dy * dy <= (rad + 0.5).powi(2);
+                                } else if near_l && near_b {
+                                    let dx = (l + rad as i32 - x) as f32;
+                                    let dy = (y - (b - rad as i32)) as f32;
+                                    inside = dx * dx + dy * dy <= (rad + 0.5).powi(2);
+                                } else if near_r && near_b {
+                                    let dx = (x - (r - rad as i32)) as f32;
+                                    let dy = (y - (b - rad as i32)) as f32;
+                                    inside = dx * dx + dy * dy <= (rad + 0.5).powi(2);
+                                }
+                                if !inside { continue; }
+                                let u = (x - (panel.left + 1)) as f32 / pw;
+                                let v = (y - rows_top) as f32 / ph;
+                                let mut col = base;
+                                for &(cx, cy, rx, ry, lc, strength) in &lights {
+                                    let nx = (u - cx) / rx;
+                                    let ny = (v - cy) / ry;
+                                    let d2 = nx * nx + ny * ny;
+                                    if d2 < 1.0 {
+                                        let wgt = 1.0 - d2.sqrt();
+                                        let sm = wgt * wgt * (3.0 - 2.0 * wgt);
+                                        col = blend(lc, col, strength * sm);
+                                    }
+                                }
+                                unsafe { *ptr.add((y * bw + x) as usize) = px_to_col(col); }
+                            }
+                        }
+                    }
+                } else {
+                    round_grad_v(mem, &panel, 12, panel_top, pal.card, Some(panel_border));
+                }
                 // Tinted header band + hairline clipped to the rounded table panel.
                 fill_clip_round(
                     mem, &panel, 12,
@@ -1587,13 +1658,13 @@ unsafe fn paint(hwnd: HWND) {
                         round_grad_h(mem, &r_row, 8, lc, rc, Some(bc));
                     } else if is_hov {
                         round_rect_fill(mem, &r_row, 8, pal.row_hov, None);
-                    } else if slot % 2 == 1 {
+                    } else if !pal.dark && slot % 2 == 1 {
                         round_rect_fill(mem, &r_row, 8, pal.row_alt, None);
                     }
                     let bar_max = 76;
                     let bar_right = col_thr - 8;
                     let bar_top = bot - 5;
-                    let track_col = if pal.dark { blend(pal.accent, pal.card, 0.16) } else { pal.grid };
+                    let track_col = if pal.dark { blend(pal.dim, pal.card, 0.20) } else { pal.grid };
                     round_rect_fill(mem, &RECT { left: bar_right - bar_max, top: bar_top, right: bar_right, bottom: bar_top + 3 }, 1, track_col, None);
                     let bar_w = (bar_max as f32 * (p.ram_mb / max_ram).clamp(0.0, 1.0) as f32).round() as i32;
                     if bar_w > 2 {
