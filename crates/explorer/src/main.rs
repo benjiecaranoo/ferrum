@@ -1612,7 +1612,7 @@ fn title_btn_rects(w: i32) -> (RECT, RECT, RECT, RECT) {
         right: max_r.left - gap,
         bottom: top + bh,
     };
-    let sw = 280.min((w - 420).max(160));
+    let sw = 340.min((w - 420).max(180));
     let sl = ((w - sw) / 2).max(240).min(min_r.left - sw - 16);
     let search_r = RECT {
         left: sl,
@@ -1765,19 +1765,18 @@ fn cmd_rects(w: i32, view: ViewMode, show_hidden: bool) -> Vec<(RECT, String, i3
     } else {
         "Preview"
     };
-    let items: [(i32, &str, i32); 12] = [
-        (74, "New", HIT_CMD_NEW),
-        (56, "Cut", HIT_CMD_CUT),
-        (64, "Copy", HIT_CMD_COPY),
-        (68, "Paste", HIT_CMD_PASTE),
-        (78, "Rename", HIT_CMD_RENAME),
-        (74, "Delete", HIT_CMD_DELETE),
-        (68, "Sort", HIT_CMD_SORT),
-        (74, view_lbl, HIT_CMD_VIEW),
-        (104, hid_lbl, HIT_CMD_HIDDEN),
-        (96, prev_lbl, HIT_CMD_PREVIEW),
-        (86, "Terminal", HIT_CMD_TERM),
-        (96, "Copy path", HIT_CMD_COPYPATH),
+    let items: [(i32, &str, i32); 11] = [
+        (64, "New", HIT_CMD_NEW),
+        (52, "Cut", HIT_CMD_CUT),
+        (58, "Copy", HIT_CMD_COPY),
+        (62, "Paste", HIT_CMD_PASTE),
+        (72, "Rename", HIT_CMD_RENAME),
+        (68, "Delete", HIT_CMD_DELETE),
+        (60, "Sort", HIT_CMD_SORT),
+        (68, view_lbl, HIT_CMD_VIEW),
+        (108, hid_lbl, HIT_CMD_HIDDEN),
+        (86, prev_lbl, HIT_CMD_PREVIEW),
+        (114, "Open Terminal", HIT_CMD_TERM),
     ];
     let mut out = Vec::with_capacity(items.len());
     for (cw, lbl, id) in items {
@@ -4765,6 +4764,7 @@ unsafe fn ensure_visible(hwnd: HWND, fidx: i32) {
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        WM_NCACTIVATE => 1,
         WM_NCCALCSIZE => {
             if wparam != 0 {
                 // Keep native borderless DWM rounded corners + shadow, adjust maximized inset.
@@ -6003,14 +6003,24 @@ fn main() {
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            1060,
-            700,
+            1180,
+            720,
             null_mut(),
             null_mut(),
             hinst,
             null_mut(),
         );
         if !hwnd.is_null() {
+            // Trigger WM_NCCALCSIZE immediately so Windows never draws a duplicate native titlebar.
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+            );
             // Paint the first frame immediately before GDI+ finishes loading codecs.
             UpdateWindow(hwnd);
             let mut token: usize = 0;
