@@ -35,6 +35,7 @@ mod state;
 mod taskview;
 mod theme;
 mod tray;
+mod tray_mgr;
 mod util;
 mod macwidgets;
 mod menubar;
@@ -809,6 +810,14 @@ unsafe extern "system" fn controller_wnd_proc(
         }
         winkey::WM_ALTTAB_CANCEL => {
             alttab::cancel();
+            0
+        }
+        winkey::WM_ALTTAB_JUMP => {
+            alttab::jump(wparam);
+            0
+        }
+        winkey::WM_ALTTAB_CLOSE => {
+            alttab::close_selected();
             0
         }
         winkey::WM_WINKEY_WINX => {

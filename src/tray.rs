@@ -557,6 +557,7 @@ pub fn dismiss(st: &mut AppState) {
         hide(st);
     }
     unsafe {
+        crate::tray_mgr::hide();
         let ov = overflow_window();
         if !ov.is_null() && IsWindowVisible(ov) != 0 {
             ShowWindow(ov, SW_HIDE);
@@ -572,6 +573,27 @@ static OV_TOGGLE_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 static OV_LAST_SHOW_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub unsafe fn toggle(bar_index: usize) {
+    if crate::tray_mgr::is_visible() {
+        crate::tray_mgr::hide();
+        return;
+    }
+    let (chevron_cx, anchor_top, work) = with_state(|st| {
+        crate::preview::hide(st);
+        crate::jump::dismiss(st);
+        crate::widgets::hide(st);
+        crate::search::hide(st);
+        crate::start::hide(st);
+        crate::flyout::hide(st);
+        crate::quick::hide(st);
+        let bar = &st.bars[bar_index];
+        let cx = bar.rc_shown.left + (bar.chevron_rect.left + bar.chevron_rect.right) / 2;
+        (cx, bar.rc_shown.top, bar.rc_work)
+    });
+    crate::tray_mgr::show_at(chevron_cx, anchor_top, work);
+}
+
+#[allow(dead_code)]
+pub unsafe fn toggle_native_overflow(bar_index: usize) {
     if OV_TOGGLE_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }

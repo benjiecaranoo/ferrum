@@ -1,8 +1,6 @@
-//! Custom Windows 11 style flat dark Mica `Alt+Tab` window switcher with live
-//! DWM window thumbnails, app icon title strips, and hover close (`×`) button.
-//!
-//! Invoked via `WM_ALTTAB_STEP` (forward/backward) and committed on `Alt` keyup
-//! (`WM_ALTTAB_COMMIT`), or cancelled on `Esc`.
+//! Lumina 11 Alt+Tab Window Switcher with live DWM thumbnails, numbered
+//! `[1]`..`[9]` instant quick-jump badges, `[Del]` close focused window,
+//! hover close (`×`), and solid obsidian `#181E2C` styling with `8px` corners.
 
 use std::cell::RefCell;
 use std::ptr::null_mut;
@@ -24,12 +22,15 @@ use crate::icons::AppIcon;
 use crate::state::AppState;
 use crate::util::{rgb, wide};
 
-const CARD_W: i32 = 224;
-const CARD_H: i32 = 160;
-const TITLE_H: i32 = 30;
+const CARD_W: i32 = 248;
+const CARD_H: i32 = 172;
+const TITLE_H: i32 = 32;
+const CAPTION_H: i32 = 22;
+const HDR_H: i32 = 54;
+const FOOT_H: i32 = 34;
 const GAP: i32 = 14;
-const PAD: i32 = 20;
-const MAX_COLS: usize = 5;
+const PAD: i32 = 18;
+const MAX_COLS: usize = 3;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 static VISIBLE: AtomicBool = AtomicBool::new(false);
@@ -47,6 +48,7 @@ struct AltTabState {
     selected: usize,
     hover: Option<usize>,
     hover_close: bool,
+    hover_esc: bool,
     width: i32,
     height: i32,
 }
@@ -58,8 +60,9 @@ thread_local! {
         selected: 0,
         hover: None,
         hover_close: false,
-        width: 320,
-        height: 180,
+        hover_esc: false,
+        width: 540,
+        height: 280,
     });
 }
 
@@ -72,7 +75,7 @@ fn card_rect(idx: usize, cols: usize) -> RECT {
     let r = (idx / cols) as i32;
     let c = (idx % cols) as i32;
     let left = PAD + c * (CARD_W + GAP);
-    let top = PAD + r * (CARD_H + GAP);
+    let top = HDR_H + 8 + r * (CARD_H + GAP);
     RECT {
         left,
         top,
@@ -84,9 +87,18 @@ fn card_rect(idx: usize, cols: usize) -> RECT {
 fn close_rect(card: &RECT) -> RECT {
     RECT {
         left: card.right - 26,
-        top: card.top + 4,
-        right: card.right - 4,
-        bottom: card.top + TITLE_H - 4,
+        top: card.top + 5,
+        right: card.right - 5,
+        bottom: card.top + TITLE_H - 5,
+    }
+}
+
+fn esc_rect(w: i32) -> RECT {
+    RECT {
+        left: w - 92,
+        top: 14,
+        right: w - 18,
+        bottom: 40,
     }
 }
 
@@ -141,10 +153,10 @@ unsafe fn register_and_place_thumbs(host: HWND) {
             continue;
         }
         let cr = card_rect(idx, cols);
-        let box_l = cr.left + 8;
+        let box_l = cr.left + 10;
         let box_t = cr.top + TITLE_H + 2;
-        let box_r = cr.right - 8;
-        let box_b = cr.bottom - 8;
+        let box_r = cr.right - 10;
+        let box_b = cr.bottom - CAPTION_H - 4;
         let bw = (box_r - box_l).max(1);
         let bh = (box_b - box_t).max(1);
 
@@ -212,20 +224,27 @@ unsafe fn ensure_window() -> HWND {
         WS_POPUP,
         0,
         0,
-        320,
-        180,
+        540,
+        280,
         null_mut(),
         null_mut(),
         hinst,
         null_mut(),
     );
     if !hwnd.is_null() {
-        let corner: i32 = 2; // DWMWCP_ROUND
+        let corner: i32 = 2; // DWMWCP_ROUND (8px)
         let _ = DwmSetWindowAttribute(
             hwnd,
             33,
             &corner as *const i32 as *const core::ffi::c_void,
             std::mem::size_of::<i32>() as u32,
+        );
+        let bcol: u32 = 0xFFFF_FFFE; // DWMWA_COLOR_NONE — canvas draws crisp 1px rim
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            34,
+            &bcol as *const u32 as *const core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
         );
         ALTTAB.with(|a| a.borrow_mut().hwnd = hwnd);
     }
@@ -248,17 +267,16 @@ pub unsafe fn step(st: &AppState, backward: bool) {
         if items.is_empty() {
             return;
         }
-        // Put the currently active window first so stepping once selects the previous window.
         let fg = GetForegroundWindow();
         if let Some(pos) = items.iter().position(|it| it.hwnd == fg) {
             let cur = items.remove(pos);
             items.insert(0, cur);
         }
         let n = items.len();
-        let cols = n.min(MAX_COLS);
+        let cols = n.min(MAX_COLS).max(2);
         let rows = (n + cols - 1) / cols;
-        let width = PAD * 2 + cols as i32 * CARD_W + (cols as i32 - 1).max(0) * GAP;
-        let height = PAD * 2 + rows as i32 * CARD_H + (rows as i32 - 1).max(0) * GAP;
+        let width = (PAD * 2 + cols as i32 * CARD_W + (cols as i32 - 1).max(0) * GAP).max(560);
+        let height = HDR_H + 8 + rows as i32 * CARD_H + (rows as i32 - 1).max(0) * GAP + PAD + FOOT_H;
         let sel = if n > 1 {
             if backward { n - 1 } else { 1 }
         } else {
@@ -274,6 +292,7 @@ pub unsafe fn step(st: &AppState, backward: bool) {
             a.selected = sel;
             a.hover = None;
             a.hover_close = false;
+            a.hover_esc = false;
             a.width = width;
             a.height = height;
         });
@@ -314,6 +333,54 @@ pub unsafe fn step(st: &AppState, backward: bool) {
         if !hwnd.is_null() {
             InvalidateRect(hwnd, null_mut(), FALSE);
         }
+    }
+}
+
+pub unsafe fn jump(idx: usize) {
+    if !VISIBLE.load(Ordering::SeqCst) {
+        return;
+    }
+    let valid = ALTTAB.with(|a| {
+        let mut a = a.borrow_mut();
+        if idx < a.items.len() {
+            a.selected = idx;
+            true
+        } else {
+            false
+        }
+    });
+    if valid {
+        commit();
+    }
+}
+
+pub unsafe fn close_selected() {
+    if !VISIBLE.load(Ordering::SeqCst) {
+        return;
+    }
+    let (hwnd, target, thumb) = ALTTAB.with(|a| {
+        let mut a = a.borrow_mut();
+        let idx = a.selected;
+        if idx < a.items.len() {
+            let it = a.items.remove(idx);
+            if a.selected >= a.items.len() && !a.items.is_empty() {
+                a.selected = a.items.len() - 1;
+            }
+            return (a.hwnd, Some(it.hwnd), it.thumb);
+        }
+        (a.hwnd, None, 0)
+    });
+    if thumb != 0 {
+        DwmUnregisterThumbnail(thumb);
+    }
+    if let Some(t) = target {
+        PostMessageW(t, WM_CLOSE, 0, 0);
+    }
+    if ALTTAB.with(|a| a.borrow().items.is_empty()) {
+        cancel();
+    } else if !hwnd.is_null() {
+        register_and_place_thumbs(hwnd);
+        InvalidateRect(hwnd, null_mut(), FALSE);
     }
 }
 
@@ -369,6 +436,16 @@ unsafe fn make_font(px: i32, weight: i32, face: &str) -> HFONT {
     )
 }
 
+unsafe fn draw_txt(dc: HDC, txt: &str, r: &RECT, font: HFONT, col: u32, flags: u32) {
+    let mut rc = *r;
+    let w = wide(txt);
+    let of = SelectObject(dc, font as HGDIOBJ);
+    SetBkMode(dc, TRANSPARENT as i32);
+    SetTextColor(dc, col);
+    DrawTextW(dc, w.as_ptr(), w.len() as i32 - 1, &mut rc, flags | DT_NOPREFIX);
+    SelectObject(dc, of);
+}
+
 unsafe fn paint(hwnd: HWND) {
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
     let hdc = BeginPaint(hwnd, &mut ps);
@@ -387,103 +464,210 @@ unsafe fn paint(hwnd: HWND) {
         EndPaint(hwnd, &ps);
         return;
     };
-    let th = crate::theme::current();
+    let dc = canvas.dc;
     let full = RECT { left: 0, top: 0, right: w, bottom: h };
-    canvas.paint_mica_panel(&full, 12);
 
+    // Solid obsidian #181E2C surface
+    let bg = rgb(24, 30, 44);
+    let card_bg = rgb(31, 39, 56);
+    let card_hov = rgb(39, 49, 70);
+    let well_bg = rgb(14, 18, 28);
+    let badge_bg = rgb(20, 26, 40);
+    let text_pri = rgb(248, 250, 252);
+    let text_sec = rgb(164, 178, 202);
+    let text_dim = rgb(120, 134, 158);
+    let accent = rgb(96, 165, 250);
+    let border_col = rgb(148, 172, 208);
+
+    canvas.blend_round_rect(&full, 8, bg, 1.0);
+
+    let f_title = make_font(12, 700, "Segoe UI Variable Display");
     let f_ui = make_font(12, 400, "Segoe UI Variable Text");
     let f_semi = make_font(12, 600, "Segoe UI Variable Text");
+    let f_sm = make_font(11, 400, "Segoe UI Variable Small");
+    let f_mono = make_font(11, 600, "Cascadia Mono");
+    let f_ic = make_font(13, 400, "Segoe Fluent Icons");
     let f_close = make_font(10, 400, "Segoe Fluent Icons");
 
     ALTTAB.with(|a| {
         let a = a.borrow();
         let n = a.items.len();
         let cols = n.min(MAX_COLS).max(1);
+
+        // Header bar: icon + SWITCHER · N ACTIVE WINDOWS + [Alt+Tab] + [Esc] Close
+        draw_txt(
+            dc,
+            "\u{E7C4}",
+            &RECT { left: PAD, top: 14, right: PAD + 24, bottom: 40 },
+            f_ic,
+            accent,
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+        );
+        draw_txt(
+            dc,
+            "SWITCHER",
+            &RECT { left: PAD + 30, top: 11, right: 260, bottom: 28 },
+            f_title,
+            text_pri,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+        );
+        let sub = format!("{} ACTIVE WINDOW{}", n, if n == 1 { "" } else { "S" });
+        draw_txt(
+            dc,
+            &sub,
+            &RECT { left: PAD + 30, top: 28, right: 260, bottom: 44 },
+            f_sm,
+            text_dim,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+        );
+
+        // [Alt+Tab] badge
+        let alt_r = RECT { left: w - 172, top: 14, right: w - 100, bottom: 40 };
+        canvas.blend_round_rect(&alt_r, 6, badge_bg, 1.0);
+        canvas.stroke_round_rect_aa(&alt_r, 6, border_col, 0.24);
+        draw_txt(dc, "Alt+Tab", &alt_r, f_sm, text_sec, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+
+        // [Esc] Close button
+        let er = esc_rect(w);
+        canvas.blend_round_rect(&er, 6, if a.hover_esc { card_hov } else { badge_bg }, 1.0);
+        canvas.stroke_round_rect_aa(&er, 6, border_col, 0.24);
+        draw_txt(dc, "Esc Close", &er, f_sm, text_sec, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+
+        canvas.blend_hline(PAD, w - PAD, HDR_H, border_col, 0.16);
+
         for (i, item) in a.items.iter().enumerate() {
             let card = card_rect(i, cols);
             let sel = i == a.selected;
             let hov = a.hover == Some(i);
-            let fill = if sel || hov { th.panel_hover } else { th.panel_tile };
-            canvas.blend_round_rect(&card, 8, fill, 0.96);
-            if sel {
-                canvas.stroke_round_rect_aa(&card, 8, th.accent, 0.95);
+            canvas.blend_round_rect(&card, 8, if sel || hov { card_hov } else { card_bg }, 1.0);
+            canvas.stroke_round_rect_aa(
+                &card,
+                8,
+                if sel { accent } else { border_col },
+                if sel { 0.85 } else { 0.22 },
+            );
+
+            // Numbered badge [1]..[9] on left of card header
+            let mut tx_left = card.left + 10;
+            if i < 9 {
+                let br = RECT {
+                    left: card.left + 8,
+                    top: card.top + 6,
+                    right: card.left + 32,
+                    bottom: card.top + TITLE_H - 6,
+                };
+                canvas.blend_round_rect(&br, 5, if sel { accent } else { badge_bg }, if sel { 0.22 } else { 1.0 });
+                canvas.stroke_round_rect_aa(&br, 5, if sel { accent } else { border_col }, if sel { 0.7 } else { 0.25 });
+                draw_txt(
+                    dc,
+                    &format!("{}", i + 1),
+                    &br,
+                    f_mono,
+                    if sel { accent } else { text_sec },
+                    DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+                );
+                tx_left = br.right + 6;
             }
 
-            // Title bar strip with 16px app icon + title + hover close button
+            // 16px app icon
             let ic_sz = 16;
-            let ic_x = card.left + 8;
             let ic_y = card.top + (TITLE_H - ic_sz) / 2;
             if let Some(icon) = &item.icon {
                 let pixels = icon.bitmap(ic_sz);
-                canvas.blend_icon(&pixels, ic_sz, ic_x, ic_y);
-            } else {
-                canvas.blend_round_rect(
-                    &RECT { left: ic_x, top: ic_y, right: ic_x + ic_sz, bottom: ic_y + ic_sz },
-                    4,
-                    rgb(64, 68, 78),
-                    0.8,
-                );
+                canvas.blend_icon(&pixels, ic_sz, tx_left, ic_y);
+                tx_left += ic_sz + 6;
             }
 
             let show_close = sel || hov;
-            let mut tr = RECT {
-                left: ic_x + ic_sz + 8,
+            let tr = RECT {
+                left: tx_left,
                 top: card.top,
                 right: card.right - if show_close { 30 } else { 8 },
                 bottom: card.top + TITLE_H,
             };
-            let wtxt = wide(&item.title);
-            let of = SelectObject(canvas.dc, if sel { f_semi } else { f_ui } as HGDIOBJ);
-            SetBkMode(canvas.dc, TRANSPARENT as i32);
-            SetTextColor(canvas.dc, if sel || hov { th.text } else { th.text_dim });
-            DrawTextW(
-                canvas.dc,
-                wtxt.as_ptr(),
-                wtxt.len() as i32 - 1,
-                &mut tr,
-                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX,
+            draw_txt(
+                dc,
+                &item.title,
+                &tr,
+                if sel { f_semi } else { f_ui },
+                if sel || hov { text_pri } else { text_sec },
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
             );
-            SelectObject(canvas.dc, of);
 
             if show_close {
                 let cr = close_rect(&card);
                 if hov && a.hover_close {
                     canvas.blend_round_rect(&cr, 5, rgb(224, 68, 72), 0.92);
                 }
-                let mut xrc = cr;
-                let wx = wide("\u{E711}");
-                let oc = SelectObject(canvas.dc, f_close as HGDIOBJ);
-                SetTextColor(canvas.dc, if hov && a.hover_close { rgb(255, 255, 255) } else { th.text_dim });
-                DrawTextW(canvas.dc, wx.as_ptr(), wx.len() as i32 - 1, &mut xrc, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
-                SelectObject(canvas.dc, oc);
+                draw_txt(
+                    dc,
+                    "\u{E711}",
+                    &cr,
+                    f_close,
+                    if hov && a.hover_close { rgb(255, 255, 255) } else { text_dim },
+                    DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+                );
             }
 
-            // Fallback large icon only when DWM thumbnail failed to register
+            // Dark preview well backing the DWM thumbnail
+            let well = RECT {
+                left: card.left + 10,
+                top: card.top + TITLE_H + 2,
+                right: card.right - 10,
+                bottom: card.bottom - CAPTION_H - 4,
+            };
+            canvas.blend_round_rect(&well, 6, well_bg, 1.0);
             if item.thumb == 0 {
-                let body_cy = card.top + TITLE_H + (CARD_H - TITLE_H - 8) / 2;
-                let body_cx = (card.left + card.right) / 2;
+                let body_cx = (well.left + well.right) / 2;
+                let body_cy = (well.top + well.bottom) / 2;
                 if let Some(icon) = &item.icon {
-                    let big = 40;
+                    let big = 38;
                     let pixels = icon.bitmap(big);
                     canvas.blend_icon(&pixels, big, body_cx - big / 2, body_cy - big / 2);
                 }
-            } else {
-                // Dark preview well backing the DWM thumbnail
-                let well = RECT {
-                    left: card.left + 8,
-                    top: card.top + TITLE_H + 2,
-                    right: card.right - 8,
-                    bottom: card.bottom - 8,
-                };
-                canvas.blend_round_rect(&well, 5, rgb(14, 15, 19), 0.85);
             }
+
+            // Bottom caption
+            let cap = if i < 9 {
+                format!("[{}] {}", i + 1, item.title)
+            } else {
+                item.title.clone()
+            };
+            draw_txt(
+                dc,
+                &cap,
+                &RECT { left: card.left + 10, top: card.bottom - CAPTION_H - 2, right: card.right - 10, bottom: card.bottom - 2 },
+                f_sm,
+                if sel { text_pri } else { text_dim },
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS,
+            );
         }
+
+        // Footer bar
+        let foot_y = h - FOOT_H;
+        canvas.blend_hline(PAD, w - PAD, foot_y, border_col, 0.16);
+        let max_num = n.min(9);
+        let foot_txt = format!(
+            "Press [1-{}] to quick-jump  ·  [Tab] Navigate  ·  [Del] Close  ·  [Esc] Cancel",
+            max_num.max(1)
+        );
+        draw_txt(
+            dc,
+            &foot_txt,
+            &RECT { left: PAD, top: foot_y + 2, right: w - PAD, bottom: h - 2 },
+            f_sm,
+            text_dim,
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+        );
     });
 
-    BitBlt(hdc, 0, 0, w, h, canvas.dc, 0, 0, SRCCOPY);
-    DeleteObject(f_ui as HGDIOBJ);
-    DeleteObject(f_semi as HGDIOBJ);
-    DeleteObject(f_close as HGDIOBJ);
+    // Single crisp 1px outer rim aligned to DWM 8px corners
+    canvas.stroke_round_rect_aa(&full, 8, border_col, 0.34);
+
+    BitBlt(hdc, 0, 0, w, h, dc, 0, 0, SRCCOPY);
+    for f in [f_title, f_ui, f_semi, f_sm, f_mono, f_ic, f_close] {
+        DeleteObject(f as HGDIOBJ);
+    }
     EndPaint(hwnd, &ps);
 }
 
@@ -500,6 +684,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let changed = ALTTAB.with(|a| {
                 let mut a = a.borrow_mut();
                 let cols = a.items.len().min(MAX_COLS).max(1);
+                let he = pt_in(&esc_rect(a.width), x, y);
                 let mut nh = None;
                 let mut nc = false;
                 for i in 0..a.items.len() {
@@ -510,9 +695,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         break;
                     }
                 }
-                if a.hover != nh || a.hover_close != nc {
+                if a.hover != nh || a.hover_close != nc || a.hover_esc != he {
                     a.hover = nh;
                     a.hover_close = nc;
+                    a.hover_esc = he;
                     true
                 } else {
                     false
@@ -533,6 +719,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let mut a = a.borrow_mut();
                 a.hover = None;
                 a.hover_close = false;
+                a.hover_esc = false;
             });
             InvalidateRect(hwnd, null_mut(), FALSE);
             0
@@ -540,6 +727,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_LBUTTONDOWN => {
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            let w = ALTTAB.with(|a| a.borrow().width);
+            if pt_in(&esc_rect(w), x, y) {
+                cancel();
+                return 0;
+            }
             let hit = ALTTAB.with(|a| {
                 let a = a.borrow();
                 let cols = a.items.len().min(MAX_COLS).max(1);
@@ -553,29 +745,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             });
             match hit {
                 Some((idx, true)) => {
-                    let (target, thumb) = ALTTAB.with(|a| {
-                        let mut a = a.borrow_mut();
-                        if idx < a.items.len() {
-                            let it = a.items.remove(idx);
-                            if a.selected >= a.items.len() && !a.items.is_empty() {
-                                a.selected = a.items.len() - 1;
-                            }
-                            return (Some(it.hwnd), it.thumb);
-                        }
-                        (None, 0)
-                    });
-                    if thumb != 0 {
-                        DwmUnregisterThumbnail(thumb);
-                    }
-                    if let Some(t) = target {
-                        PostMessageW(t, WM_CLOSE, 0, 0);
-                    }
-                    if ALTTAB.with(|a| a.borrow().items.is_empty()) {
-                        cancel();
-                    } else {
-                        register_and_place_thumbs(hwnd);
-                        InvalidateRect(hwnd, null_mut(), FALSE);
-                    }
+                    ALTTAB.with(|a| a.borrow_mut().selected = idx);
+                    close_selected();
                 }
                 Some((idx, false)) => {
                     ALTTAB.with(|a| a.borrow_mut().selected = idx);

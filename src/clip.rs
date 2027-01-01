@@ -1,12 +1,14 @@
-//! Native Windows 11 style Clipboard History (`Win+V`).
+//! Lumina 11 Visual Clipboard (`Win+V`) & Emoji Picker (`Win+.`).
 //!
-//! Listens for `WM_CLIPBOARDUPDATE` on the controller window, keeps up to 25
-//! recent Unicode text entries (supporting Pin, Delete, Clear All), and
-//! pastes any clicked entry directly back into the previously active window.
+//! Solid obsidian `#181E2C` drawer with `8px` DWM-aligned corners, live search
+//! filtering, smart rich cards (auto-detected `#RRGGBB` hex color swatches,
+//! syntax/code snippet blocks in `Cascadia Mono`, URL link cards, and plain
+//! text), pin/delete controls, and `Up`/`Down` + `Enter` instant paste.
 
 use std::cell::RefCell;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
@@ -17,13 +19,16 @@ use windows_sys::Win32::System::Memory::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+use crate::canvas::Canvas;
 use crate::util::wide;
 
-const CLIP_W: i32 = 368;
-const CLIP_H: i32 = 448;
-const HDR_H: i32 = 46;
-const CARD_H: i32 = 64;
-const CARD_GAP: i32 = 8;
+const CLIP_W: i32 = 384;
+const CLIP_H: i32 = 560;
+const HDR_H: i32 = 48;
+const SEARCH_H: i32 = 36;
+const LIST_TOP: i32 = HDR_H + SEARCH_H + 14;
+const FOOT_H: i32 = 32;
+const CARD_GAP: i32 = 10;
 const CF_UNICODETEXT: u32 = 13;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -34,12 +39,20 @@ static IGNORING_SELF: AtomicBool = AtomicBool::new(false);
 struct ClipEntry {
     text: String,
     pinned: bool,
+    captured_at: Instant,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PanelTab {
     Clipboard,
     Emoji,
+}
+
+enum CardKind {
+    Colors(Vec<(u8, u8, u8, String)>),
+    Code,
+    Link,
+    Text,
 }
 
 const EMOJIS: [&str; 64] = [
@@ -58,10 +71,12 @@ struct ClipState {
     prev_fg: HWND,
     tab: PanelTab,
     entries: Vec<ClipEntry>,
+    query: String,
+    selected: usize,
     scroll: i32,
     hover_card: i32,
     hover_clear: bool,
-    hover_tab: Option<PanelTab>,
+    hover_emoji_btn: bool,
 }
 
 thread_local! {
@@ -70,15 +85,121 @@ thread_local! {
         prev_fg: null_mut(),
         tab: PanelTab::Clipboard,
         entries: Vec::new(),
+        query: String::new(),
+        selected: 0,
         scroll: 0,
         hover_card: -1,
         hover_clear: false,
-        hover_tab: None,
+        hover_emoji_btn: false,
     });
 }
 
 fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
+}
+
+fn parse_hex_colors(text: &str) -> Vec<(u8, u8, u8, String)> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i + 7 <= bytes.len() {
+        if bytes[i] == b'#' {
+            let hex = &text[i + 1..i + 7];
+            if hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                let boundary_ok = i + 7 == bytes.len()
+                    || !bytes[i + 7].is_ascii_alphanumeric();
+                if boundary_ok {
+                    if let (Ok(r), Ok(g), Ok(b)) = (
+                        u8::from_str_radix(&hex[0..2], 16),
+                        u8::from_str_radix(&hex[2..4], 16),
+                        u8::from_str_radix(&hex[4..6], 16),
+                    ) {
+                        let code = format!("#{}", hex.to_ascii_uppercase());
+                        if !out.iter().any(|(_, _, _, c)| c == &code) {
+                            out.push((r, g, b, code));
+                            if out.len() >= 3 {
+                                break;
+                            }
+                        }
+                    }
+                    i += 7;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn classify_entry(text: &str) -> CardKind {
+    let trimmed = text.trim();
+    let colors = parse_hex_colors(trimmed);
+    if !colors.is_empty() && trimmed.len() <= 120 {
+        return CardKind::Colors(colors);
+    }
+    if (trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("github.com/")
+        || trimmed.starts_with("www."))
+        && !trimmed.contains('\n')
+    {
+        return CardKind::Link;
+    }
+    let looks_code = trimmed.contains("fn ")
+        || trimmed.contains("let ")
+        || trimmed.contains("pub ")
+        || trimmed.contains("struct ")
+        || trimmed.contains("impl ")
+        || trimmed.contains("const ")
+        || trimmed.contains("function ")
+        || trimmed.contains("import ")
+        || trimmed.contains("=>")
+        || (trimmed.contains('{') && trimmed.contains('}') && trimmed.contains('\n'));
+    if looks_code {
+        return CardKind::Code;
+    }
+    CardKind::Text
+}
+
+fn card_height_for(text: &str) -> i32 {
+    match classify_entry(text) {
+        CardKind::Colors(cols) => 34 + cols.len() as i32 * 34 + 10,
+        CardKind::Code => 118,
+        CardKind::Link => 56,
+        CardKind::Text => 78,
+    }
+}
+
+fn fmt_ago(at: Instant) -> String {
+    let secs = at.elapsed().as_secs();
+    if secs < 60 {
+        "just now".to_string()
+    } else if secs < 3600 {
+        format!("{}m ago", secs / 60)
+    } else {
+        format!("{}h ago", secs / 3600)
+    }
+}
+
+fn color_label(r: u8, g: u8, b: u8) -> &'static str {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    if max < 42 {
+        "Obsidian"
+    } else if min > 215 {
+        "Snow White"
+    } else if max - min < 22 {
+        "Slate Gray"
+    } else if b >= r && b >= g {
+        if r > 130 { "Lavender" } else if g > 140 { "Sky Blue" } else { "Cobalt" }
+    } else if g >= r && g >= b {
+        if b > 140 { "Teal" } else { "Emerald" }
+    } else if g > 130 {
+        "Amber"
+    } else {
+        "Crimson"
+    }
 }
 
 unsafe fn read_clipboard_text() -> Option<String> {
@@ -143,15 +264,21 @@ pub unsafe fn on_clipboard_update() {
             .map(|e| e.pinned)
             .unwrap_or(false);
         c.entries.retain(|e| e.text != text);
-        c.entries.insert(0, ClipEntry { text, pinned: was_pinned });
-        // Keep pinned items + up to 25 total
+        c.entries.insert(
+            0,
+            ClipEntry {
+                text,
+                pinned: was_pinned,
+                captured_at: Instant::now(),
+            },
+        );
         let mut kept = 0usize;
         c.entries.retain(|e| {
             if e.pinned {
                 true
             } else {
                 kept += 1;
-                kept <= 25
+                kept <= 30
             }
         });
     });
@@ -163,61 +290,74 @@ pub unsafe fn on_clipboard_update() {
     }
 }
 
-fn tab_rects() -> (RECT, RECT) {
-    (
-        RECT { left: 12, top: 8, right: 124, bottom: 38 },
-        RECT { left: 130, top: 8, right: 214, bottom: 38 },
-    )
+fn clear_btn_rect() -> RECT {
+    RECT {
+        left: CLIP_W - 84,
+        top: 12,
+        right: CLIP_W - 14,
+        bottom: 36,
+    }
+}
+
+fn emoji_toggle_rect() -> RECT {
+    RECT {
+        left: CLIP_W - 150,
+        top: 12,
+        right: CLIP_W - 90,
+        bottom: 36,
+    }
+}
+
+fn search_box_rect() -> RECT {
+    RECT {
+        left: 14,
+        top: HDR_H + 4,
+        right: CLIP_W - 14,
+        bottom: HDR_H + 4 + SEARCH_H,
+    }
 }
 
 fn emoji_rect(idx: usize) -> RECT {
     let cols = 8;
-    let cell = 42;
+    let cell = 44;
     let r = (idx / cols) as i32;
     let c = (idx % cols) as i32;
     let left = 16 + c * cell;
-    let top = HDR_H + 12 + r * cell;
+    let top = HDR_H + 14 + r * cell;
     RECT { left, top, right: left + cell - 4, bottom: top + cell - 4 }
 }
 
-fn card_rect(idx: usize, scroll: i32) -> RECT {
-    let top = HDR_H + 8 + idx as i32 * (CARD_H + CARD_GAP) - scroll;
-    RECT {
-        left: 14,
-        top,
-        right: CLIP_W - 14,
-        bottom: top + CARD_H,
-    }
+fn filtered_indices(c: &ClipState) -> Vec<usize> {
+    let q = c.query.trim().to_ascii_lowercase();
+    c.entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| q.is_empty() || e.text.to_ascii_lowercase().contains(&q))
+        .map(|(i, _)| i)
+        .collect()
 }
 
-fn clear_btn_rect() -> RECT {
-    RECT {
-        left: CLIP_W - 86,
-        top: 11,
-        right: CLIP_W - 14,
-        bottom: 35,
+fn compute_card_rects(c: &ClipState, indices: &[usize]) -> Vec<(usize, RECT)> {
+    let mut out = Vec::with_capacity(indices.len());
+    let mut y = LIST_TOP - c.scroll;
+    for &idx in indices {
+        let h = card_height_for(&c.entries[idx].text);
+        out.push((
+            idx,
+            RECT {
+                left: 14,
+                top: y,
+                right: CLIP_W - 14,
+                bottom: y + h,
+            },
+        ));
+        y += h + CARD_GAP;
     }
+    out
 }
 
 fn pt_in(r: &RECT, x: i32, y: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
-}
-
-unsafe fn round_fill(dc: HDC, r: &RECT, rad: i32, fill: u32, border: Option<u32>) {
-    let br = CreateSolidBrush(fill);
-    let pen = match border {
-        Some(bc) => CreatePen(PS_SOLID, 1, bc),
-        None => GetStockObject(NULL_PEN) as HPEN,
-    };
-    let ob = SelectObject(dc, br as HGDIOBJ);
-    let op = SelectObject(dc, pen as HGDIOBJ);
-    RoundRect(dc, r.left, r.top, r.right, r.bottom, rad * 2, rad * 2);
-    SelectObject(dc, op);
-    SelectObject(dc, ob);
-    DeleteObject(br as HGDIOBJ);
-    if border.is_some() {
-        DeleteObject(pen as HGDIOBJ);
-    }
 }
 
 unsafe fn draw_text(dc: HDC, text: &str, r: &RECT, font: HFONT, color: u32, flags: u32) {
@@ -275,7 +415,7 @@ unsafe fn ensure_window() -> HWND {
     let hwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
         cls.as_ptr(),
-        wide("Clipboard").as_ptr(),
+        wide("Visual Clipboard").as_ptr(),
         WS_POPUP,
         0,
         0,
@@ -287,14 +427,14 @@ unsafe fn ensure_window() -> HWND {
         null_mut(),
     );
     if !hwnd.is_null() {
-        let corner: i32 = 2; // DWMWCP_ROUND
+        let corner: i32 = 2; // DWMWCP_ROUND (8px)
         let _ = DwmSetWindowAttribute(
             hwnd,
             33,
             &corner as *const i32 as *const core::ffi::c_void,
             std::mem::size_of::<i32>() as u32,
         );
-        let bcol = crate::theme::rim_colors().dwm_border;
+        let bcol: u32 = 0xFFFF_FFFE; // DWMWA_COLOR_NONE — canvas draws crisp 1px rim
         let _ = DwmSetWindowAttribute(
             hwnd,
             34,
@@ -335,6 +475,7 @@ unsafe fn toggle_tab(tab: PanelTab) {
             let mut c = c.borrow_mut();
             c.tab = tab;
             c.scroll = 0;
+            c.selected = 0;
             c.hover_card = -1;
         });
         let hwnd = CLIP.with(|c| c.borrow().hwnd);
@@ -355,13 +496,14 @@ unsafe fn toggle_tab(tab: PanelTab) {
         let mut c = c.borrow_mut();
         c.prev_fg = prev;
         c.tab = tab;
+        c.query.clear();
+        c.selected = 0;
         c.scroll = 0;
         c.hover_card = -1;
         c.hover_clear = false;
+        c.hover_emoji_btn = false;
     });
 
-    let mut pt: POINT = std::mem::zeroed();
-    GetCursorPos(&mut pt);
     let mut wa: RECT = std::mem::zeroed();
     SystemParametersInfoW(
         SPI_GETWORKAREA,
@@ -369,8 +511,9 @@ unsafe fn toggle_tab(tab: PanelTab) {
         &mut wa as *mut RECT as *mut core::ffi::c_void,
         0,
     );
-    let x = (pt.x - CLIP_W / 2).clamp(wa.left + 12, (wa.right - CLIP_W - 12).max(wa.left + 12));
-    let y = (pt.y - 40).clamp(wa.top + 12, (wa.bottom - CLIP_H - 12).max(wa.top + 12));
+    // Anchor on the right edge like Lumina 11 Visual Clipboard drawer
+    let x = (wa.right - CLIP_W - 16).max(wa.left + 12);
+    let y = (wa.bottom - CLIP_H - 16).max(wa.top + 16);
     VISIBLE.store(true, Ordering::SeqCst);
     SetWindowPos(hwnd, HWND_TOPMOST, x, y, CLIP_W, CLIP_H, SWP_SHOWWINDOW);
     SetForegroundWindow(hwnd);
@@ -397,118 +540,328 @@ unsafe fn paint(hwnd: HWND) {
     if hdc.is_null() {
         return;
     }
-    let mem = CreateCompatibleDC(hdc);
-    let bmp = CreateCompatibleBitmap(hdc, CLIP_W, CLIP_H);
-    let old = SelectObject(mem, bmp as HGDIOBJ);
+    let Some(mut canvas) = Canvas::new(CLIP_W, CLIP_H) else {
+        EndPaint(hwnd, &ps);
+        return;
+    };
+    let dc = canvas.dc;
+    let full = RECT { left: 0, top: 0, right: CLIP_W, bottom: CLIP_H };
 
-    let bg = rgb(24, 25, 29);
-    let card = rgb(33, 35, 41);
-    let card_hov = rgb(44, 47, 56);
-    let border = rgb(52, 56, 66);
-    let text = rgb(238, 240, 245);
-    let dim = rgb(148, 154, 166);
-    let accent = rgb(86, 168, 250);
+    // Solid obsidian #181E2C surface (matches user solid UI preference)
+    let bg = rgb(24, 30, 44);
+    let card_bg = rgb(31, 39, 56);
+    let card_hov = rgb(39, 49, 70);
+    let code_bg = rgb(16, 21, 32);
+    let input_bg = rgb(19, 24, 36);
+    let text_pri = rgb(248, 250, 252);
+    let text_sec = rgb(164, 178, 202);
+    let text_dim = rgb(120, 134, 158);
+    let accent = rgb(96, 165, 250);
+    let border_col = rgb(148, 172, 208);
 
-    let f_hdr = make_font(13, 600, "Segoe UI Variable Text");
-    let f_ui = make_font(13, 400, "Segoe UI Variable Text");
-    let f_sm = make_font(12, 400, "Segoe UI Variable Text");
+    canvas.blend_round_rect(&full, 8, bg, 1.0);
+
+    let f_title = make_font(12, 700, "Segoe UI Variable Display");
+    let f_semi = make_font(12, 600, "Segoe UI Variable Text");
+    let f_ui = make_font(12, 400, "Segoe UI Variable Text");
+    let f_sm = make_font(11, 400, "Segoe UI Variable Small");
+    let f_mono = make_font(11, 400, "Cascadia Mono");
     let f_ic = make_font(13, 400, "Segoe Fluent Icons");
     let f_emoji = make_font(20, 400, "Segoe UI Emoji");
 
-    round_fill(mem, &RECT { left: 0, top: 0, right: CLIP_W, bottom: CLIP_H }, 10, bg, Some(border));
-
     CLIP.with(|c| {
         let c = c.borrow();
-        let (t_clip, t_emoji) = tab_rects();
-        for (r, t, icon, lbl) in [
-            (t_clip, PanelTab::Clipboard, "\u{E77F}", "Clipboard"),
-            (t_emoji, PanelTab::Emoji, "\u{E76E}", "Emoji"),
-        ] {
-            let act = c.tab == t;
-            if act {
-                round_fill(mem, &r, 6, card_hov, None);
-            } else if c.hover_tab == Some(t) {
-                round_fill(mem, &r, 6, card, None);
-            }
-            draw_text(mem, icon, &RECT { left: r.left + 8, top: r.top, right: r.left + 26, bottom: r.bottom }, f_ic, if act { accent } else { dim }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-            draw_text(mem, lbl, &RECT { left: r.left + 28, top: r.top, right: r.right - 6, bottom: r.bottom }, f_hdr, if act { text } else { dim }, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-        }
 
+        // Header: icon + VISUAL CLIPBOARD + Emoji toggle + Clear all
+        draw_text(
+            dc,
+            "\u{E77F}",
+            &RECT { left: 14, top: 12, right: 34, bottom: 36 },
+            f_ic,
+            accent,
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+        );
+        let hdr_lbl = if c.tab == PanelTab::Clipboard {
+            "VISUAL CLIPBOARD"
+        } else {
+            "EMOJI PICKER"
+        };
+        draw_text(
+            dc,
+            hdr_lbl,
+            &RECT { left: 38, top: 12, right: 215, bottom: 36 },
+            f_title,
+            text_pri,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+        );
+
+        // Win + V / Emoji toggle pill
+        let er = emoji_toggle_rect();
+        canvas.blend_round_rect(
+            &er,
+            6,
+            if c.tab == PanelTab::Emoji || c.hover_emoji_btn { card_hov } else { card_bg },
+            1.0,
+        );
+        canvas.stroke_round_rect_aa(&er, 6, border_col, 0.24);
+        draw_text(
+            dc,
+            if c.tab == PanelTab::Clipboard { "Emoji" } else { "Win + V" },
+            &er,
+            f_sm,
+            if c.tab == PanelTab::Emoji { accent } else { text_sec },
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+        );
+
+        // Clear all pill
+        let clr = clear_btn_rect();
+        canvas.blend_round_rect(
+            &clr,
+            6,
+            if c.hover_clear { card_hov } else { card_bg },
+            1.0,
+        );
+        canvas.stroke_round_rect_aa(&clr, 6, border_col, 0.24);
+        draw_text(
+            dc,
+            "Clear all",
+            &clr,
+            f_sm,
+            text_sec,
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+        );
+
+        // Live search bar (Clipboard tab)
         if c.tab == PanelTab::Clipboard {
-            let clr = clear_btn_rect();
-            round_fill(mem, &clr, 6, if c.hover_clear { card_hov } else { card }, None);
-            draw_text(mem, "Clear all", &clr, f_sm, dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            let sr = search_box_rect();
+            canvas.blend_round_rect(&sr, 7, input_bg, 1.0);
+            canvas.stroke_round_rect_aa(&sr, 7, border_col, 0.24);
+            draw_text(
+                dc,
+                "\u{E721}",
+                &RECT { left: sr.left + 8, top: sr.top, right: sr.left + 28, bottom: sr.bottom },
+                f_ic,
+                text_dim,
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+            );
+            let qtxt = if c.query.is_empty() {
+                "Search clipboard..."
+            } else {
+                &c.query
+            };
+            draw_text(
+                dc,
+                qtxt,
+                &RECT { left: sr.left + 32, top: sr.top, right: sr.right - 10, bottom: sr.bottom },
+                f_ui,
+                if c.query.is_empty() { text_dim } else { text_pri },
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+            );
         }
 
-        let saved = SaveDC(mem);
-        IntersectClipRect(mem, 8, HDR_H + 2, CLIP_W - 8, CLIP_H - 10);
+        let list_top = if c.tab == PanelTab::Clipboard { LIST_TOP } else { HDR_H + 6 };
+        let list_bot = CLIP_H - FOOT_H - 4;
+        let saved = SaveDC(dc);
+        IntersectClipRect(dc, 8, list_top, CLIP_W - 8, list_bot);
 
         if c.tab == PanelTab::Emoji {
             for (i, &em) in EMOJIS.iter().enumerate() {
                 let er = emoji_rect(i);
                 if c.hover_card == i as i32 {
-                    round_fill(mem, &er, 6, card_hov, None);
+                    canvas.blend_round_rect(&er, 6, card_hov, 1.0);
                 }
-                draw_text(mem, em, &er, f_emoji, text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                draw_text(dc, em, &er, f_emoji, text_pri, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
             }
-        } else if c.entries.is_empty() {
-            draw_text(
-                mem,
-                "Nothing copied yet.\nCopy any text to see it here.",
-                &RECT { left: 24, top: 140, right: CLIP_W - 24, bottom: 260 },
-                f_ui,
-                dim,
-                DT_CENTER | DT_WORDBREAK,
-            );
         } else {
-            for (i, e) in c.entries.iter().enumerate() {
-                let cr = card_rect(i, c.scroll);
-                if cr.bottom < HDR_H || cr.top > CLIP_H {
-                    continue;
-                }
-                let hov = c.hover_card == i as i32;
-                round_fill(mem, &cr, 8, if hov { card_hov } else { card }, None);
-                let preview: String = e
-                    .text
-                    .lines()
-                    .take(3)
-                    .map(|l| l.trim())
-                    .filter(|l| !l.is_empty())
-                    .collect::<Vec<_>>()
-                    .join("  ");
+            let indices = filtered_indices(&c);
+            if indices.is_empty() {
+                let msg = if c.entries.is_empty() {
+                    "Nothing copied yet.\nCopy code, #hex colors, links, or text."
+                } else {
+                    "No clipboard items match your search."
+                };
                 draw_text(
-                    mem,
-                    &preview,
-                    &RECT { left: cr.left + 12, top: cr.top + 8, right: cr.right - 56, bottom: cr.bottom - 8 },
+                    dc,
+                    msg,
+                    &RECT { left: 24, top: 180, right: CLIP_W - 24, bottom: 260 },
                     f_ui,
-                    text,
-                    DT_WORDBREAK | DT_END_ELLIPSIS,
+                    text_dim,
+                    DT_CENTER | DT_WORDBREAK,
                 );
-                // Pin icon
-                let pin_r = RECT { left: cr.right - 52, top: cr.top + 10, right: cr.right - 30, bottom: cr.top + 32 };
-                draw_text(
-                    mem,
-                    "\u{E718}",
-                    &pin_r,
-                    f_ic,
-                    if e.pinned { accent } else { dim },
-                    DT_SINGLELINE | DT_VCENTER | DT_CENTER,
-                );
-                // Delete icon
-                let del_r = RECT { left: cr.right - 28, top: cr.top + 10, right: cr.right - 6, bottom: cr.top + 32 };
-                draw_text(mem, "\u{E711}", &del_r, f_ic, dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            } else {
+                let rects = compute_card_rects(&c, &indices);
+                for (vis_idx, (entry_idx, cr)) in rects.iter().enumerate() {
+                    if cr.bottom < list_top || cr.top > list_bot {
+                        continue;
+                    }
+                    let e = &c.entries[*entry_idx];
+                    let sel = vis_idx == c.selected;
+                    let hov = c.hover_card == vis_idx as i32;
+                    canvas.blend_round_rect(cr, 8, if hov || sel { card_hov } else { card_bg }, 1.0);
+                    canvas.stroke_round_rect_aa(
+                        cr,
+                        8,
+                        if sel { accent } else { border_col },
+                        if sel { 0.72 } else { 0.22 },
+                    );
+
+                    let ago = fmt_ago(e.captured_at);
+                    let kind = classify_entry(&e.text);
+                    let (badge_ic, badge_lbl) = match &kind {
+                        CardKind::Colors(_) => ("\u{E790}", format!("Color Swatches  ·  {}", ago)),
+                        CardKind::Code => ("\u{E943}", format!("Code Snippet  ·  {}", ago)),
+                        CardKind::Link => ("\u{E71B}", format!("Link  ·  {}", ago)),
+                        CardKind::Text => ("\u{E8A5}", format!("Text  ·  {}", ago)),
+                    };
+
+                    // Card header strip
+                    draw_text(
+                        dc,
+                        badge_ic,
+                        &RECT { left: cr.left + 10, top: cr.top + 8, right: cr.left + 26, bottom: cr.top + 26 },
+                        f_ic,
+                        accent,
+                        DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+                    );
+                    draw_text(
+                        dc,
+                        &badge_lbl,
+                        &RECT { left: cr.left + 30, top: cr.top + 8, right: cr.right - 56, bottom: cr.top + 26 },
+                        f_sm,
+                        text_sec,
+                        DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+                    );
+
+                    // Pin & Delete buttons
+                    let pin_r = RECT { left: cr.right - 50, top: cr.top + 6, right: cr.right - 28, bottom: cr.top + 26 };
+                    draw_text(
+                        dc,
+                        "\u{E718}",
+                        &pin_r,
+                        f_ic,
+                        if e.pinned { accent } else { text_dim },
+                        DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+                    );
+                    let del_r = RECT { left: cr.right - 26, top: cr.top + 6, right: cr.right - 6, bottom: cr.top + 26 };
+                    draw_text(dc, "\u{E711}", &del_r, f_ic, text_dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+
+                    // Smart card body
+                    match kind {
+                        CardKind::Colors(cols) => {
+                            let mut sy = cr.top + 32;
+                            for (r, g, b, code) in cols {
+                                let row_r = RECT {
+                                    left: cr.left + 10,
+                                    top: sy,
+                                    right: cr.right - 10,
+                                    bottom: sy + 28,
+                                };
+                                let sw_r = RECT {
+                                    left: row_r.left,
+                                    top: row_r.top,
+                                    right: row_r.right - 82,
+                                    bottom: row_r.bottom,
+                                };
+                                canvas.blend_round_rect(&row_r, 6, code_bg, 1.0);
+                                canvas.blend_round_rect(&sw_r, 6, rgb(r, g, b), 1.0);
+                                let luma = (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000;
+                                let fg = if luma > 145 { rgb(18, 22, 32) } else { rgb(248, 250, 252) };
+                                draw_text(
+                                    dc,
+                                    &code,
+                                    &RECT { left: sw_r.left + 10, top: sw_r.top, right: sw_r.right - 6, bottom: sw_r.bottom },
+                                    f_mono,
+                                    fg,
+                                    DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+                                );
+                                draw_text(
+                                    dc,
+                                    color_label(r, g, b),
+                                    &RECT { left: sw_r.right + 6, top: row_r.top, right: row_r.right - 6, bottom: row_r.bottom },
+                                    f_sm,
+                                    text_sec,
+                                    DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+                                );
+                                sy += 34;
+                            }
+                        }
+                        CardKind::Code => {
+                            let well = RECT {
+                                left: cr.left + 10,
+                                top: cr.top + 30,
+                                right: cr.right - 10,
+                                bottom: cr.bottom - 10,
+                            };
+                            canvas.blend_round_rect(&well, 6, code_bg, 1.0);
+                            let lines: String = e
+                                .text
+                                .lines()
+                                .take(5)
+                                .collect::<Vec<_>>()
+                                .join("\r\n");
+                            draw_text(
+                                dc,
+                                &lines,
+                                &RECT { left: well.left + 10, top: well.top + 6, right: well.right - 8, bottom: well.bottom - 6 },
+                                f_mono,
+                                rgb(165, 214, 255),
+                                DT_LEFT | DT_END_ELLIPSIS,
+                            );
+                        }
+                        CardKind::Link => {
+                            draw_text(
+                                dc,
+                                e.text.trim(),
+                                &RECT { left: cr.left + 12, top: cr.top + 28, right: cr.right - 12, bottom: cr.bottom - 6 },
+                                f_semi,
+                                accent,
+                                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+                            );
+                        }
+                        CardKind::Text => {
+                            let preview: String = e
+                                .text
+                                .lines()
+                                .take(2)
+                                .map(|l| l.trim())
+                                .filter(|l| !l.is_empty())
+                                .collect::<Vec<_>>()
+                                .join("  ");
+                            draw_text(
+                                dc,
+                                &preview,
+                                &RECT { left: cr.left + 12, top: cr.top + 30, right: cr.right - 12, bottom: cr.bottom - 8 },
+                                f_ui,
+                                text_pri,
+                                DT_WORDBREAK | DT_END_ELLIPSIS,
+                            );
+                        }
+                    }
+                }
             }
         }
-        RestoreDC(mem, saved);
+        RestoreDC(dc, saved);
+
+        // Footer bar
+        let foot_y = CLIP_H - FOOT_H;
+        canvas.blend_hline(14, CLIP_W - 14, foot_y, border_col, 0.18);
+        draw_text(
+            dc,
+            "Press Enter to paste  ·  Esc to dismiss",
+            &RECT { left: 12, top: foot_y + 2, right: CLIP_W - 12, bottom: CLIP_H - 2 },
+            f_sm,
+            text_dim,
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+        );
     });
 
-    BitBlt(hdc, 0, 0, CLIP_W, CLIP_H, mem, 0, 0, SRCCOPY);
-    for f in [f_hdr, f_ui, f_sm, f_ic, f_emoji] {
+    // Single crisp 1px outer rim aligned to DWM 8px corners
+    canvas.stroke_round_rect_aa(&full, 8, border_col, 0.34);
+
+    BitBlt(hdc, 0, 0, CLIP_W, CLIP_H, dc, 0, 0, SRCCOPY);
+    for f in [f_title, f_semi, f_ui, f_sm, f_mono, f_ic, f_emoji] {
         DeleteObject(f as HGDIOBJ);
     }
-    SelectObject(mem, old);
-    DeleteObject(bmp as HGDIOBJ);
-    DeleteDC(mem);
     EndPaint(hwnd, &ps);
 }
 
@@ -525,9 +878,66 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             0
         }
+        WM_CHAR => {
+            let ch = wparam as u32;
+            if ch >= 0x20 && ch != 0x7F {
+                if let Some(c_char) = char::from_u32(ch) {
+                    CLIP.with(|c| {
+                        let mut c = c.borrow_mut();
+                        if c.tab == PanelTab::Clipboard {
+                            c.query.push(c_char);
+                            c.selected = 0;
+                            c.scroll = 0;
+                        }
+                    });
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                }
+            }
+            0
+        }
         WM_KEYDOWN => {
-            if wparam as u16 == VK_ESCAPE {
+            let vk = wparam as u16;
+            if vk == VK_ESCAPE {
                 hide();
+            } else if vk == VK_BACK {
+                CLIP.with(|c| {
+                    let mut c = c.borrow_mut();
+                    c.query.pop();
+                    c.selected = 0;
+                    c.scroll = 0;
+                });
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            } else if vk == VK_DOWN {
+                CLIP.with(|c| {
+                    let mut c = c.borrow_mut();
+                    let n = filtered_indices(&c).len();
+                    if n > 0 {
+                        c.selected = (c.selected + 1).min(n - 1);
+                    }
+                });
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            } else if vk == VK_UP {
+                CLIP.with(|c| {
+                    let mut c = c.borrow_mut();
+                    if c.selected > 0 {
+                        c.selected -= 1;
+                    }
+                });
+                InvalidateRect(hwnd, null_mut(), FALSE);
+            } else if vk == VK_RETURN {
+                let txt = CLIP.with(|c| {
+                    let c = c.borrow();
+                    if c.tab != PanelTab::Clipboard {
+                        return None;
+                    }
+                    let idxs = filtered_indices(&c);
+                    idxs.get(c.selected)
+                        .and_then(|&i| c.entries.get(i))
+                        .map(|e| e.text.clone())
+                });
+                if let Some(t) = txt {
+                    paste_entry(t);
+                }
             }
             0
         }
@@ -535,10 +945,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16 as i32;
             CLIP.with(|c| {
                 let mut c = c.borrow_mut();
-                let total_h = c.entries.len() as i32 * (CARD_H + CARD_GAP);
-                let view_h = CLIP_H - HDR_H - 18;
+                let idxs = filtered_indices(&c);
+                let total_h: i32 = idxs
+                    .iter()
+                    .map(|&i| card_height_for(&c.entries[i].text) + CARD_GAP)
+                    .sum();
+                let view_h = CLIP_H - LIST_TOP - FOOT_H - 8;
                 let max_sc = (total_h - view_h).max(0);
-                c.scroll = (c.scroll + if delta > 0 { -44 } else { 44 }).clamp(0, max_sc);
+                c.scroll = (c.scroll + if delta > 0 { -48 } else { 48 }).clamp(0, max_sc);
             });
             InvalidateRect(hwnd, null_mut(), FALSE);
             0
@@ -548,37 +962,32 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let changed = CLIP.with(|c| {
                 let mut c = c.borrow_mut();
-                let (t_clip, t_emoji) = tab_rects();
-                let ht = if pt_in(&t_clip, x, y) {
-                    Some(PanelTab::Clipboard)
-                } else if pt_in(&t_emoji, x, y) {
-                    Some(PanelTab::Emoji)
-                } else {
-                    None
-                };
-                let hc = c.tab == PanelTab::Clipboard && pt_in(&clear_btn_rect(), x, y);
+                let he = pt_in(&emoji_toggle_rect(), x, y);
+                let hc = pt_in(&clear_btn_rect(), x, y);
                 let mut hi = -1;
-                if y > HDR_H {
-                    if c.tab == PanelTab::Emoji {
+                if c.tab == PanelTab::Emoji {
+                    if y > HDR_H {
                         for i in 0..EMOJIS.len() {
                             if pt_in(&emoji_rect(i), x, y) {
                                 hi = i as i32;
                                 break;
                             }
                         }
-                    } else {
-                        for i in 0..c.entries.len() {
-                            if pt_in(&card_rect(i, c.scroll), x, y) {
-                                hi = i as i32;
-                                break;
-                            }
+                    }
+                } else if y > LIST_TOP && y < CLIP_H - FOOT_H {
+                    let idxs = filtered_indices(&c);
+                    let rects = compute_card_rects(&c, &idxs);
+                    for (vis_idx, (_, cr)) in rects.iter().enumerate() {
+                        if pt_in(cr, x, y) {
+                            hi = vis_idx as i32;
+                            break;
                         }
                     }
                 }
-                if c.hover_clear != hc || c.hover_card != hi || c.hover_tab != ht {
+                if c.hover_clear != hc || c.hover_card != hi || c.hover_emoji_btn != he {
                     c.hover_clear = hc;
                     c.hover_card = hi;
-                    c.hover_tab = ht;
+                    c.hover_emoji_btn = he;
                     true
                 } else {
                     false
@@ -599,6 +1008,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let mut c = c.borrow_mut();
                 c.hover_card = -1;
                 c.hover_clear = false;
+                c.hover_emoji_btn = false;
             });
             InvalidateRect(hwnd, null_mut(), FALSE);
             0
@@ -606,23 +1016,26 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_LBUTTONDOWN => {
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-            let (t_clip, t_emoji) = tab_rects();
-            if pt_in(&t_clip, x, y) {
+            if pt_in(&emoji_toggle_rect(), x, y) {
                 CLIP.with(|c| {
                     let mut c = c.borrow_mut();
-                    c.tab = PanelTab::Clipboard;
+                    c.tab = if c.tab == PanelTab::Clipboard {
+                        PanelTab::Emoji
+                    } else {
+                        PanelTab::Clipboard
+                    };
                     c.scroll = 0;
                     c.hover_card = -1;
                 });
                 InvalidateRect(hwnd, null_mut(), FALSE);
                 return 0;
             }
-            if pt_in(&t_emoji, x, y) {
+            if pt_in(&clear_btn_rect(), x, y) {
                 CLIP.with(|c| {
                     let mut c = c.borrow_mut();
-                    c.tab = PanelTab::Emoji;
+                    c.entries.retain(|e| e.pinned);
+                    c.selected = 0;
                     c.scroll = 0;
-                    c.hover_card = -1;
                 });
                 InvalidateRect(hwnd, null_mut(), FALSE);
                 return 0;
@@ -639,25 +1052,21 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
                 return 0;
             }
-            if pt_in(&clear_btn_rect(), x, y) {
-                CLIP.with(|c| c.borrow_mut().entries.retain(|e| e.pinned));
-                InvalidateRect(hwnd, null_mut(), FALSE);
-                return 0;
-            }
-            if y > HDR_H {
+            if y > LIST_TOP && y < CLIP_H - FOOT_H {
                 let hit = CLIP.with(|c| {
                     let c = c.borrow();
-                    for i in 0..c.entries.len() {
-                        let cr = card_rect(i, c.scroll);
-                        if pt_in(&cr, x, y) {
-                            let pin_r = RECT { left: cr.right - 52, top: cr.top + 10, right: cr.right - 30, bottom: cr.top + 32 };
-                            let del_r = RECT { left: cr.right - 28, top: cr.top + 10, right: cr.right - 6, bottom: cr.top + 32 };
+                    let idxs = filtered_indices(&c);
+                    let rects = compute_card_rects(&c, &idxs);
+                    for (_, (entry_idx, cr)) in rects.iter().enumerate() {
+                        if pt_in(cr, x, y) {
+                            let pin_r = RECT { left: cr.right - 50, top: cr.top + 6, right: cr.right - 28, bottom: cr.top + 26 };
+                            let del_r = RECT { left: cr.right - 26, top: cr.top + 6, right: cr.right - 6, bottom: cr.top + 26 };
                             if pt_in(&pin_r, x, y) {
-                                return Some((i, 1u8));
+                                return Some((*entry_idx, 1u8));
                             } else if pt_in(&del_r, x, y) {
-                                return Some((i, 2u8));
+                                return Some((*entry_idx, 2u8));
                             } else {
-                                return Some((i, 0u8));
+                                return Some((*entry_idx, 0u8));
                             }
                         }
                     }

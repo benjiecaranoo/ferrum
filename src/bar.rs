@@ -1435,6 +1435,19 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
     }
 }
 
+static MEDIA_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static MEDIA_PLAYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+unsafe fn send_media_vk(vk: u8) {
+    windows_sys::Win32::UI::Input::KeyboardAndMouse::keybd_event(vk, 0, 0, 0);
+    windows_sys::Win32::UI::Input::KeyboardAndMouse::keybd_event(
+        vk,
+        0,
+        windows_sys::Win32::UI::Input::KeyboardAndMouse::KEYEVENTF_KEYUP,
+        0,
+    );
+}
+
 /// Draw the whole bar into a layered canvas and push it to the screen.
 pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     let Some(index) = st.bar_index_of(hwnd) else {
@@ -2107,100 +2120,202 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         open_marker(&mut canvas, &bar.taskview_rect, taskview_open);
     }
 
-    // Widgets: live weather capsule in Lumina 11 island_mode, or standard dashboard button.
+    // Widgets: live weather + watchdog capsule, or interactive Media Mode in Lumina 11 island_mode.
     if show_widgets && bar.widgets_rect.right > bar.widgets_rect.left {
         if island_mode {
-            crate::macwidgets::ensure_weather_fetch(bar.hwnd as isize);
-            let (temp_c, cond, city) = crate::macwidgets::weather_summary();
             let wr = bar.widgets_rect;
-            let icon_cx = wr.left + px(22);
             let cy = (wr.top + wr.bottom) / 2;
-            // Warm sun dot behind subtle cloud bar
-            let sun = RECT {
-                left: icon_cx - px(7),
-                top: cy - px(8),
-                right: icon_cx + px(3),
-                bottom: cy + px(2),
-            };
-            canvas.blend_round_rect(&sun, px(5), rgb(251, 191, 36), 0.95);
-            let cloud = RECT {
-                left: icon_cx - px(5),
-                top: cy - px(2),
-                right: icon_cx + px(9),
-                bottom: cy + px(6),
-            };
-            canvas.blend_round_rect(&cloud, px(4), rgb(241, 245, 249), 0.92);
+            let f_ic_m = CreateFontW(
+                -(12 * dpi as i32 / 72),
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                OUT_DEFAULT_PRECIS as u32,
+                CLIP_DEFAULT_PRECIS as u32,
+                6,
+                DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
+                wide("Segoe Fluent Icons").as_ptr(),
+            );
+            if MEDIA_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+                // Media Mode: album badge + title + cyan waveform bars + Prev/Play/Next + back
+                let art = RECT {
+                    left: wr.left + px(8),
+                    top: cy - px(13),
+                    right: wr.left + px(34),
+                    bottom: cy + px(13),
+                };
+                canvas.blend_round_rect(&art, px(6), rgb(44, 72, 132), 1.0);
+                canvas.stroke_round_rect_aa(&art, px(6), rgb(96, 165, 250), 0.55);
+                let mut art_ic = art;
+                draw_text(dc, "\u{E8D6}", &mut art_ic, f_ic_m, rgb(125, 211, 252), true);
 
-            let line1 = if temp_c == "—°" {
-                "28°C".to_string()
-            } else {
-                temp_c
-            };
-            let short_cond = if cond.len() > 14 {
-                cond.split_whitespace().take(2).collect::<Vec<_>>().join(" ")
-            } else {
-                cond
-            };
-            let city_lbl = if city == "Local" {
-                "Kananga".to_string()
-            } else {
-                city
-            };
-            let div_x = wr.left + px(142);
-            let mut r1 = RECT {
-                left: wr.left + px(36),
-                top: wr.top + px(5),
-                right: div_x - px(6),
-                bottom: cy + px(1),
-            };
-            let mut r2 = RECT {
-                left: wr.left + px(36),
-                top: cy,
-                right: div_x - px(6),
-                bottom: wr.bottom - px(4),
-            };
-            draw_text(dc, &format!("{} {}", line1, city_lbl), &mut r1, font_semi, rgb(248, 250, 252), false);
-            draw_text(dc, &short_cond, &mut r2, font_sm, rgb(148, 163, 184), false);
+                let mut t1 = RECT {
+                    left: art.right + px(8),
+                    top: wr.top + px(5),
+                    right: art.right + px(88),
+                    bottom: cy + px(1),
+                };
+                let mut t2 = RECT {
+                    left: art.right + px(8),
+                    top: cy,
+                    right: art.right + px(88),
+                    bottom: wr.bottom - px(4),
+                };
+                draw_text(dc, "Media Mode", &mut t1, font_semi, rgb(248, 250, 252), false);
+                draw_text(
+                    dc,
+                    if MEDIA_PLAYING.load(std::sync::atomic::Ordering::Relaxed) {
+                        "Now Playing"
+                    } else {
+                        "Paused"
+                    },
+                    &mut t2,
+                    font_sm,
+                    rgb(125, 211, 252),
+                    false,
+                );
 
-            // Subtle divider + Watchdog: Active + green sparkline wave
-            canvas.blend_vline(div_x, wr.top + px(10), wr.bottom - px(10), rgb(255, 255, 255), 0.14);
-            let dot_r = RECT {
-                left: div_x + px(9),
-                top: cy - px(3),
-                right: div_x + px(15),
-                bottom: cy + px(3),
-            };
-            canvas.blend_round_rect(&dot_r, px(3), rgb(74, 222, 128), 0.95);
-            let mut wr1 = RECT {
-                left: div_x + px(21),
-                top: wr.top + px(5),
-                right: wr.right - px(44),
-                bottom: cy + px(1),
-            };
-            let mut wr2 = RECT {
-                left: div_x + px(21),
-                top: cy,
-                right: wr.right - px(44),
-                bottom: wr.bottom - px(4),
-            };
-            draw_text(dc, "Watchdog", &mut wr1, font_semi, rgb(226, 232, 240), false);
-            draw_text(dc, "Active", &mut wr2, font_sm, rgb(74, 222, 128), false);
+                // Cyan waveform bars
+                let wf_x0 = art.right + px(90);
+                let wf_bars: [i32; 11] = [4, 9, 6, 13, 10, 15, 8, 12, 6, 10, 5];
+                let playing = MEDIA_PLAYING.load(std::sync::atomic::Ordering::Relaxed);
+                for (bi, &bh_base) in wf_bars.iter().enumerate() {
+                    let bh = if playing { px(bh_base) } else { px(3) };
+                    let bx = wf_x0 + bi as i32 * px(5);
+                    if bx + px(3) < wr.right - px(102) {
+                        let br = RECT {
+                            left: bx,
+                            top: cy - bh / 2,
+                            right: bx + px(2).max(2),
+                            bottom: cy + bh / 2,
+                        };
+                        canvas.blend_round_rect(&br, px(1), rgb(96, 165, 250), if playing { 0.92 } else { 0.40 });
+                    }
+                }
 
-            // Mini green sparkline wave on far right of Left Wing
-            let sp_x0 = wr.right - px(42);
-            let sp_x1 = wr.right - px(10);
-            let sp_y0 = cy - px(7);
-            let sp_y1 = cy + px(7);
-            let pts: [f32; 7] = [0.25, 0.55, 0.35, 0.72, 0.45, 0.85, 0.60];
-            let pen = CreatePen(PS_SOLID, px(2).max(1), rgb(74, 222, 128));
-            let op = SelectObject(dc, pen as HGDIOBJ);
-            for (pi, &v) in pts.iter().enumerate() {
-                let px_x = sp_x0 + (pi as i32 * (sp_x1 - sp_x0)) / (pts.len() as i32 - 1);
-                let px_y = sp_y1 - ((sp_y1 - sp_y0) as f32 * v).round() as i32;
-                if pi == 0 { MoveToEx(dc, px_x, px_y, null_mut()); } else { LineTo(dc, px_x, px_y); }
+                // Transport buttons: Prev, Play/Pause, Next, Back-to-Weather
+                let btn_w = px(22);
+                let back_r = RECT { left: wr.right - px(24), top: cy - px(11), right: wr.right - px(6), bottom: cy + px(11) };
+                let next_r = RECT { left: back_r.left - btn_w - px(2), top: cy - px(11), right: back_r.left - px(2), bottom: cy + px(11) };
+                let play_r = RECT { left: next_r.left - btn_w - px(2), top: cy - px(11), right: next_r.left - px(2), bottom: cy + px(11) };
+                let prev_r = RECT { left: play_r.left - btn_w - px(2), top: cy - px(11), right: play_r.left - px(2), bottom: cy + px(11) };
+                canvas.blend_round_rect(&play_r, px(5), rgb(96, 165, 250), 0.22);
+                let mut pr = prev_r;
+                let mut plr = play_r;
+                let mut nr = next_r;
+                let mut br = back_r;
+                draw_text(dc, "\u{E892}", &mut pr, f_ic_m, rgb(226, 232, 240), true);
+                draw_text(dc, if playing { "\u{E769}" } else { "\u{E768}" }, &mut plr, f_ic_m, rgb(248, 250, 252), true);
+                draw_text(dc, "\u{E893}", &mut nr, f_ic_m, rgb(226, 232, 240), true);
+                draw_text(dc, "\u{E711}", &mut br, f_ic_m, rgb(148, 163, 184), true);
+            } else {
+                crate::macwidgets::ensure_weather_fetch(bar.hwnd as isize);
+                let (temp_c, cond, city) = crate::macwidgets::weather_summary();
+                let icon_cx = wr.left + px(22);
+                // Warm sun dot behind subtle cloud bar
+                let sun = RECT {
+                    left: icon_cx - px(7),
+                    top: cy - px(8),
+                    right: icon_cx + px(3),
+                    bottom: cy + px(2),
+                };
+                canvas.blend_round_rect(&sun, px(5), rgb(251, 191, 36), 0.95);
+                let cloud = RECT {
+                    left: icon_cx - px(5),
+                    top: cy - px(2),
+                    right: icon_cx + px(9),
+                    bottom: cy + px(6),
+                };
+                canvas.blend_round_rect(&cloud, px(4), rgb(241, 245, 249), 0.92);
+
+                let line1 = if temp_c == "—°" {
+                    "28°C".to_string()
+                } else {
+                    temp_c
+                };
+                let short_cond = if cond.len() > 14 {
+                    cond.split_whitespace().take(2).collect::<Vec<_>>().join(" ")
+                } else {
+                    cond
+                };
+                let city_lbl = if city == "Local" {
+                    "Kananga".to_string()
+                } else {
+                    city
+                };
+                let div_x = wr.left + px(136);
+                let mut r1 = RECT {
+                    left: wr.left + px(36),
+                    top: wr.top + px(5),
+                    right: div_x - px(4),
+                    bottom: cy + px(1),
+                };
+                let mut r2 = RECT {
+                    left: wr.left + px(36),
+                    top: cy,
+                    right: div_x - px(4),
+                    bottom: wr.bottom - px(4),
+                };
+                draw_text(dc, &format!("{} {}", line1, city_lbl), &mut r1, font_semi, rgb(248, 250, 252), false);
+                draw_text(dc, &short_cond, &mut r2, font_sm, rgb(148, 163, 184), false);
+
+                // Subtle divider + Watchdog: Active + green sparkline + Media Mode button
+                canvas.blend_vline(div_x, wr.top + px(10), wr.bottom - px(10), rgb(255, 255, 255), 0.14);
+                let dot_r = RECT {
+                    left: div_x + px(8),
+                    top: cy - px(3),
+                    right: div_x + px(14),
+                    bottom: cy + px(3),
+                };
+                canvas.blend_round_rect(&dot_r, px(3), rgb(74, 222, 128), 0.95);
+                let mut wr1 = RECT {
+                    left: div_x + px(19),
+                    top: wr.top + px(5),
+                    right: wr.right - px(62),
+                    bottom: cy + px(1),
+                };
+                let mut wr2 = RECT {
+                    left: div_x + px(19),
+                    top: cy,
+                    right: wr.right - px(62),
+                    bottom: wr.bottom - px(4),
+                };
+                draw_text(dc, "Watchdog", &mut wr1, font_semi, rgb(226, 232, 240), false);
+                draw_text(dc, "Active", &mut wr2, font_sm, rgb(74, 222, 128), false);
+
+                // Mini green sparkline wave
+                let sp_x0 = wr.right - px(60);
+                let sp_x1 = wr.right - px(32);
+                let sp_y0 = cy - px(7);
+                let sp_y1 = cy + px(7);
+                let pts: [f32; 7] = [0.25, 0.55, 0.35, 0.72, 0.45, 0.85, 0.60];
+                let pen = CreatePen(PS_SOLID, px(2).max(1), rgb(74, 222, 128));
+                let op = SelectObject(dc, pen as HGDIOBJ);
+                for (pi, &v) in pts.iter().enumerate() {
+                    let px_x = sp_x0 + (pi as i32 * (sp_x1 - sp_x0)) / (pts.len() as i32 - 1);
+                    let px_y = sp_y1 - ((sp_y1 - sp_y0) as f32 * v).round() as i32;
+                    if pi == 0 { MoveToEx(dc, px_x, px_y, null_mut()); } else { LineTo(dc, px_x, px_y); }
+                }
+                SelectObject(dc, op);
+                DeleteObject(pen as HGDIOBJ);
+
+                // Compact Media Mode switch icon on far right of Left Wing
+                let mb = RECT {
+                    left: wr.right - px(26),
+                    top: cy - px(11),
+                    right: wr.right - px(6),
+                    bottom: cy + px(11),
+                };
+                canvas.blend_round_rect(&mb, px(5), rgb(255, 255, 255), 0.08);
+                let mut mbr = mb;
+                draw_text(dc, "\u{E8D6}", &mut mbr, f_ic_m, rgb(125, 211, 252), true);
             }
-            SelectObject(dc, op);
-            DeleteObject(pen as HGDIOBJ);
+            DeleteObject(f_ic_m as HGDIOBJ);
         } else {
             let alpha = hover_alpha(&bar, Hover::Widgets);
             let a = hover_mix(alpha, widgets_open);
@@ -2755,7 +2870,47 @@ pub unsafe fn on_left_down(hwnd: HWND, st: &mut AppState, bar_index: usize, x: i
             }
         }
         Hover::Widgets => {
-            if st.dock_mode && st.menubar_mode {
+            if st.island_mode {
+                let bar = &st.bars[bar_index];
+                let wr = bar.widgets_rect;
+                let sc = bar.scale;
+                let px = |v: i32| -> i32 { (v as f64 * sc).round() as i32 };
+                let mut pt = POINT { x: 0, y: 0 };
+                GetCursorPos(&mut pt);
+                ScreenToClient(bar.hwnd, &mut pt);
+                if MEDIA_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+                    let btn_w = px(22);
+                    let back_l = wr.right - px(24);
+                    let next_l = back_l - btn_w - px(2);
+                    let play_l = next_l - btn_w - px(2);
+                    let prev_l = play_l - btn_w - px(2);
+                    if pt.x >= back_l {
+                        MEDIA_MODE.store(false, std::sync::atomic::Ordering::Relaxed);
+                        let bh = st.bars[bar_index].hwnd;
+                        render(bh, st);
+                    } else if pt.x >= next_l {
+                        send_media_vk(0xB0); // VK_MEDIA_NEXT_TRACK
+                    } else if pt.x >= play_l {
+                        let prev = MEDIA_PLAYING.load(std::sync::atomic::Ordering::Relaxed);
+                        MEDIA_PLAYING.store(!prev, std::sync::atomic::Ordering::Relaxed);
+                        send_media_vk(0xB3); // VK_MEDIA_PLAY_PAUSE
+                        let bh = st.bars[bar_index].hwnd;
+                        render(bh, st);
+                    } else if pt.x >= prev_l {
+                        send_media_vk(0xB1); // VK_MEDIA_PREV_TRACK
+                    } else {
+                        MEDIA_MODE.store(false, std::sync::atomic::Ordering::Relaxed);
+                        let bh = st.bars[bar_index].hwnd;
+                        render(bh, st);
+                    }
+                } else if pt.x >= wr.right - px(28) {
+                    MEDIA_MODE.store(true, std::sync::atomic::Ordering::Relaxed);
+                    let bh = st.bars[bar_index].hwnd;
+                    render(bh, st);
+                } else {
+                    crate::widgets::toggle(st, bar_index);
+                }
+            } else if st.dock_mode && st.menubar_mode {
                 if let Ok(profile) = std::env::var("USERPROFILE") {
                     let target = format!("{}\\Downloads", profile);
                     if let Some(p) = std::env::current_exe()

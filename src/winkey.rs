@@ -63,6 +63,8 @@ pub const WM_WINKEY_SHELF: u32 = WM_APP + 0x83;
 pub const WM_ALTTAB_STEP: u32 = WM_APP + 0x78;
 pub const WM_ALTTAB_COMMIT: u32 = WM_APP + 0x79;
 pub const WM_ALTTAB_CANCEL: u32 = WM_APP + 0x7A;
+pub const WM_ALTTAB_JUMP: u32 = WM_APP + 0x84;
+pub const WM_ALTTAB_CLOSE: u32 = WM_APP + 0x85;
 
 /// Virtual-key code of the S key, a Win shortcut we claim.
 const VK_S_CODE: u32 = 0x53;
@@ -201,6 +203,33 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 PostMessageW(target as HWND, WM_ALTTAB_CANCEL, 0, 0);
             }
             return 1;
+        }
+        // Quick-jump [1..9] and [Del] close while Alt+Tab switcher is active
+        if ALTTAB_ACTIVE.load(Ordering::Relaxed) && down {
+            if (b'1' as u32..=b'9' as u32).contains(&vk) {
+                ALTTAB_ACTIVE.store(false, Ordering::Relaxed);
+                let idx = (vk - b'1' as u32) as usize;
+                let target = TARGET.load(Ordering::Relaxed);
+                if target != 0 {
+                    PostMessageW(target as HWND, WM_ALTTAB_JUMP, idx, 0);
+                }
+                return 1;
+            }
+            if vk == VK_DELETE as u32 {
+                let target = TARGET.load(Ordering::Relaxed);
+                if target != 0 {
+                    PostMessageW(target as HWND, WM_ALTTAB_CLOSE, 0, 0);
+                }
+                return 1;
+            }
+            if vk == VK_RETURN as u32 {
+                ALTTAB_ACTIVE.store(false, Ordering::Relaxed);
+                let target = TARGET.load(Ordering::Relaxed);
+                if target != 0 {
+                    PostMessageW(target as HWND, WM_ALTTAB_COMMIT, 0, 0);
+                }
+                return 1;
+            }
         }
         if down && vk == VK_TAB_CODE && WIN_VK.load(Ordering::Relaxed) == 0 {
             let alt_down = (kb.flags & LLKHF_ALTDOWN) != 0;
