@@ -91,12 +91,14 @@ struct Palette {
     text: u32,
     dim: u32,
     accent: u32,
+    cpu: u32,
     disk: u32,
     net: u32,
     gpu: u32,
     danger: u32,
     bar_bg: u32,
     ok: u32,
+    dark: bool,
 }
 
 fn rgb(r: u8, g: u8, b: u8) -> u32 {
@@ -269,22 +271,24 @@ unsafe fn is_dark_theme() -> bool {
 fn palette_for(dark: bool) -> Palette {
     if dark {
         Palette {
-            bg: rgb(24, 25, 29),
-            card: rgb(33, 35, 41),
-            row_alt: rgb(28, 30, 35),
-            row_hov: rgb(43, 46, 54),
-            row_sel: rgb(35, 52, 74),
-            border: rgb(44, 47, 55),
-            grid: rgb(40, 42, 50),
-            text: rgb(238, 240, 245),
-            dim: rgb(148, 154, 166),
-            accent: rgb(86, 168, 250),
-            disk: rgb(240, 176, 76),
-            net: rgb(86, 208, 148),
-            gpu: rgb(168, 138, 246),
-            danger: rgb(236, 98, 102),
-            bar_bg: rgb(46, 49, 58),
-            ok: rgb(86, 208, 148),
+            bg: rgb(18, 31, 44),
+            card: rgb(30, 44, 58),
+            row_alt: rgb(26, 41, 57),
+            row_hov: rgb(43, 61, 83),
+            row_sel: rgb(52, 71, 88),
+            border: rgb(52, 70, 92),
+            grid: rgb(40, 56, 76),
+            text: rgb(238, 243, 250),
+            dim: rgb(154, 170, 190),
+            accent: rgb(96, 165, 250),
+            cpu: rgb(103, 232, 249),
+            disk: rgb(245, 166, 35),
+            net: rgb(52, 211, 153),
+            gpu: rgb(167, 139, 250),
+            danger: rgb(244, 150, 160),
+            bar_bg: rgb(66, 86, 112),
+            ok: rgb(52, 211, 153),
+            dark: true,
         }
     } else {
         Palette {
@@ -298,12 +302,14 @@ fn palette_for(dark: bool) -> Palette {
             text: rgb(28, 28, 28),
             dim: rgb(100, 104, 112),
             accent: rgb(0, 103, 192),
+            cpu: rgb(0, 128, 160),
             disk: rgb(202, 120, 12),
             net: rgb(16, 148, 86),
             gpu: rgb(118, 76, 200),
             danger: rgb(196, 43, 28),
             bar_bg: rgb(226, 228, 232),
             ok: rgb(16, 148, 86),
+            dark: false,
         }
     }
 }
@@ -506,6 +512,24 @@ unsafe fn apply_theme(hwnd: HWND) {
         hwnd,
         34,
         &rust_border as *const u32 as *const core::ffi::c_void,
+        4,
+    );
+    // Navy caption bar to match the Ferrum navy client area (DWMWA_COLOR_DEFAULT resets).
+    let (caption, caption_text): (u32, u32) = if dark {
+        (rgb(24, 34, 46), rgb(238, 243, 250))
+    } else {
+        (0xFFFF_FFFF, 0xFFFF_FFFF)
+    };
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        35,
+        &caption as *const u32 as *const core::ffi::c_void,
+        4,
+    );
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        36,
+        &caption_text as *const u32 as *const core::ffi::c_void,
         4,
     );
 }
@@ -783,6 +807,9 @@ unsafe fn refresh_data(hwnd: HWND) {
     DATA.with(|d| {
         let mut d = d.borrow_mut();
         d.procs = rows;
+        if d.selected_pid == 0 || !d.procs.iter().any(|p| p.pid == d.selected_pid) {
+            d.selected_pid = d.procs.first().map(|p| p.pid).unwrap_or(0);
+        }
         d.prev_times = new_times;
         d.prev_wall = now_wall;
         d.total_cpu = total_cpu;
@@ -994,6 +1021,98 @@ unsafe fn make_font(px: i32, weight: i32, face: &str) -> HFONT {
     )
 }
 
+fn tv_parts(c: u32) -> (u16, u16, u16) {
+    let r = (c & 0xFF) as u16;
+    let g = ((c >> 8) & 0xFF) as u16;
+    let b = ((c >> 16) & 0xFF) as u16;
+    (r << 8 | r, g << 8 | g, b << 8 | b)
+}
+
+unsafe fn grad_v(dc: HDC, r: &RECT, top: u32, bot: u32) {
+    let (tr, tg, tb) = tv_parts(top);
+    let (br, bg, bb) = tv_parts(bot);
+    let mut vs = [
+        TRIVERTEX { x: r.left, y: r.top, Red: tr, Green: tg, Blue: tb, Alpha: 0xFF00 },
+        TRIVERTEX { x: r.right, y: r.bottom, Red: br, Green: bg, Blue: bb, Alpha: 0xFF00 },
+    ];
+    let mesh = [GRADIENT_RECT { UpperLeft: 0, LowerRight: 1 }];
+    GradientFill(dc, vs.as_mut_ptr(), 2, mesh.as_ptr() as *const core::ffi::c_void, 1, GRADIENT_FILL_RECT_V);
+}
+
+unsafe fn grad_h(dc: HDC, r: &RECT, left: u32, right: u32) {
+    let (lr, lg, lb) = tv_parts(left);
+    let (rr, rg, rb) = tv_parts(right);
+    let mut vs = [
+        TRIVERTEX { x: r.left, y: r.top, Red: lr, Green: lg, Blue: lb, Alpha: 0xFF00 },
+        TRIVERTEX { x: r.right, y: r.bottom, Red: rr, Green: rg, Blue: rb, Alpha: 0xFF00 },
+    ];
+    let mesh = [GRADIENT_RECT { UpperLeft: 0, LowerRight: 1 }];
+    GradientFill(dc, vs.as_mut_ptr(), 2, mesh.as_ptr() as *const core::ffi::c_void, 1, GRADIENT_FILL_RECT_H);
+}
+
+unsafe fn round_stroke(dc: HDC, r: &RECT, rad: i32, col: u32) {
+    let pen = CreatePen(PS_SOLID, 1, col);
+    let op = SelectObject(dc, pen as HGDIOBJ);
+    let ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, rad * 2, rad * 2);
+    SelectObject(dc, ob);
+    SelectObject(dc, op);
+    DeleteObject(pen as HGDIOBJ);
+}
+
+unsafe fn round_grad_v(dc: HDC, r: &RECT, rad: i32, top: u32, bot: u32, border: Option<u32>) {
+    let saved = SaveDC(dc);
+    let rgn = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, rad * 2 + 1, rad * 2 + 1);
+    SelectClipRgn(dc, rgn);
+    grad_v(dc, r, top, bot);
+    RestoreDC(dc, saved);
+    DeleteObject(rgn as HGDIOBJ);
+    if let Some(bc) = border {
+        round_stroke(dc, r, rad, bc);
+    }
+}
+
+unsafe fn round_grad_h(dc: HDC, r: &RECT, rad: i32, left: u32, right: u32, border: Option<u32>) {
+    let saved = SaveDC(dc);
+    let rgn = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, rad * 2 + 1, rad * 2 + 1);
+    SelectClipRgn(dc, rgn);
+    grad_h(dc, r, left, right);
+    RestoreDC(dc, saved);
+    DeleteObject(rgn as HGDIOBJ);
+    if let Some(bc) = border {
+        round_stroke(dc, r, rad, bc);
+    }
+}
+
+unsafe fn ferrum_btn(dc: HDC, r: &RECT, label: &str, font: HFONT, pal: Palette, hovered: bool, active: bool) {
+    let (top_c, bot_c, bd_c, fg) = if active {
+        (blend(pal.accent, pal.card, 0.62), blend(pal.accent, pal.card, 0.42), pal.accent, rgb(255, 255, 255))
+    } else if hovered {
+        (blend(pal.accent, pal.card, 0.26), blend(pal.accent, pal.card, 0.14), blend(pal.accent, pal.card, 0.65), pal.text)
+    } else if pal.dark {
+        (rgb(38, 52, 69), rgb(28, 40, 55), rgb(56, 74, 98), pal.text)
+    } else {
+        (pal.card, pal.card, pal.border, pal.text)
+    };
+    if pal.dark && (active || hovered) {
+        let halo = RECT { left: r.left - 1, top: r.top - 1, right: r.right + 1, bottom: r.bottom + 1 };
+        round_rect_fill(dc, &halo, 10, blend(pal.accent, pal.bg, 0.18), None);
+    }
+    round_grad_v(dc, r, 9, top_c, bot_c, Some(bd_c));
+    draw_text(dc, label, r, font, fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+}
+
+unsafe fn fill_clip_round(dc: HDC, outer: &RECT, rad: i32, band: &RECT, col: u32) {
+    let saved = SaveDC(dc);
+    let rgn = CreateRoundRectRgn(outer.left, outer.top, outer.right + 1, outer.bottom + 1, rad * 2 + 1, rad * 2 + 1);
+    SelectClipRgn(dc, rgn);
+    let br = CreateSolidBrush(col);
+    FillRect(dc, band, br);
+    DeleteObject(br as HGDIOBJ);
+    RestoreDC(dc, saved);
+    DeleteObject(rgn as HGDIOBJ);
+}
+
 unsafe fn draw_area_graph(
     dc: HDC,
     r: &RECT,
@@ -1036,18 +1155,28 @@ unsafe fn draw_area_graph(
     poly.push(POINT { x: r.left, y: r.bottom });
     poly.extend_from_slice(&pts);
     poly.push(POINT { x: r.right, y: r.bottom });
-    let br = CreateSolidBrush(blend(col, card_bg, 0.22));
-    let ob = SelectObject(dc, br as HGDIOBJ);
-    let op = SelectObject(dc, GetStockObject(NULL_PEN));
-    Polygon(dc, poly.as_ptr(), poly.len() as i32);
-    SelectObject(dc, op);
-    SelectObject(dc, ob);
-    DeleteObject(br as HGDIOBJ);
+    // Ferrum sparkline: gradient area fill below the curve that fades toward
+    // the card bottom.
+    let rgn = CreatePolygonRgn(poly.as_ptr(), poly.len() as i32, 1);
+    if !rgn.is_null() {
+        let saved = SaveDC(dc);
+        SelectClipRgn(dc, rgn);
+        grad_v(dc, r, blend(col, card_bg, 0.46), blend(col, card_bg, 0.02));
+        RestoreDC(dc, saved);
+        DeleteObject(rgn as HGDIOBJ);
+    }
 
-    let pen = CreatePen(PS_SOLID, stroke_px, col);
-    let op2 = SelectObject(dc, pen as HGDIOBJ);
+    // Soft glow under the line, then the crisp stroke on top.
+    let glow = CreatePen(PS_SOLID, stroke_px + 2, blend(col, card_bg, 0.30));
+    let op2 = SelectObject(dc, glow as HGDIOBJ);
     Polyline(dc, pts.as_ptr(), pts.len() as i32);
     SelectObject(dc, op2);
+    DeleteObject(glow as HGDIOBJ);
+
+    let pen = CreatePen(PS_SOLID, stroke_px, col);
+    let op3 = SelectObject(dc, pen as HGDIOBJ);
+    Polyline(dc, pts.as_ptr(), pts.len() as i32);
+    SelectObject(dc, op3);
     DeleteObject(pen as HGDIOBJ);
 }
 
@@ -1084,61 +1213,71 @@ unsafe fn paint(hwnd: HWND) {
     DATA.with(|d| {
         let d = d.borrow();
         let pal = d.pal;
-        let bg = CreateSolidBrush(pal.bg);
-        FillRect(mem, &rc, bg);
-        DeleteObject(bg as HGDIOBJ);
+        if pal.dark {
+            // Ferrum navy canvas with soft teal / indigo ambient light.
+            grad_v(mem, &rc, rgb(18, 31, 44), rgb(21, 34, 46));
+            let tl = RECT { left: 0, top: 0, right: w * 48 / 100, bottom: h * 42 / 100 };
+            grad_h(mem, &tl, blend(rgb(45, 212, 191), pal.bg, 0.14), pal.bg);
+            let tr = RECT { left: w * 58 / 100, top: 0, right: w, bottom: h * 58 / 100 };
+            grad_h(mem, &tr, pal.bg, blend(rgb(129, 140, 248), pal.bg, 0.12));
+            let bt = RECT { left: 0, top: (h - 150).max(0), right: w, bottom: h };
+            grad_v(mem, &bt, pal.bg, blend(rgb(56, 189, 248), pal.bg, 0.06));
+        } else {
+            let bg = CreateSolidBrush(pal.bg);
+            FillRect(mem, &rc, bg);
+            DeleteObject(bg as HGDIOBJ);
+        }
 
-        // 5-card metric strip
+        // Ferrum metric cards: rounded navy glass cards with a metric-coloured
+        // top rim, tinted value text and gradient-filled sparklines.
         for i in 0..5 {
             let c = card_rect(w, i);
             let is_hov = d.hover == HIT_CARD_BASE - i;
             let is_act = matches!(d.view, ViewMode::Perf(k) if k.idx() as i32 == i);
-            let acc = match i { 0 | 1 => pal.accent, 2 => pal.disk, 3 => pal.net, _ => pal.gpu };
-            let fill = if is_act { blend(acc, pal.card, 0.14) } else if is_hov { pal.row_hov } else { pal.card };
-            let border_opt = if is_act { Some(acc) } else { None };
-            round_rect_fill(mem, &c, 8, fill, border_opt);
-            // Crisp 2px color-coded top accent strip
-            round_rect_fill(
-                mem,
-                &RECT {
-                    left: c.left + 12,
-                    top: c.top,
-                    right: c.right - 12,
-                    bottom: c.top + 2,
-                },
-                1,
-                if is_act || is_hov { acc } else { blend(acc, pal.card, 0.55) },
-                None,
-            );
-
+            let acc = match i { 0 => pal.cpu, 1 => pal.accent, 2 => pal.disk, 3 => pal.net, _ => pal.gpu };
+            let card_top = blend(acc, pal.card, if is_act { 0.24 } else if is_hov { 0.16 } else { 0.10 });
+            let border = if is_act { acc } else if is_hov { blend(acc, pal.card, 0.8) } else { blend(acc, pal.border, 0.22) };
+            if pal.dark {
+                // Soft ambient glow hugging the top edge of the card.
+                let halo = RECT { left: c.left + 8, top: c.top - 2, right: c.right - 8, bottom: c.bottom - 12 };
+                round_rect_fill(mem, &halo, 12, blend(acc, pal.bg, if is_act || is_hov { 0.30 } else { 0.16 }), None);
+            }
+            round_grad_v(mem, &c, 12, card_top, pal.card, Some(border));
+            // Bright top rim highlight.
+            let rim = RECT { left: c.left + 14, top: c.top + 1, right: c.right - 14, bottom: c.top + 3 };
+            if rim.right > rim.left {
+                round_rect_fill(mem, &rim, 1, blend(acc, rgb(255, 255, 255), if is_act { 0.45 } else { 0.18 }), None);
+            }
+            let label_col = if pal.dark { blend(pal.text, pal.dim, 0.42) } else { pal.dim };
             let sp_r = RECT { left: c.left + 72, top: c.top + 30, right: c.right - 10, bottom: c.bottom - 10 };
             match i {
                 0 => {
-                    draw_text(mem, "CPU", &RECT { left: c.left + 10, top: c.top + 7, right: c.right - 10, bottom: c.top + 23 }, f_title, pal.dim, DT_SINGLELINE | DT_LEFT);
-                    draw_text(mem, &format!("{:.1}%", d.total_cpu), &RECT { left: c.left + 10, top: c.top + 26, right: c.left + 70, bottom: c.bottom - 10 }, f_big, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-                    draw_area_graph(mem, &sp_r, &d.cpu_hist, 100.0, pal.accent, fill, None, 2);
+                    draw_text(mem, "CPU", &RECT { left: c.left + 10, top: c.top + 7, right: c.right - 10, bottom: c.top + 23 }, f_title, label_col, DT_SINGLELINE | DT_LEFT);
+                    draw_text(mem, &format!("{:.1}%", d.total_cpu), &RECT { left: c.left + 10, top: c.top + 26, right: c.left + 70, bottom: c.bottom - 10 }, f_big, pal.cpu, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                    draw_area_graph(mem, &sp_r, &d.cpu_hist, 100.0, pal.cpu, pal.card, None, 2);
                 }
                 1 => {
-                    draw_text(mem, &format!("MEM  {:.1}/{:.0}G", d.ram_used_gb, d.ram_total_gb), &RECT { left: c.left + 10, top: c.top + 7, right: c.right - 6, bottom: c.top + 23 }, f_title, pal.dim, DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS);
-                    draw_text(mem, &format!("{}%", d.ram_pct), &RECT { left: c.left + 10, top: c.top + 26, right: c.left + 68, bottom: c.bottom - 10 }, f_big, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-                    draw_area_graph(mem, &sp_r, &d.mem_hist, 100.0, pal.accent, fill, None, 2);
+                    draw_text(mem, &format!("MEM  {:.1}/{:.0}G", d.ram_used_gb, d.ram_total_gb), &RECT { left: c.left + 10, top: c.top + 7, right: c.right - 6, bottom: c.top + 23 }, f_title, label_col, DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS);
+                    draw_text(mem, &format!("{}%", d.ram_pct), &RECT { left: c.left + 10, top: c.top + 26, right: c.left + 68, bottom: c.bottom - 10 }, f_big, pal.accent, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                    draw_area_graph(mem, &sp_r, &d.mem_hist, 100.0, pal.accent, pal.card, None, 2);
                 }
                 2 => {
-                    draw_text(mem, &format!("DISK  R{:.1} W{:.1}", d.disk_read_mbs, d.disk_write_mbs), &RECT { left: c.left + 10, top: c.top + 7, right: c.right - 6, bottom: c.top + 23 }, f_title, pal.dim, DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS);
-                    draw_text(mem, &format!("{:.0}%", d.disk_pct), &RECT { left: c.left + 10, top: c.top + 26, right: c.left + 68, bottom: c.bottom - 10 }, f_big, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-                    draw_area_graph(mem, &sp_r, &d.disk_hist, 100.0, pal.disk, fill, None, 2);
+                    draw_text(mem, &format!("DISK  R{:.1} W{:.1}", d.disk_read_mbs, d.disk_write_mbs), &RECT { left: c.left + 10, top: c.top + 7, right: c.right - 6, bottom: c.top + 23 }, f_title, label_col, DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS);
+                    draw_text(mem, &format!("{:.0}%", d.disk_pct), &RECT { left: c.left + 10, top: c.top + 26, right: c.left + 68, bottom: c.bottom - 10 }, f_big, pal.disk, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                    draw_area_graph(mem, &sp_r, &d.disk_hist, 100.0, pal.disk, pal.card, None, 2);
                 }
                 3 => {
                     let nm = d.net_hist.iter().copied().fold(1.0f64, f64::max);
-                    draw_text(mem, &format!("NET  ↓{:.1} ↑{:.1}", d.net_down_mbps, d.net_up_mbps), &RECT { left: c.left + 10, top: c.top + 7, right: c.right - 6, bottom: c.top + 23 }, f_title, pal.dim, DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS);
-                    draw_text(mem, &format!("{:.1}", d.net_mbps), &RECT { left: c.left + 10, top: c.top + 26, right: c.left + 44, bottom: c.bottom - 10 }, f_big, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                    draw_text(mem, &format!("NET  ↓{:.1} ↑{:.1}", d.net_down_mbps, d.net_up_mbps), &RECT { left: c.left + 10, top: c.top + 7, right: c.right - 6, bottom: c.top + 23 }, f_title, label_col, DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS);
+                    let val_col = if pal.dark { rgb(226, 244, 238) } else { pal.text };
+                    draw_text(mem, &format!("{:.1}", d.net_mbps), &RECT { left: c.left + 10, top: c.top + 26, right: c.left + 44, bottom: c.bottom - 10 }, f_big, val_col, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
                     draw_text(mem, "Mb", &RECT { left: c.left + 44, top: c.top + 30, right: c.left + 72, bottom: c.bottom - 10 }, f_title, pal.net, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-                    draw_area_graph(mem, &sp_r, &d.net_hist, nm, pal.net, fill, None, 2);
+                    draw_area_graph(mem, &sp_r, &d.net_hist, nm, pal.net, pal.card, None, 2);
                 }
                 _ => {
-                    draw_text(mem, "GPU 3D", &RECT { left: c.left + 10, top: c.top + 7, right: c.right - 10, bottom: c.top + 23 }, f_title, pal.dim, DT_SINGLELINE | DT_LEFT);
-                    draw_text(mem, &format!("{:.0}%", d.gpu_pct), &RECT { left: c.left + 10, top: c.top + 26, right: c.left + 68, bottom: c.bottom - 10 }, f_big, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-                    draw_area_graph(mem, &sp_r, &d.gpu_hist, 100.0, pal.gpu, fill, None, 2);
+                    draw_text(mem, "GPU 3D", &RECT { left: c.left + 10, top: c.top + 7, right: c.right - 10, bottom: c.top + 23 }, f_title, label_col, DT_SINGLELINE | DT_LEFT);
+                    draw_text(mem, &format!("{:.0}%", d.gpu_pct), &RECT { left: c.left + 10, top: c.top + 26, right: c.left + 68, bottom: c.bottom - 10 }, f_big, pal.gpu, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                    draw_area_graph(mem, &sp_r, &d.gpu_hist, 100.0, pal.gpu, pal.card, None, 2);
                 }
             }
         }
@@ -1146,7 +1285,9 @@ unsafe fn paint(hwnd: HWND) {
         match d.view {
             ViewMode::Perf(kind) => {
                 let panel = RECT { left: 16, top: HDR_H + 2, right: w - 16, bottom: h - 16 };
-                round_rect_fill(mem, &panel, 10, pal.card, None);
+                let panel_top = if pal.dark { rgb(35, 49, 65) } else { blend(pal.accent, pal.card, 0.02) };
+                let panel_border = if pal.dark { rgb(55, 73, 96) } else { pal.border };
+                round_grad_v(mem, &panel, 12, panel_top, pal.card, Some(panel_border));
                 let back_r = back_btn_rect();
                 round_rect_fill(mem, &back_r, 6, if d.hover == HIT_BACK { pal.row_sel } else { pal.row_hov }, None);
                 draw_text(mem, "← Processes", &back_r, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
@@ -1213,7 +1354,10 @@ unsafe fn paint(hwnd: HWND) {
 
                 let list_top = HDR_H + TBL_HDR_H;
                 let list_bot = h - FOOTER_H;
-                round_rect_fill(mem, &RECT { left: 16, top: list_top, right: w - 16, bottom: list_bot }, 8, pal.card, None);
+                let panel = RECT { left: 16, top: list_top, right: w - 16, bottom: list_bot };
+                let panel_top = if pal.dark { rgb(35, 49, 65) } else { blend(pal.accent, pal.card, 0.02) };
+                let panel_border = if pal.dark { rgb(55, 73, 96) } else { pal.border };
+                round_grad_v(mem, &panel, 12, panel_top, pal.card, Some(panel_border));
                 if d.startup.is_empty() {
                     draw_text(mem, "No HKCU startup entries found.", &RECT { left: 16, top: list_top, right: w - 16, bottom: list_bot }, f_body, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
                 }
@@ -1244,23 +1388,38 @@ unsafe fn paint(hwnd: HWND) {
                 }
 
                 let (r_ref, r_sort, r_startup, r_pin, _r_boost, _r_filter, _r_end) = footer_rects(w, h);
-                round_rect_fill(mem, &r_ref, 6, if d.hover == HIT_REFRESH { pal.row_hov } else { pal.card }, None);
-                draw_text(mem, "Refresh", &r_ref, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-                round_rect_fill(mem, &r_sort, 6, pal.row_alt, None);
-                draw_text(mem, "Processes", &r_sort, f_semi, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-                round_rect_fill(mem, &r_startup, 6, pal.accent, None);
-                draw_text(mem, "Startup", &r_startup, f_semi, rgb(255, 255, 255), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-                round_rect_fill(mem, &r_pin, 6, if d.always_on_top { pal.accent } else { pal.card }, None);
-                draw_text(mem, "Pin", &r_pin, f_semi, if d.always_on_top { rgb(255, 255, 255) } else { pal.text }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                ferrum_btn(mem, &r_ref, "Refresh", f_semi, pal, d.hover == HIT_REFRESH, false);
+                ferrum_btn(mem, &r_sort, "Processes", f_semi, pal, false, false);
+                ferrum_btn(mem, &r_startup, "Startup", f_semi, pal, false, true);
+                ferrum_btn(mem, &r_pin, "Pin", f_semi, pal, d.hover == HIT_PIN, d.always_on_top);
             }
             ViewMode::Processes => {
                 let th_top = HDR_H;
+                let list_top = HDR_H + TBL_HDR_H;
+                let list_bot = h - FOOTER_H;
+                let panel = RECT { left: 16, top: th_top, right: w - 16, bottom: list_bot };
+                let panel_top = if pal.dark { rgb(35, 49, 65) } else { blend(pal.accent, pal.card, 0.02) };
+                let panel_border = if pal.dark { rgb(55, 73, 96) } else { pal.border };
+                round_grad_v(mem, &panel, 12, panel_top, pal.card, Some(panel_border));
+                // Tinted header band + hairline clipped to the rounded table panel.
+                fill_clip_round(
+                    mem, &panel, 12,
+                    &RECT { left: panel.left, top: panel.top, right: panel.right, bottom: th_top + TBL_HDR_H },
+                    if pal.dark { rgb(33, 47, 63) } else { pal.row_alt },
+                );
+                fill_clip_round(
+                    mem, &panel, 12,
+                    &RECT { left: panel.left, top: th_top + TBL_HDR_H - 1, right: panel.right, bottom: th_top + TBL_HDR_H },
+                    if pal.dark { rgb(55, 73, 96) } else { pal.grid },
+                );
+
                 let (col_pid, col_cpu, col_ram, col_thr) = col_bounds(w);
                 let hdr_label = |label: &str, c: SortCol| -> String {
                     if d.sort_col == c { format!("{} {}", label, if d.sort_desc { "▼" } else { "▲" }) } else { label.to_string() }
                 };
+                let hdr_base = if pal.dark { blend(pal.text, pal.dim, 0.35) } else { pal.dim };
                 let hcol = |c: SortCol, idx: i32| {
-                    if d.sort_col == c { pal.accent } else if d.hover == HIT_COL_BASE - idx { pal.text } else { pal.dim }
+                    if d.sort_col == c { pal.accent } else if d.hover == HIT_COL_BASE - idx { pal.text } else { hdr_base }
                 };
                 draw_text(mem, &hdr_label("Name", SortCol::Name), &RECT { left: 28, top: th_top, right: col_pid - 8, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Name, 0), DT_SINGLELINE | DT_VCENTER | DT_LEFT);
                 draw_text(mem, &hdr_label("PID", SortCol::Pid), &RECT { left: col_pid, top: th_top, right: col_cpu - 8, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Pid, 1), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
@@ -1268,9 +1427,6 @@ unsafe fn paint(hwnd: HWND) {
                 draw_text(mem, &hdr_label("Memory", SortCol::Ram), &RECT { left: col_ram, top: th_top, right: col_thr - 8, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Ram, 3), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
                 draw_text(mem, &hdr_label("Threads", SortCol::Threads), &RECT { left: col_thr, top: th_top, right: w - 24, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Threads, 4), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
 
-                let list_top = HDR_H + TBL_HDR_H;
-                let list_bot = h - FOOTER_H;
-                round_rect_fill(mem, &RECT { left: 16, top: list_top, right: w - 16, bottom: list_bot }, 8, pal.card, None);
                 let vis = ((list_bot - list_top) / ROW_H).max(1) as usize;
                 let max_ram = d.procs.iter().map(|p| p.ram_mb).fold(1.0f64, f64::max);
 
@@ -1279,18 +1435,34 @@ unsafe fn paint(hwnd: HWND) {
                     let bot = top + ROW_H - 2;
                     let is_sel = p.pid == d.selected_pid;
                     let is_hov = d.hover == idx as i32;
-                    let r_row = RECT { left: 18, top, right: w - 18, bottom: bot };
-                    if is_sel {
-                        round_rect_fill(mem, &r_row, 5, pal.row_sel, None);
-                        round_rect_fill(mem, &RECT { left: 20, top: top + 6, right: 23, bottom: bot - 6 }, 2, pal.accent, None);
-                    } else if is_hov {
-                        round_rect_fill(mem, &r_row, 5, pal.row_hov, None);
-                    } else if slot % 2 == 1 {
-                        round_rect_fill(mem, &r_row, 4, pal.row_alt, None);
+                    let r_row = RECT { left: panel.left + 8, top, right: panel.right - 8, bottom: bot };
+                    if slot > 0 {
+                        let div_col = if pal.dark { rgb(42, 58, 78) } else { pal.grid };
+                        round_rect_fill(mem, &RECT { left: panel.left + 8, top: top - 1, right: panel.right - 8, bottom: top }, 0, div_col, None);
                     }
-                    let bar_w = (76.0 * (p.ram_mb / max_ram).clamp(0.0, 1.0) as f32).round() as i32;
+                    if is_sel {
+                        let lc = pal.row_sel;
+                        let rc = blend(pal.accent, pal.row_sel, 0.12);
+                        let bc = blend(pal.dim, pal.row_sel, 0.28);
+                        round_grad_h(mem, &r_row, 8, lc, rc, Some(bc));
+                    } else if is_hov {
+                        round_rect_fill(mem, &r_row, 8, pal.row_hov, None);
+                    } else if slot % 2 == 1 {
+                        round_rect_fill(mem, &r_row, 8, pal.row_alt, None);
+                    }
+                    let bar_max = 76;
+                    let bar_right = col_thr - 8;
+                    let bar_top = bot - 5;
+                    let track_col = if pal.dark { blend(pal.accent, pal.card, 0.16) } else { pal.grid };
+                    round_rect_fill(mem, &RECT { left: bar_right - bar_max, top: bar_top, right: bar_right, bottom: bar_top + 3 }, 1, track_col, None);
+                    let bar_w = (bar_max as f32 * (p.ram_mb / max_ram).clamp(0.0, 1.0) as f32).round() as i32;
                     if bar_w > 2 {
-                        round_rect_fill(mem, &RECT { left: col_thr - 8 - bar_w, top: bot - 3, right: col_thr - 8, bottom: bot - 1 }, 1, pal.accent, None);
+                        let br_r = RECT { left: bar_right - bar_w, top: bar_top, right: bar_right, bottom: bar_top + 3 };
+                        if pal.dark {
+                            round_grad_h(mem, &br_r, 1, pal.cpu, rgb(129, 140, 248), None);
+                        } else {
+                            round_rect_fill(mem, &br_r, 1, pal.accent, None);
+                        }
                     }
                     let iy = top + (bot - top - 16) / 2;
                     if let Some(ic) = proc_small_icon(&p.name, p.pid) {
@@ -1300,7 +1472,7 @@ unsafe fn paint(hwnd: HWND) {
                     }
                     draw_text(mem, &p.name, &RECT { left: 50, top, right: col_pid - 8, bottom: bot }, if is_sel { f_semi } else { f_body }, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
                     draw_text(mem, &format!("{}", p.pid), &RECT { left: col_pid, top, right: col_cpu - 8, bottom: bot }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-                    draw_text(mem, &format!("{:.1}%", p.cpu_pct), &RECT { left: col_cpu, top, right: col_ram - 8, bottom: bot }, f_mono, if p.cpu_pct >= 5.0 { pal.accent } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                    draw_text(mem, &format!("{:.1}%", p.cpu_pct), &RECT { left: col_cpu, top, right: col_ram - 8, bottom: bot }, f_mono, if p.cpu_pct >= 5.0 { if pal.dark { pal.cpu } else { pal.accent } } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
                     draw_text(mem, &format!("{:.1} MB", p.ram_mb), &RECT { left: col_ram, top: top + 1, right: col_thr - 8, bottom: bot - 5 }, f_mono, pal.text, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
                     draw_text(mem, &format!("{}", p.threads), &RECT { left: col_thr, top, right: w - 24, bottom: bot }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
                 }
@@ -1315,39 +1487,67 @@ unsafe fn paint(hwnd: HWND) {
                 }
 
                 let (r_ref, r_sort, r_startup, r_pin, r_boost, r_filter, r_end) = footer_rects(w, h);
-                round_rect_fill(mem, &r_ref, 6, if d.hover == HIT_REFRESH { pal.row_hov } else { pal.card }, None);
-                draw_text(mem, "Refresh", &r_ref, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                ferrum_btn(mem, &r_ref, "Refresh", f_semi, pal, d.hover == HIT_REFRESH, false);
 
                 let sort_lbl = match d.sort_col {
                     SortCol::Name => "Sort: Name", SortCol::Pid => "Sort: PID", SortCol::Cpu => "Sort: CPU",
                     SortCol::Ram => "Sort: RAM", SortCol::Threads => "Sort: Thr",
                 };
-                round_rect_fill(mem, &r_sort, 6, if d.hover == HIT_SORT { pal.row_hov } else { pal.card }, None);
-                draw_text(mem, sort_lbl, &r_sort, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                ferrum_btn(mem, &r_sort, sort_lbl, f_semi, pal, d.hover == HIT_SORT, false);
+                ferrum_btn(mem, &r_startup, "Startup", f_semi, pal, d.hover == HIT_STARTUP_BTN, false);
+                ferrum_btn(mem, &r_pin, "Pin", f_semi, pal, d.hover == HIT_PIN, d.always_on_top);
 
-                round_rect_fill(mem, &r_startup, 6, if d.hover == HIT_STARTUP_BTN { pal.row_hov } else { pal.card }, None);
-                draw_text(mem, "Startup", &r_startup, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-
-                round_rect_fill(mem, &r_pin, 6, if d.always_on_top { pal.accent } else if d.hover == HIT_PIN { pal.row_hov } else { pal.card }, None);
-                draw_text(mem, "Pin", &r_pin, f_semi, if d.always_on_top { rgb(255, 255, 255) } else { pal.text }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-
+                // Boost RAM: Ferrum cyan→indigo gradient button with dark text.
                 let boost_ok = !d.boost_msg.is_empty();
-                let boost_bg = if boost_ok { blend(pal.ok, pal.card, 0.22) } else if d.hover == HIT_BOOST { pal.row_hov } else { pal.card };
-                let boost_fg = if boost_ok { pal.ok } else { pal.accent };
                 let boost_lbl = if boost_ok { d.boost_msg.as_str() } else { "Boost RAM" };
-                round_rect_fill(mem, &r_boost, 6, boost_bg, None);
-                draw_text(mem, boost_lbl, &r_boost, f_semi, boost_fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                if pal.dark {
+                    let glow = RECT { left: r_boost.left - 2, top: r_boost.top - 2, right: r_boost.right + 2, bottom: r_boost.bottom + 2 };
+                    round_rect_fill(mem, &glow, 11, blend(rgb(96, 165, 250), pal.bg, if d.hover == HIT_BOOST { 0.42 } else { 0.24 }), None);
+                    let (lc, rc) = if boost_ok {
+                        (rgb(52, 211, 153), rgb(56, 189, 248))
+                    } else if d.hover == HIT_BOOST {
+                        (rgb(125, 240, 252), rgb(129, 160, 255))
+                    } else {
+                        (rgb(103, 232, 249), rgb(129, 140, 248))
+                    };
+                    round_grad_h(mem, &r_boost, 10, lc, rc, None);
+                    draw_text(mem, boost_lbl, &r_boost, f_semi, rgb(10, 22, 40), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                } else {
+                    let boost_bg = if boost_ok { blend(pal.ok, pal.card, 0.22) } else if d.hover == HIT_BOOST { pal.row_hov } else { pal.card };
+                    let boost_fg = if boost_ok { pal.ok } else { pal.accent };
+                    round_rect_fill(mem, &r_boost, 6, boost_bg, None);
+                    draw_text(mem, boost_lbl, &r_boost, f_semi, boost_fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                }
 
-                round_rect_fill(mem, &r_filter, 6, pal.card, if d.filter_focused { Some(pal.accent) } else { None });
+                let filter_fill = if pal.dark { rgb(24, 38, 52) } else { pal.card };
+                let filter_border = if d.filter_focused { pal.accent } else if pal.dark { rgb(56, 74, 98) } else { pal.border };
+                round_grad_v(mem, &r_filter, 9, filter_fill, filter_fill, Some(filter_border));
                 let f_owned;
                 let f_txt = if d.filter.is_empty() {
                     if d.filter_focused { "|" } else { "Filter processes…" }
                 } else if d.filter_focused { f_owned = format!("{}|", d.filter); &f_owned } else { &d.filter };
-                draw_text(mem, f_txt, &RECT { left: r_filter.left + 10, top: r_filter.top, right: r_filter.right - 10, bottom: r_filter.bottom }, f_body, if d.filter.is_empty() && !d.filter_focused { pal.dim } else { pal.text }, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                draw_text(mem, f_txt, &RECT { left: r_filter.left + 12, top: r_filter.top, right: r_filter.right - 32, bottom: r_filter.bottom }, f_body, if d.filter.is_empty() && !d.filter_focused { pal.dim } else { pal.text }, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                draw_text(mem, "\u{E721}", &RECT { left: r_filter.right - 30, top: r_filter.top, right: r_filter.right - 8, bottom: r_filter.bottom }, f_icon, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 
                 let has_sel = d.selected_pid > 0;
-                round_rect_fill(mem, &r_end, 6, if has_sel && d.hover == HIT_END { pal.danger } else if has_sel { blend(pal.danger, pal.card, 0.16) } else { pal.card }, None);
-                draw_text(mem, "End task", &r_end, f_semi, if has_sel && d.hover == HIT_END { rgb(255, 255, 255) } else if has_sel { pal.danger } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                if pal.dark {
+                    if has_sel {
+                        let hov = d.hover == HIT_END;
+                        let (tc, bc, bd, fg) = if hov {
+                            (rgb(205, 52, 68), rgb(160, 36, 52), rgb(248, 113, 113), rgb(255, 255, 255))
+                        } else {
+                            (rgb(74, 40, 52), rgb(58, 30, 40), rgb(122, 58, 70), rgb(244, 156, 166))
+                        };
+                        round_grad_v(mem, &r_end, 9, tc, bc, Some(bd));
+                        draw_text(mem, "End task", &r_end, f_semi, fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                    } else {
+                        round_grad_v(mem, &r_end, 9, rgb(28, 39, 56), rgb(22, 31, 46), Some(rgb(46, 62, 86)));
+                        draw_text(mem, "End task", &r_end, f_semi, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                    }
+                } else {
+                    round_rect_fill(mem, &r_end, 6, if has_sel && d.hover == HIT_END { pal.danger } else if has_sel { blend(pal.danger, pal.card, 0.16) } else { pal.card }, None);
+                    draw_text(mem, "End task", &r_end, f_semi, if has_sel && d.hover == HIT_END { rgb(255, 255, 255) } else if has_sel { pal.danger } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                }
             }
         }
     });
