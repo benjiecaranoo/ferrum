@@ -34,13 +34,16 @@ use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
     RegSetValueExW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_SZ,
 };
+use windows_sys::Win32::Security::{
+    GetTokenInformation, LookupAccountSidW, TokenUser, TOKEN_QUERY, TOKEN_USER,
+};
 use windows_sys::Win32::Storage::FileSystem::FileTimeToLocalFileTime;
 use windows_sys::Win32::System::SystemInformation::{
     GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetPriorityClass, GetProcessAffinityMask, GetProcessHandleCount, GetProcessTimes,
-    OpenProcess, QueryFullProcessImageNameW, SetPriorityClass, SetProcessAffinityMask,
+    OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, SetPriorityClass, SetProcessAffinityMask,
     SetProcessInformation, TerminateProcess, ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS,
     HIGH_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
     PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_INFORMATION,
@@ -87,7 +90,7 @@ const HIT_STARTUP_BTN: i32 = -7;
 const HIT_PIN: i32 = -8;
 const HIT_BOOST: i32 = -9;
 const HIT_CARD_BASE: i32 = -20; // -20..-24 for CPU, MEM, DISK, NET, GPU
-const HIT_COL_BASE: i32 = -30;  // -30..-34 for Name, PID, CPU, Mem, Thr
+const HIT_COL_BASE: i32 = -30;  // -30..-36 for Name, Status, PID, CPU, Mem, User, Thr
 const HIT_PROMPT_OK: i32 = -40;
 const HIT_PROMPT_ADMIN: i32 = -41;
 const HIT_PROMPT_CANCEL: i32 = -42;
@@ -393,9 +396,11 @@ enum ViewMode {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SortCol {
     Name,
+    Status,
     Pid,
     Cpu,
     Ram,
+    User,
     Threads,
 }
 
@@ -405,6 +410,8 @@ struct ProcRow {
     ram_mb: f64,
     cpu_pct: f64,
     threads: u32,
+    user: String,
+    status: u8,
 }
 
 struct PdhHandles {
@@ -484,6 +491,7 @@ struct AppData {
     props_pid: u32,
     props_name: String,
     props_lines: Vec<(String, String)>,
+    user_cache: HashMap<u32, String>,
 }
 
 impl AppData {
@@ -551,6 +559,7 @@ thread_local! {
         props_pid: 0,
         props_name: String::new(),
         props_lines: Vec::new(),
+        user_cache: HashMap::new(),
     });
 }
 
@@ -783,6 +792,44 @@ unsafe fn proc_image_path(pid: u32) -> Option<PathBuf> {
     }
 }
 
+unsafe fn resolve_process_user(pid: u32) -> String {
+    if pid == 0 { return "System Idle".to_string(); }
+    if pid == 4 { return "SYSTEM".to_string(); }
+    let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if h.is_null() { return "—".to_string(); }
+    let mut tok: HANDLE = null_mut();
+    if OpenProcessToken(h, TOKEN_QUERY, &mut tok) == 0 {
+        CloseHandle(h);
+        return "—".to_string();
+    }
+    CloseHandle(h);
+    let mut len: u32 = 0;
+    GetTokenInformation(tok, TokenUser, null_mut(), 0, &mut len);
+    let mut result = "—".to_string();
+    if len > 0 && (len as usize) <= 4096 {
+        let mut buf = vec![0u8; len as usize];
+        let ok = GetTokenInformation(tok, TokenUser, buf.as_mut_ptr() as *mut core::ffi::c_void, len, &mut len);
+        if ok != 0 && (len as usize) >= std::mem::size_of::<TOKEN_USER>() {
+            let tu = &*(buf.as_ptr() as *const TOKEN_USER);
+            let mut name = [0u16; 256];
+            let mut name_len = name.len() as u32;
+            let mut dom = [0u16; 256];
+            let mut dom_len = dom.len() as u32;
+            let mut sid_type: i32 = 0;
+            if LookupAccountSidW(
+                null_mut(), tu.User.Sid,
+                name.as_mut_ptr(), &mut name_len,
+                dom.as_mut_ptr(), &mut dom_len,
+                &mut sid_type,
+            ) != 0 && name_len > 0 {
+                result = String::from_utf16_lossy(&name[..name_len as usize]);
+            }
+        }
+    }
+    CloseHandle(tok);
+    result
+}
+
 unsafe fn copy_to_clipboard(text: &str) {
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
@@ -809,9 +856,11 @@ unsafe fn sort_procs(rows: &mut [ProcRow], col: SortCol, desc: bool) {
     rows.sort_by(|a, b| {
         let ord = match col {
             SortCol::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            SortCol::Status => a.status.cmp(&b.status),
             SortCol::Pid => a.pid.cmp(&b.pid),
             SortCol::Cpu => a.cpu_pct.partial_cmp(&b.cpu_pct).unwrap_or(std::cmp::Ordering::Equal),
             SortCol::Ram => a.ram_mb.partial_cmp(&b.ram_mb).unwrap_or(std::cmp::Ordering::Equal),
+            SortCol::User => a.user.to_lowercase().cmp(&b.user.to_lowercase()),
             SortCol::Threads => a.threads.cmp(&b.threads),
         };
         if desc { ord.reverse() } else { ord }
@@ -821,14 +870,18 @@ unsafe fn sort_procs(rows: &mut [ProcRow], col: SortCol, desc: bool) {
 unsafe fn refresh_data(hwnd: HWND) {
     let ticks = GetTickCount64();
     let now_wall = ticks * 10_000;
-    let (prev_times, prev_wall, filter, sort_col, sort_desc, cpus) = DATA.with(|d| {
+    let (prev_times, prev_wall, filter, sort_col, sort_desc, cpus, susp_set, eco_set, mut users) = DATA.with(|d| {
         let d = d.borrow();
-        (d.prev_times.clone(), d.prev_wall, d.filter.trim().to_lowercase(), d.sort_col, d.sort_desc, d.cpu_count as f64)
+        (
+            d.prev_times.clone(), d.prev_wall, d.filter.trim().to_lowercase(), d.sort_col, d.sort_desc,
+            d.cpu_count as f64, d.suspended.clone(), d.efficiency.clone(), d.user_cache.clone(),
+        )
     });
     let wall_delta = if prev_wall > 0 && now_wall > prev_wall { (now_wall - prev_wall) as f64 } else { 0.0 };
 
     let mut rows = Vec::with_capacity(256);
     let mut new_times = HashMap::with_capacity(256);
+    let mut all_pids: HashSet<u32> = HashSet::with_capacity(256);
     let mut cpu_sum = 0.0f64;
 
     let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -839,10 +892,12 @@ unsafe fn refresh_data(hwnd: HWND) {
             loop {
                 let len = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(pe.szExeFile.len());
                 let name = String::from_utf16_lossy(&pe.szExeFile[..len]);
-                let (ram_mb, cpu_time) = proc_stats(pe.th32ProcessID);
-                new_times.insert(pe.th32ProcessID, cpu_time);
-                let cpu_pct = if wall_delta > 0.0 && pe.th32ProcessID > 0 {
-                    if let Some(&old) = prev_times.get(&pe.th32ProcessID) {
+                let pid = pe.th32ProcessID;
+                let (ram_mb, cpu_time) = proc_stats(pid);
+                new_times.insert(pid, cpu_time);
+                all_pids.insert(pid);
+                let cpu_pct = if wall_delta > 0.0 && pid > 0 {
+                    if let Some(&old) = prev_times.get(&pid) {
                         if cpu_time >= old {
                             ((cpu_time - old) as f64 / (wall_delta * cpus) * 100.0).clamp(0.0, 100.0)
                         } else { 0.0 }
@@ -850,7 +905,15 @@ unsafe fn refresh_data(hwnd: HWND) {
                 } else { 0.0 };
                 cpu_sum += cpu_pct;
                 if filter.is_empty() || name.to_lowercase().contains(&filter) {
-                    rows.push(ProcRow { pid: pe.th32ProcessID, name, ram_mb, cpu_pct, threads: pe.cntThreads });
+                    let user = if let Some(u) = users.get(&pid) {
+                        u.clone()
+                    } else {
+                        let u = resolve_process_user(pid);
+                        users.insert(pid, u.clone());
+                        u
+                    };
+                    let status = if susp_set.contains(&pid) { 2 } else if eco_set.contains(&pid) { 1 } else { 0 };
+                    rows.push(ProcRow { pid, name, ram_mb, cpu_pct, threads: pe.cntThreads, user, status });
                 }
                 if Process32NextW(snap, &mut pe) == 0 {
                     break;
@@ -860,6 +923,7 @@ unsafe fn refresh_data(hwnd: HWND) {
         CloseHandle(snap);
     }
 
+    users.retain(|pid, _| all_pids.contains(pid));
     sort_procs(&mut rows, sort_col, sort_desc);
 
     let mut ms: MEMORYSTATUSEX = std::mem::zeroed();
@@ -881,6 +945,7 @@ unsafe fn refresh_data(hwnd: HWND) {
         let live: HashSet<u32> = d.procs.iter().map(|p| p.pid).collect();
         d.suspended.retain(|pid| live.contains(pid));
         d.efficiency.retain(|pid| live.contains(pid));
+        d.user_cache = users;
         d.prev_times = new_times;
         d.prev_wall = now_wall;
         d.total_cpu = total_cpu;
@@ -977,20 +1042,21 @@ fn card_rect(w: i32, i: i32) -> RECT {
     }
 }
 
-fn col_bounds(w: i32) -> (i32, i32, i32, i32) {
-    (w - 348, w - 266, w - 184, w - 82)
+fn col_bounds(w: i32) -> (i32, i32, i32, i32, i32, i32) {
+    // Status, PID, CPU, Memory, User, Threads
+    (w - 530, w - 426, w - 360, w - 296, w - 202, w - 82)
 }
 
 fn footer_rects(w: i32, h: i32) -> (RECT, RECT, RECT, RECT, RECT, RECT, RECT) {
     let top = h - FOOTER_H + 8;
     let bot = h - 10;
     let r_ref = RECT { left: 16, top, right: 86, bottom: bot };
-    let r_sort = RECT { left: 94, top, right: 184, bottom: bot };
-    let r_startup = RECT { left: 192, top, right: 274, bottom: bot };
-    let r_pin = RECT { left: 282, top, right: 336, bottom: bot };
-    let r_boost = RECT { left: 344, top, right: 432, bottom: bot };
+    let r_sort = RECT { left: 94, top, right: 194, bottom: bot };
+    let r_startup = RECT { left: 202, top, right: 284, bottom: bot };
+    let r_pin = RECT { left: 292, top, right: 346, bottom: bot };
+    let r_boost = RECT { left: 354, top, right: 442, bottom: bot };
     let r_end = RECT { left: w - 112, top, right: w - 16, bottom: bot };
-    let r_filter = RECT { left: 440, top, right: (w - 122).max(460), bottom: bot };
+    let r_filter = RECT { left: 450, top, right: (w - 122).max(470), bottom: bot };
     (r_ref, r_sort, r_startup, r_pin, r_boost, r_filter, r_end)
 }
 
@@ -1034,12 +1100,14 @@ fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
     let th_top = HDR_H;
     let th_bot = HDR_H + TBL_HDR_H;
     if y >= th_top && y < th_bot && x >= 16 && x < w - 16 {
-        let (col_pid, col_cpu, col_ram, col_thr) = col_bounds(w);
-        if x < col_pid { return HIT_COL_BASE; }
-        if x < col_cpu { return HIT_COL_BASE - 1; }
-        if x < col_ram { return HIT_COL_BASE - 2; }
-        if x < col_thr { return HIT_COL_BASE - 3; }
-        return HIT_COL_BASE - 4;
+        let (col_status, col_pid, col_cpu, col_ram, col_user, col_thr) = col_bounds(w);
+        if x < col_status { return HIT_COL_BASE; }
+        if x < col_pid { return HIT_COL_BASE - 1; }
+        if x < col_cpu { return HIT_COL_BASE - 2; }
+        if x < col_ram { return HIT_COL_BASE - 3; }
+        if x < col_user { return HIT_COL_BASE - 4; }
+        if x < col_thr { return HIT_COL_BASE - 5; }
+        return HIT_COL_BASE - 6;
     }
 
     let list_top = HDR_H + TBL_HDR_H;
@@ -1082,6 +1150,15 @@ unsafe fn draw_text(dc: HDC, text: &str, r: &RECT, font: HFONT, color: u32, flag
     DrawTextW(dc, buf.as_ptr(), buf.len() as i32 - 1, &mut rc, flags | DT_NOPREFIX);
     SelectObject(dc, of);
     SetTextColor(dc, oc);
+}
+
+unsafe fn text_width(dc: HDC, font: HFONT, text: &str) -> i32 {
+    let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let buf = wide(text);
+    let of = SelectObject(dc, font as HGDIOBJ);
+    DrawTextW(dc, buf.as_ptr(), buf.len() as i32 - 1, &mut rc, DT_SINGLELINE | DT_CALCRECT | DT_NOPREFIX);
+    SelectObject(dc, of);
+    rc.right - rc.left
 }
 
 unsafe fn make_font(px: i32, weight: i32, face: &str) -> HFONT {
@@ -1695,7 +1772,7 @@ unsafe fn paint(hwnd: HWND) {
                     if pal.dark { rgb(55, 73, 96) } else { pal.grid },
                 );
 
-                let (col_pid, col_cpu, col_ram, col_thr) = col_bounds(w);
+                let (col_status, col_pid, col_cpu, col_ram, col_user, col_thr) = col_bounds(w);
                 let hdr_label = |label: &str, c: SortCol| -> String {
                     if d.sort_col == c { format!("{} {}", label, if d.sort_desc { "▼" } else { "▲" }) } else { label.to_string() }
                 };
@@ -1703,11 +1780,13 @@ unsafe fn paint(hwnd: HWND) {
                 let hcol = |c: SortCol, idx: i32| {
                     if d.sort_col == c { pal.accent } else if d.hover == HIT_COL_BASE - idx { pal.text } else { hdr_base }
                 };
-                draw_text(mem, &hdr_label("Name", SortCol::Name), &RECT { left: 28, top: th_top, right: col_pid - 8, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Name, 0), DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-                draw_text(mem, &hdr_label("PID", SortCol::Pid), &RECT { left: col_pid, top: th_top, right: col_cpu - 8, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Pid, 1), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-                draw_text(mem, &hdr_label("CPU", SortCol::Cpu), &RECT { left: col_cpu, top: th_top, right: col_ram - 8, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Cpu, 2), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-                draw_text(mem, &hdr_label("Memory", SortCol::Ram), &RECT { left: col_ram, top: th_top, right: col_thr - 8, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Ram, 3), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-                draw_text(mem, &hdr_label("Threads", SortCol::Threads), &RECT { left: col_thr, top: th_top, right: w - 24, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Threads, 4), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                draw_text(mem, &hdr_label("Name", SortCol::Name), &RECT { left: 28, top: th_top, right: col_status - 8, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Name, 0), DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                draw_text(mem, &hdr_label("Status", SortCol::Status), &RECT { left: col_status, top: th_top, right: col_pid - 8, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Status, 1), DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                draw_text(mem, &hdr_label("PID", SortCol::Pid), &RECT { left: col_pid, top: th_top, right: col_cpu - 8, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Pid, 2), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                draw_text(mem, &hdr_label("CPU", SortCol::Cpu), &RECT { left: col_cpu, top: th_top, right: col_ram - 8, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Cpu, 3), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                draw_text(mem, &hdr_label("Memory", SortCol::Ram), &RECT { left: col_ram, top: th_top, right: col_user - 8, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Ram, 4), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                draw_text(mem, &hdr_label("User", SortCol::User), &RECT { left: col_user, top: th_top, right: col_thr - 8, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::User, 5), DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                draw_text(mem, &hdr_label("Threads", SortCol::Threads), &RECT { left: col_thr, top: th_top, right: w - 24, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Threads, 6), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
 
                 let vis = ((list_bot - list_top) / ROW_H).max(1) as usize;
                 let max_ram = d.procs.iter().map(|p| p.ram_mb).fold(1.0f64, f64::max);
@@ -1732,8 +1811,8 @@ unsafe fn paint(hwnd: HWND) {
                     } else if !pal.dark && slot % 2 == 1 {
                         round_rect_fill(mem, &r_row, 8, pal.row_alt, None);
                     }
-                    let bar_max = 76;
-                    let bar_right = col_thr - 8;
+                    let bar_max = 64;
+                    let bar_right = col_user - 8;
                     let bar_top = bot - 5;
                     let track_col = if pal.dark { blend(pal.dim, pal.card, 0.20) } else { pal.grid };
                     round_rect_fill(mem, &RECT { left: bar_right - bar_max, top: bar_top, right: bar_right, bottom: bar_top + 3 }, 1, track_col, None);
@@ -1752,10 +1831,30 @@ unsafe fn paint(hwnd: HWND) {
                     } else {
                         draw_text(mem, "\u{E756}", &RECT { left: 28, top, right: 44, bottom: bot }, f_icon, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
                     }
-                    draw_text(mem, &p.name, &RECT { left: 50, top, right: col_pid - 8, bottom: bot }, if is_sel { f_semi } else { f_body }, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+                    draw_text(mem, &p.name, &RECT { left: 50, top, right: col_status - 8, bottom: bot }, if is_sel { f_semi } else { f_body }, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+                    let susp = d.suspended.contains(&p.pid);
+                    let eco = d.efficiency.contains(&p.pid);
+                    if susp || eco {
+                        let label = if susp && eco { "Susp · Eco" } else if susp { "Suspended" } else { "Efficiency" };
+                        let (fg, base, bbase) = if susp {
+                            if pal.dark { (rgb(253, 186, 116), rgb(251, 146, 60), rgb(251, 146, 60)) } else { (rgb(161, 98, 7), rgb(251, 191, 36), rgb(217, 119, 6)) }
+                        } else if pal.dark {
+                            (rgb(94, 234, 212), rgb(45, 212, 191), rgb(45, 212, 191))
+                        } else {
+                            (rgb(15, 118, 110), rgb(45, 212, 191), rgb(13, 148, 136))
+                        };
+                        let tw = text_width(mem, f_title, label);
+                        let pw = (tw + 16).min(col_pid - 8 - col_status);
+                        let pill = RECT { left: col_status, top: top + 5, right: col_status + pw, bottom: bot - 5 };
+                        let fill = blend(base, pal.card, if pal.dark { 0.20 } else { 0.16 });
+                        let bd = blend(bbase, pal.card, 0.55);
+                        aa_grad_v(mem, &pill, 7, fill, fill, Some(bd));
+                        draw_text(mem, label, &pill, f_title, fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                    }
                     draw_text(mem, &format!("{}", p.pid), &RECT { left: col_pid, top, right: col_cpu - 8, bottom: bot }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
                     draw_text(mem, &format!("{:.1}%", p.cpu_pct), &RECT { left: col_cpu, top, right: col_ram - 8, bottom: bot }, f_mono, if p.cpu_pct >= 5.0 { if pal.dark { pal.cpu } else { pal.accent } } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-                    draw_text(mem, &format!("{:.1} MB", p.ram_mb), &RECT { left: col_ram, top: top + 1, right: col_thr - 8, bottom: bot - 5 }, f_mono, pal.text, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                    draw_text(mem, &format!("{:.1} MB", p.ram_mb), &RECT { left: col_ram, top: top + 1, right: col_user - 8, bottom: bot - 5 }, f_mono, pal.text, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                    draw_text(mem, &p.user, &RECT { left: col_user, top, right: col_thr - 8, bottom: bot }, f_body, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
                     draw_text(mem, &format!("{}", p.threads), &RECT { left: col_thr, top, right: w - 24, bottom: bot }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
                 }
 
@@ -1772,8 +1871,9 @@ unsafe fn paint(hwnd: HWND) {
                 ferrum_btn(mem, &r_ref, "Refresh", f_semi, pal, d.hover == HIT_REFRESH, false);
 
                 let sort_lbl = match d.sort_col {
-                    SortCol::Name => "Sort: Name", SortCol::Pid => "Sort: PID", SortCol::Cpu => "Sort: CPU",
-                    SortCol::Ram => "Sort: RAM", SortCol::Threads => "Sort: Thr",
+                    SortCol::Name => "Sort: Name", SortCol::Status => "Sort: Status", SortCol::Pid => "Sort: PID",
+                    SortCol::Cpu => "Sort: CPU", SortCol::Ram => "Sort: RAM", SortCol::User => "Sort: User",
+                    SortCol::Threads => "Sort: Thr",
                 };
                 ferrum_btn(mem, &r_sort, sort_lbl, f_semi, pal, d.hover == HIT_SORT, false);
                 ferrum_btn(mem, &r_startup, "Startup", f_semi, pal, d.hover == HIT_STARTUP_BTN, false);
@@ -2606,9 +2706,11 @@ struct Prefs {
 fn sort_col_from_key(s: &str) -> Option<SortCol> {
     match s {
         "name" => Some(SortCol::Name),
+        "status" => Some(SortCol::Status),
         "pid" => Some(SortCol::Pid),
         "cpu" => Some(SortCol::Cpu),
         "ram" => Some(SortCol::Ram),
+        "user" => Some(SortCol::User),
         "threads" => Some(SortCol::Threads),
         _ => None,
     }
@@ -2617,9 +2719,11 @@ fn sort_col_from_key(s: &str) -> Option<SortCol> {
 fn sort_col_key(c: SortCol) -> &'static str {
     match c {
         SortCol::Name => "name",
+        SortCol::Status => "status",
         SortCol::Pid => "pid",
         SortCol::Cpu => "cpu",
         SortCol::Ram => "ram",
+        SortCol::User => "user",
         SortCol::Threads => "threads",
     }
 }
@@ -3056,8 +3160,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     });
                     InvalidateRect(hwnd, null_mut(), FALSE);
                 }
-                c if c <= HIT_COL_BASE && c > HIT_COL_BASE - 5 => {
-                    let target = match HIT_COL_BASE - c { 0 => SortCol::Name, 1 => SortCol::Pid, 2 => SortCol::Cpu, 3 => SortCol::Ram, _ => SortCol::Threads };
+                c if c <= HIT_COL_BASE && c > HIT_COL_BASE - 7 => {
+                    let target = match HIT_COL_BASE - c {
+                        0 => SortCol::Name, 1 => SortCol::Status, 2 => SortCol::Pid, 3 => SortCol::Cpu,
+                        4 => SortCol::Ram, 5 => SortCol::User, _ => SortCol::Threads,
+                    };
                     DATA.with(|d| {
                         let mut d = d.borrow_mut();
                         if d.sort_col == target { d.sort_desc = !d.sort_desc; } else { d.sort_col = target; d.sort_desc = target != SortCol::Name; }
@@ -3081,7 +3188,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     } else {
                         DATA.with(|d| {
                             let mut d = d.borrow_mut();
-                            d.sort_col = match d.sort_col { SortCol::Ram => SortCol::Cpu, SortCol::Cpu => SortCol::Name, SortCol::Name => SortCol::Pid, SortCol::Pid => SortCol::Threads, SortCol::Threads => SortCol::Ram };
+                            d.sort_col = match d.sort_col {
+                                SortCol::Ram => SortCol::Cpu, SortCol::Cpu => SortCol::Name, SortCol::Name => SortCol::Status,
+                                SortCol::Status => SortCol::Pid, SortCol::Pid => SortCol::User, SortCol::User => SortCol::Threads,
+                                SortCol::Threads => SortCol::Ram,
+                            };
                             d.sort_desc = d.sort_col != SortCol::Name;
                             d.scroll = 0;
                             let (col, desc) = (d.sort_col, d.sort_desc);
