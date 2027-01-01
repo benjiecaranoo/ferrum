@@ -289,7 +289,12 @@ unsafe fn paint(hwnd: HWND) {
     let f_sm = CreateFontW(
         -11, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, 6,
-        DEFAULT_PITCH as u32, wide("Segoe UI Variable Text").as_ptr(),
+        DEFAULT_PITCH as u32, wide("Segoe UI Variable Small").as_ptr(),
+    );
+    let f_icon = CreateFontW(
+        -15, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32,
+        OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, 6,
+        DEFAULT_PITCH as u32, wide("Segoe Fluent Icons").as_ptr(),
     );
     SetBkMode(canvas.dc, TRANSPARENT as i32);
     let old_f = SelectObject(canvas.dc, f_hdr as HGDIOBJ);
@@ -341,14 +346,17 @@ unsafe fn paint(hwnd: HWND) {
             let ib = RECT { left: cr.left + 10, top: cr.top + 13, right: cr.left + 38, bottom: cr.bottom - 13 };
             canvas.blend_round_rect(&ib, 6, badge_col, 0.22);
             canvas.stroke_round_rect_aa(&ib, 6, badge_col, 0.60);
-            SelectObject(canvas.dc, f_semi as HGDIOBJ);
+            SelectObject(canvas.dc, f_icon as HGDIOBJ);
             SetTextColor(canvas.dc, badge_col);
             let mut ibr = ib;
-            let glyph = match item.kind {
-                ShelfKind::File(_) => wide("F"),
-                ShelfKind::Text(_) => wide("T"),
+            let glyph = match &item.kind {
+                ShelfKind::File(p) if p.is_dir() => wide("\u{E8B7}"),
+                ShelfKind::File(_) => wide("\u{E8A5}"),
+                ShelfKind::Text(t) if t.starts_with("http://") || t.starts_with("https://") => wide("\u{E71B}"),
+                ShelfKind::Text(_) => wide("\u{E8F2}"),
             };
             DrawTextW(canvas.dc, glyph.as_ptr(), 1, &mut ibr, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+            SelectObject(canvas.dc, f_semi as HGDIOBJ);
 
             SetTextColor(canvas.dc, rgb(248, 250, 252));
             let mut tr = RECT { left: ib.right + 10, top: cr.top + 8, right: cr.right - 26, bottom: cr.top + 28 };
@@ -401,6 +409,7 @@ unsafe fn paint(hwnd: HWND) {
     DeleteObject(f_hdr as HGDIOBJ);
     DeleteObject(f_semi as HGDIOBJ);
     DeleteObject(f_sm as HGDIOBJ);
+    DeleteObject(f_icon as HGDIOBJ);
 
     canvas.stroke_round_rect_aa(&rc, CORNER_R, rgb(138, 162, 198), 0.42);
     BitBlt(hdc, 0, 0, w, h, canvas.dc, 0, 0, SRCCOPY);

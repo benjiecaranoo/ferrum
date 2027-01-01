@@ -1317,11 +1317,11 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let dc = canvas.dc;
     let th = crate::theme::current();
 
-    let font_body = make_font(9, dpi, 400, "Segoe UI");
-    let font_small = make_font(8, dpi, 400, "Segoe UI");
-    let font_med = make_font(10, dpi, 400, "Segoe UI");
-    let font_semi = make_font(10, dpi, 600, "Segoe UI Semibold");
-    let font_head = make_font(10, dpi, 600, "Segoe UI Semibold");
+    let font_body = make_font(9, dpi, 400, "Segoe UI Variable Text");
+    let font_small = make_font(8, dpi, 400, "Segoe UI Variable Small");
+    let font_med = make_font(10, dpi, 400, "Segoe UI Variable Text");
+    let font_semi = make_font(10, dpi, 600, "Segoe UI Variable Text");
+    let font_head = make_font(10, dpi, 600, "Segoe UI Variable Display");
 
     let is_lumina = st.island_mode;
     // Match DWM DWMWCP_ROUND exact 8px hardware corner radius so no double corners ever appear.

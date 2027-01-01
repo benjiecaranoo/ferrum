@@ -1519,6 +1519,38 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     }
 
     let dpi = st.bars[index].dpi;
+    let font_semi = CreateFontW(
+        -(9 * dpi as i32 / 72),
+        0,
+        0,
+        0,
+        600,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET as u32,
+        OUT_DEFAULT_PRECIS as u32,
+        CLIP_DEFAULT_PRECIS as u32,
+        6, // CLEARTYPE_NATURAL_QUALITY
+        DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
+        wide("Segoe UI Variable Text").as_ptr(),
+    );
+    let font_sm = CreateFontW(
+        -(8 * dpi as i32 / 72),
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET as u32,
+        OUT_DEFAULT_PRECIS as u32,
+        CLIP_DEFAULT_PRECIS as u32,
+        6, // CLEARTYPE_NATURAL_QUALITY
+        DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
+        wide("Segoe UI Variable Small").as_ptr(),
+    );
     let font = CreateFontW(
         -(9 * dpi as i32 / 72),
         0,
@@ -1734,7 +1766,8 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         let cx = (bar.start_rect.left + bar.start_rect.right) / 2;
         let cy = height / 2;
         if island_mode {
-            // Soft outer cyan/violet glow halo
+            // Smooth SDF anti-aliased 4-facet prismatic diamond Start Gem
+            let d = px(10) as f32;
             let glow_r = px(14);
             let glow = RECT {
                 left: cx - glow_r,
@@ -1742,17 +1775,17 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 right: cx + glow_r,
                 bottom: cy + glow_r,
             };
-            canvas.blend_round_rect(&glow, px(10), rgb(96, 165, 250), 0.16 + alpha * 0.14);
-            // Outer diamond frame (prismatic #60A5FA → #A78BFA → #38BDF8 facets)
-            let d = px(10);
-            for dy in -d..=d {
-                let half = d - dy.abs();
-                if half <= 0 { continue; }
+            canvas.blend_round_rect(&glow, px(10), rgb(96, 165, 250), 0.14 + alpha * 0.14);
+            let pad = d.ceil() as i32 + 1;
+            for dy in -pad..=pad {
                 let row_y = cy + dy;
                 if row_y < 0 || row_y >= height { continue; }
-                for dx in -half..=half {
+                for dx in -pad..=pad {
                     let px_x = cx + dx;
                     if px_x < 0 || px_x >= width { continue; }
+                    let dist = ((dx as f32).abs() + (dy as f32).abs() - d) * 0.7071;
+                    let cov = (0.5 - dist).clamp(0.0, 1.0);
+                    if cov <= 0.001 { continue; }
                     let col = if dy < 0 && dx <= 0 {
                         rgb(96, 165, 250)  // top-left: #60A5FA sky blue
                     } else if dy < 0 && dx > 0 {
@@ -1763,12 +1796,12 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                         rgb(167, 139, 250) // bottom-right: #A78BFA violet
                     };
                     let r_one = RECT { left: px_x, top: row_y, right: px_x + 1, bottom: row_y + 1 };
-                    canvas.blend_round_rect(&r_one, 0, col, 0.94);
+                    canvas.blend_round_rect(&r_one, 0, col, cov * 0.96);
                 }
             }
-            // Crisp white inner sparkle dot
+            // Crisp white inner sparkle core
             let core = RECT { left: cx - px(2), top: cy - px(2), right: cx + px(2), bottom: cy + px(2) };
-            canvas.blend_round_rect(&core, px(2), rgb(248, 250, 252), 0.85);
+            canvas.blend_round_rect(&core, px(2), rgb(248, 250, 252), 0.90);
         } else {
             glyphs::paint(&mut canvas, glyphs::START, cx, cy, px(23), th.text);
         }
@@ -2046,7 +2079,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             right: pill.right - px(10),
             bottom: pill.bottom,
         };
-        draw_text(dc, "Ctrl+K", &mut kr, font, th.text_dim, true);
+        draw_text(dc, "Ctrl+K", &mut kr, font_sm, th.text_dim, true);
     } else if search_mode == 0 && bar.search_rect.right > bar.search_rect.left {
         let alpha = hover_alpha(&bar, Hover::Search);
         let a = hover_mix(alpha, search_open);
@@ -2113,7 +2146,6 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             } else {
                 city
             };
-            let line2 = format!("{}  |  {}", short_cond, city_lbl);
             let div_x = wr.left + px(142);
             let mut r1 = RECT {
                 left: wr.left + px(36),
@@ -2127,8 +2159,8 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 right: div_x - px(6),
                 bottom: wr.bottom - px(4),
             };
-            draw_text(dc, &format!("{} {}", line1, city_lbl), &mut r1, font, rgb(248, 250, 252), false);
-            draw_text(dc, &short_cond, &mut r2, font, rgb(148, 163, 184), false);
+            draw_text(dc, &format!("{} {}", line1, city_lbl), &mut r1, font_semi, rgb(248, 250, 252), false);
+            draw_text(dc, &short_cond, &mut r2, font_sm, rgb(148, 163, 184), false);
 
             // Subtle divider + Watchdog: Active + green sparkline wave
             canvas.blend_vline(div_x, wr.top + px(10), wr.bottom - px(10), rgb(255, 255, 255), 0.14);
@@ -2151,8 +2183,8 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 right: wr.right - px(44),
                 bottom: wr.bottom - px(4),
             };
-            draw_text(dc, "Watchdog", &mut wr1, font, rgb(226, 232, 240), false);
-            draw_text(dc, "Active", &mut wr2, font, rgb(74, 222, 128), false);
+            draw_text(dc, "Watchdog", &mut wr1, font_semi, rgb(226, 232, 240), false);
+            draw_text(dc, "Active", &mut wr2, font_sm, rgb(74, 222, 128), false);
 
             // Mini green sparkline wave on far right of Left Wing
             let sp_x0 = wr.right - px(42);
@@ -2261,7 +2293,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             if running { 0.65 } else { 0.24 },
         );
         let mut fr = pill;
-        let old_f = SelectObject(dc, font as HGDIOBJ);
+        let old_f = SelectObject(dc, font_semi as HGDIOBJ);
         SetTextColor(dc, if running { rgb(125, 211, 252) } else { rgb(226, 232, 240) });
         SetBkMode(dc, TRANSPARENT as i32);
         let wf = wide(&label);
@@ -2400,14 +2432,14 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             right,
             bottom: px(23),
         };
-        draw_text(dc, &clock, &mut r1, font, th.text, true);
+        draw_text(dc, &clock, &mut r1, font_semi, th.text, true);
         let mut r2 = RECT {
             left: bar.clock_rect.left,
             top: px(22),
             right,
             bottom: px(39),
         };
-        draw_text(dc, &date, &mut r2, font, th.text_secondary, true);
+        draw_text(dc, &date, &mut r2, font_sm, th.text_secondary, true);
     }
 
     // Notification badge on the clock. Windows 11 24H2 removed the standalone
@@ -2545,6 +2577,8 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     }
 
     DeleteObject(font as HGDIOBJ);
+    DeleteObject(font_semi as HGDIOBJ);
+    DeleteObject(font_sm as HGDIOBJ);
 
     if island_mode {
         let pills = if left_island.right > left_island.left {
