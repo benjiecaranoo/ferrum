@@ -591,17 +591,40 @@ unsafe fn reload_all(hwnd: HWND, reload_wp: bool) {
 }
 
 static DESK_TAB: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static DESK_PAGE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static DESK_HOVER_TAB: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 static DESK_HOVER_TILE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 static DESK_HOVER_DOCK: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 
 const LAUNCHER_X: i32 = 20;
 const LAUNCHER_Y: i32 = 20;
-const LAUNCHER_W: i32 = 376;
-const LAUNCHER_H: i32 = 356;
+const LAUNCHER_W: i32 = 396;
+const LAUNCHER_H: i32 = 384;
 
 fn classify_desktop_item(it: &DesktopItem) -> usize {
     let n = it.name.to_ascii_lowercase();
+    let ext = it
+        .path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    // Steam / Epic / Ubisoft / Battle.net desktop shortcuts are .url files
+    if ext == "url" {
+        if let Ok(body) = std::fs::read_to_string(&it.path) {
+            let b = body.to_ascii_lowercase();
+            if b.contains("steam://")
+                || b.contains("com.epicgames.launcher://")
+                || b.contains("uplay://")
+                || b.contains("battlenet://")
+                || b.contains("rungameid")
+            {
+                return 1; // Games
+            }
+        }
+    }
+
     if n.contains("steam")
         || n.contains("dota")
         || n.contains("game")
@@ -615,7 +638,15 @@ fn classify_desktop_item(it: &DesktopItem) -> usize {
         || n.contains("counter-strike")
         || n.contains("cs2")
         || n.contains("gta")
-        || n.contains("play")
+        || n.contains("brotato")
+        || n.contains("simulator")
+        || n.contains("tekken")
+        || n.contains("jump force")
+        || n.contains("nba 2k")
+        || n.contains("need for speed")
+        || n.contains("fifa")
+        || n.contains("elden")
+        || n.contains("cyberpunk")
     {
         return 1; // Games
     }
@@ -631,20 +662,49 @@ fn classify_desktop_item(it: &DesktopItem) -> usize {
         || n.contains("photoshop")
         || n.contains("premiere")
         || n.contains("capcut")
+        || n.contains("davinci")
+        || n.contains("mpv")
+        || n.contains("plex")
+        || n.contains("netflix")
+        || n.contains("youtube")
+        || n.contains("discord")
+        || n.contains("telegram")
     {
         return 2; // Media
     }
     0 // Dev & System
 }
 
-fn tab_items(items: &[DesktopItem], tab: usize) -> Vec<usize> {
+fn tab_all_items(items: &[DesktopItem], tab: usize) -> Vec<usize> {
     items
         .iter()
         .enumerate()
         .filter(|(_, it)| classify_desktop_item(it) == tab)
         .map(|(i, _)| i)
-        .take(12)
         .collect()
+}
+
+fn tab_items(items: &[DesktopItem], tab: usize) -> Vec<usize> {
+    let all = tab_all_items(items, tab);
+    let pages = (all.len() + 11) / 12;
+    let page = if pages == 0 {
+        0
+    } else {
+        DESK_PAGE
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .min(pages - 1)
+    };
+    all.into_iter().skip(page * 12).take(12).collect()
+}
+
+fn short_tile_label(name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.chars().count() <= 22 {
+        trimmed.to_string()
+    } else {
+        let s: String = trimmed.chars().take(20).collect();
+        format!("{}…", s.trim_end())
+    }
 }
 
 fn dock_items(items: &[DesktopItem]) -> Vec<usize> {
@@ -687,7 +747,7 @@ fn launcher_tile_rect(slot: usize) -> RECT {
     let pad = 14;
     let gap = 10;
     let tw = (LAUNCHER_W - pad * 2 - gap * 3) / 4;
-    let th = 88;
+    let th = 92;
     let left = LAUNCHER_X + pad + col * (tw + gap);
     let top = LAUNCHER_Y + 56 + row * (th + gap);
     RECT {
@@ -814,6 +874,11 @@ unsafe fn paint_obsidian_islands(
             }
         }
 
+        let all_idxs = tab_all_items(items, cur_tab);
+        let total_pages = ((all_idxs.len() + 11) / 12).max(1);
+        let cur_page = DESK_PAGE
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .min(total_pages - 1);
         let idxs = tab_items(items, cur_tab);
         let hov_tile = DESK_HOVER_TILE.load(std::sync::atomic::Ordering::Relaxed);
         if idxs.is_empty() {
@@ -839,18 +904,31 @@ unsafe fn paint_obsidian_islands(
                 if let Some(ref ic) = it.icon {
                     let isz = 34;
                     let ix = (tr.left + tr.right - isz) / 2;
-                    let iy = tr.top + 10;
+                    let iy = tr.top + 11;
                     draw_app_icon(cv.dc, ix, iy, isz, ic);
                 }
+                let lbl = short_tile_label(&it.name);
                 draw_t(
                     cv.dc,
-                    &it.name,
-                    &RECT { left: tr.left + 4, top: tr.top + 48, right: tr.right - 4, bottom: tr.bottom - 4 },
+                    &lbl,
+                    &RECT { left: tr.left + 4, top: tr.top + 50, right: tr.right - 4, bottom: tr.bottom - 6 },
                     f_lbl,
                     c_txt,
-                    DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS,
+                    DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS | DT_EDITCONTROL,
                 );
             }
+        }
+
+        if total_pages > 1 {
+            let ptxt = format!("Page {} / {}  ·  Scroll to view all", cur_page + 1, total_pages);
+            draw_t(
+                cv.dc,
+                &ptxt,
+                &RECT { left: 14, top: LAUNCHER_H - 22, right: LAUNCHER_W - 14, bottom: LAUNCHER_H - 4 },
+                f_lbl,
+                c_dim,
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+            );
         }
 
         cv.stroke_round_rect_aa(&full, 14, rgb(255, 255, 255), 0.22);
@@ -1603,6 +1681,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let r = launcher_tab_rect(ti);
                 if x >= r.left && x < r.right && y >= r.top && y < r.bottom {
                     DESK_TAB.store(ti, std::sync::atomic::Ordering::Relaxed);
+                    DESK_PAGE.store(0, std::sync::atomic::Ordering::Relaxed);
                     DESK_HOVER_TILE.store(-1, std::sync::atomic::Ordering::Relaxed);
                     InvalidateRect(hwnd, null_mut(), FALSE);
                     return 0;
@@ -1632,6 +1711,27 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             });
             if let Some(idx) = launch_idx {
                 open_item_at(idx);
+            }
+            0
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16 as i32;
+            let total_pages = DESK.with(|d| {
+                let d = d.borrow();
+                let ct = DESK_TAB.load(std::sync::atomic::Ordering::Relaxed);
+                ((tab_all_items(&d.items, ct).len() + 11) / 12).max(1)
+            });
+            if total_pages > 1 {
+                let cur = DESK_PAGE.load(std::sync::atomic::Ordering::Relaxed);
+                let next = if delta < 0 {
+                    (cur + 1).min(total_pages - 1)
+                } else {
+                    cur.saturating_sub(1)
+                };
+                if next != cur {
+                    DESK_PAGE.store(next, std::sync::atomic::Ordering::Relaxed);
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                }
             }
             0
         }
