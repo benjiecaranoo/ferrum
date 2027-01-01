@@ -22,6 +22,7 @@ pub enum Hover {
     Quick,
     Clock,
     Bell,
+    Focus,
     Desktop,
     Entry(usize),
 }
@@ -92,7 +93,9 @@ pub struct Bar {
     pub inline_rects: Vec<RECT>,
     pub quick_rect: RECT,
     pub clock_rect: RECT,
-    /// Notification bell between the clock and the show-desktop sliver.
+    /// Focus timer chip in the island right wing, left of the tray icons.
+    pub focus_rect: RECT,
+    /// Notification bell between quick settings and the clock in the island right wing.
     pub bell_rect: RECT,
     pub desktop_rect: RECT,
     pub entry_rects: Vec<RECT>,

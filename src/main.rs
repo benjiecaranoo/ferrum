@@ -1476,6 +1476,7 @@ fn main() {
                     inline_rects: Vec::new(),
                     quick_rect: std::mem::zeroed(),
                     clock_rect: std::mem::zeroed(),
+                    focus_rect: std::mem::zeroed(),
                     bell_rect: std::mem::zeroed(),
                     desktop_rect: std::mem::zeroed(),
                     entry_rects: Vec::new(),

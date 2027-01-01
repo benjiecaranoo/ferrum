@@ -106,6 +106,7 @@ fn hover_code(h: Hover) -> u32 {
         Hover::Clock => 7,
         Hover::Bell => 8,
         Hover::Desktop => 9,
+        Hover::Focus => 10,
         Hover::InlineTray(i) => 100 + i as u32,
         Hover::Entry(_) => 0, // Apps already show live DWM hover previews.
     }
@@ -162,19 +163,18 @@ fn hover_tip_text(st: &AppState, h: Hover) -> String {
             )
         },
         Hover::Bell => {
-            if st.island_mode {
-                if FOCUS_RUNNING.load(Ordering::Relaxed) {
-                    "Click to stop Focus timer".to_string()
-                } else {
-                    "Click to start 25:00 Focus timer".to_string()
-                }
+            let n: usize = st.flyout.groups.iter().map(|g| g.items.len()).sum();
+            if n == 0 {
+                "Notifications".to_string()
             } else {
-                let n: usize = st.flyout.groups.iter().map(|g| g.items.len()).sum();
-                if n == 0 {
-                    "Notifications".to_string()
-                } else {
-                    format!("{} notification{}", n, if n == 1 { "" } else { "s" })
-                }
+                format!("{} notification{}", n, if n == 1 { "" } else { "s" })
+            }
+        }
+        Hover::Focus => {
+            if FOCUS_RUNNING.load(Ordering::Relaxed) {
+                "Click to stop Focus timer".to_string()
+            } else {
+                "Click to start 25:00 Focus timer".to_string()
             }
         }
         Hover::Desktop => {
@@ -201,6 +201,7 @@ fn hover_rect(bar: &crate::state::Bar, h: Hover) -> Option<RECT> {
         Hover::Quick => Some(bar.quick_rect),
         Hover::Clock => Some(bar.clock_rect),
         Hover::Bell => Some(bar.bell_rect),
+        Hover::Focus => Some(bar.focus_rect),
         Hover::Desktop => Some(bar.desktop_rect),
         Hover::InlineTray(i) => bar.inline_rects.get(i).copied(),
         _ => None,
@@ -454,25 +455,28 @@ pub fn layout(
         + bar.entries.len() as i32 * px(ENTRY_WIDTH);
 
     let _tray_w = chev_w + inline_n as i32 * inline_w + quick_w + clock_w;
+    bar.focus_rect = empty;
     if island_mode {
         // Obsidian Frosted Glass Tri-Wing Floating Taskbar:
         // Left Wing:   [Dev | Game | Web | +] Workspace Switcher
         // Center Dock: [Start Gem | Search icon | Divider | Apps...]
-        // Right Wing:  [25:00 | Chevron | Network & Volume | 11:35 AM · 1/1/2027]
+        // Right Wing:  [25:00] | [Chevron | Network & Volume | Bell] [11:35 AM / 1/1/2027]
         let pad_x = px(10);
         let gap = px(12);
         let div_gap = px(10);
         let left_w = if show_widgets { px(124) } else { 0 };
         let focus_w = px(68);
-        let shelf_w = 0;
         let compact_search_w = if search_w > 0 { px(38) } else { 0 };
-        let compact_clock_w = px(136);
+        let compact_clock_w = px(94);
         let compact_group_w = px(START_BUTTON)
             + compact_search_w
             + bar.entries.len() as i32 * px(ENTRY_WIDTH);
         let center_w = pad_x * 2 + compact_group_w + div_gap;
-        let compact_tray_w = inline_n as i32 * inline_w + quick_w + compact_clock_w;
-        let right_w = px(10) * 2 + focus_w + shelf_w + compact_tray_w;
+        let notif_w = px(30);
+        let chip_sep_gap = px(6);
+        let compact_tray_w =
+            chev_w + inline_n as i32 * inline_w + quick_w + notif_w + compact_clock_w;
+        let right_w = px(10) * 2 + focus_w + chip_sep_gap + compact_tray_w;
 
         // Left wing: Workspace Switcher [Dev | Game | Web | +]
         if show_widgets {
@@ -507,13 +511,14 @@ pub fn layout(
             cx += px(ENTRY_WIDTH);
         }
 
-        // Right wing: [25:00 Focus | Inline Tray | Network & Volume | Clock · Date]
+        // Right wing: [25:00 Focus] | [Chevron | Inline Tray | Network & Volume | Bell | Clock]
         let rx0 = width - px(14) - right_w;
         let mut rx = rx0 + px(10);
-        bar.bell_rect = RECT { left: rx, top: 0, right: rx + focus_w, bottom: height };
-        rx += focus_w;
+        bar.focus_rect = RECT { left: rx, top: 0, right: rx + focus_w, bottom: height };
+        rx += focus_w + chip_sep_gap;
         bar.desktop_rect = empty;
-        bar.chevron_rect = empty;
+        bar.chevron_rect = RECT { left: rx, top: 0, right: rx + chev_w, bottom: height };
+        rx += chev_w;
         bar.inline_rects.clear();
         for _ in 0..inline_n {
             bar.inline_rects.push(RECT { left: rx, top: 0, right: rx + inline_w, bottom: height });
@@ -521,6 +526,8 @@ pub fn layout(
         }
         bar.quick_rect = RECT { left: rx, top: 0, right: rx + quick_w, bottom: height };
         rx += quick_w;
+        bar.bell_rect = RECT { left: rx, top: 0, right: rx + notif_w, bottom: height };
+        rx += notif_w;
         bar.clock_rect = RECT { left: rx, top: 0, right: rx + compact_clock_w, bottom: height };
 
         return RECT { left: cx0, top: px(2), right: cx0 + center_w, bottom: height - px(4) };
@@ -768,6 +775,9 @@ pub fn hit_test(bar: &crate::state::Bar, x: i32, y: i32) -> Hover {
     }
     if point_in(&bar.clock_rect, x, y) {
         return Hover::Clock;
+    }
+    if point_in(&bar.focus_rect, x, y) {
+        return Hover::Focus;
     }
     if point_in(&bar.bell_rect, x, y) {
         return Hover::Bell;
@@ -1676,8 +1686,8 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     };
     let right_island = if island_mode {
         let b = &st.bars[index];
-        let left_edge = if b.bell_rect.right > b.bell_rect.left {
-            b.bell_rect.left - px(10)
+        let left_edge = if b.focus_rect.right > b.focus_rect.left {
+            b.focus_rect.left - px(10)
         } else {
             b.chevron_rect.left - px(12)
         };
@@ -1697,7 +1707,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         let cur_hov = st.bars[index].hover;
         let left_hov = matches!(cur_hov, Hover::Widgets);
         let center_hov = matches!(cur_hov, Hover::Start | Hover::Search | Hover::TaskView | Hover::Entry(_));
-        let right_hov = matches!(cur_hov, Hover::Chevron | Hover::InlineTray(_) | Hover::Quick | Hover::Clock | Hover::Bell | Hover::Desktop);
+        let right_hov = matches!(cur_hov, Hover::Chevron | Hover::InlineTray(_) | Hover::Quick | Hover::Clock | Hover::Bell | Hover::Focus | Hover::Desktop);
         for (isl, is_h) in [(&left_island, left_hov), (&dock_pill, center_hov), (&right_island, right_hov)] {
             if isl.right <= isl.left {
                 continue;
@@ -2323,8 +2333,8 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         }
     }
 
-    // Lumina 11 Right Wing: Focus Timer pill (bar.bell_rect) + Drop Shelf toggle (bar.desktop_rect)
-    if island_mode && bar.bell_rect.right > bar.bell_rect.left {
+    // Lumina 11 Right Wing: Focus Timer pill (bar.focus_rect) + Drop Shelf toggle (bar.desktop_rect)
+    if island_mode && bar.focus_rect.right > bar.focus_rect.left {
         let running = FOCUS_RUNNING.load(Ordering::Relaxed);
         let now_ms = GetTickCount64();
         let end_ms = FOCUS_END_MS.load(Ordering::Relaxed);
@@ -2338,12 +2348,12 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         };
         let label = format!("{:02}:{:02}", rem_secs / 60, rem_secs % 60);
         let pill = RECT {
-            left: bar.bell_rect.left + px(2),
+            left: bar.focus_rect.left + px(2),
             top: height / 2 - px(13),
-            right: bar.bell_rect.right - px(4),
+            right: bar.focus_rect.right - px(4),
             bottom: height / 2 + px(13),
         };
-        let hov = hover_alpha(&bar, Hover::Bell);
+        let hov = hover_alpha(&bar, Hover::Focus);
         canvas.blend_round_rect(
             &pill,
             px(6),
@@ -2382,6 +2392,10 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         let wf = wide(&label);
         DrawTextW(dc, wf.as_ptr(), wf.len() as i32 - 1, &mut fr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
         SelectObject(dc, old_f);
+
+        // Thin vertical separator between the Focus chip and the tray icons.
+        let sep_x = bar.focus_rect.right + px(3);
+        canvas.blend_vline(sep_x, px(11), height - px(11), rgb(255, 255, 255), 0.14);
 
         // Drop Shelf toggle button (bar.desktop_rect)
         let dr = bar.desktop_rect;
@@ -2494,6 +2508,23 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         }
     }
 
+    // Notification bell between quick settings and the clock.
+    if bar.bell_rect.right > bar.bell_rect.left {
+        let alpha = hover_alpha(&bar, Hover::Bell);
+        paint_tile(&mut canvas, &bar.bell_rect, px(28), hover_mix(alpha, flyout_open));
+        let cx = (bar.bell_rect.left + bar.bell_rect.right) / 2;
+        glyphs::paint(&mut canvas, glyphs::BELL, cx, height / 2, px(16), th.text);
+        // Bright cyan status dot in the bell's top-right corner.
+        glyphs::paint(
+            &mut canvas,
+            glyphs::DOT,
+            cx + px(6),
+            height / 2 - px(7),
+            px(6),
+            rgb(56, 189, 248),
+        );
+    }
+
     // Clock and date, formatted with the user's locale settings.
     {
         let alpha = hover_alpha(&bar, Hover::Clock);
@@ -2510,13 +2541,20 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         let date = format_local_date(&now);
         let right = bar.clock_rect.right - px(8);
         if island_mode {
-            let mut r_one = RECT {
-                left: bar.clock_rect.left + px(4),
-                top: 0,
+            let mut r1 = RECT {
+                left: bar.clock_rect.left + px(2),
+                top: px(5),
                 right,
-                bottom: height,
+                bottom: px(24),
             };
-            draw_text(dc, &format!("{} · {}", clock, date), &mut r_one, font_semi, th.text, true);
+            draw_text(dc, &clock, &mut r1, font_semi, th.text, true);
+            let mut r2 = RECT {
+                left: bar.clock_rect.left + px(2),
+                top: px(23),
+                right,
+                bottom: px(41),
+            };
+            draw_text(dc, &date, &mut r2, font_sm, th.text_secondary, true);
         } else {
             let mut r1 = RECT {
                 left: bar.clock_rect.left,
@@ -2539,7 +2577,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     // bell, so unread notifications are marked on the clock itself.
     {
         let unread: usize = st.flyout.groups.iter().map(|g| g.items.len()).sum();
-        if unread > 0 {
+        if unread > 0 && !island_mode {
             let cx = bar.clock_rect.right - px(5);
             glyphs::paint(&mut canvas, glyphs::DOT, cx, px(9), px(7), th.accent);
         }
@@ -2932,22 +2970,19 @@ pub unsafe fn on_left_down(hwnd: HWND, st: &mut AppState, bar_index: usize, x: i
         }
         Hover::Quick => crate::quick::toggle(st, bar_index),
         Hover::Clock => flyout::toggle_flyout(st, bar_index),
-        Hover::Bell => {
-            if st.island_mode {
-                let was_running = FOCUS_RUNNING.load(Ordering::Relaxed);
-                if was_running {
-                    FOCUS_RUNNING.store(false, Ordering::Relaxed);
-                } else {
-                    FOCUS_END_MS.store(GetTickCount64() + 25 * 60 * 1000, Ordering::Relaxed);
-                    FOCUS_RUNNING.store(true, Ordering::Relaxed);
-                }
-                if let Some(b) = st.bars.get(bar_index) {
-                    if !b.hwnd.is_null() {
-                        InvalidateRect(b.hwnd, null_mut(), FALSE);
-                    }
-                }
+        Hover::Bell => flyout::toggle_flyout(st, bar_index),
+        Hover::Focus => {
+            let was_running = FOCUS_RUNNING.load(Ordering::Relaxed);
+            if was_running {
+                FOCUS_RUNNING.store(false, Ordering::Relaxed);
             } else {
-                flyout::toggle_flyout(st, bar_index);
+                FOCUS_END_MS.store(GetTickCount64() + 25 * 60 * 1000, Ordering::Relaxed);
+                FOCUS_RUNNING.store(true, Ordering::Relaxed);
+            }
+            if let Some(b) = st.bars.get(bar_index) {
+                if !b.hwnd.is_null() {
+                    InvalidateRect(b.hwnd, null_mut(), FALSE);
+                }
             }
         }
         Hover::Desktop => {
