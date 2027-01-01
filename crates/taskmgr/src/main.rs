@@ -121,11 +121,15 @@ const HIT_AFF_CLEAR: i32 = -131;
 const HIT_AFF_CANCEL: i32 = -132;
 const HIT_AFF_APPLY: i32 = -133;
 const HIT_PROPS_CLOSE: i32 = -140;
+const HIT_WIN_MIN: i32 = -141;
+const HIT_WIN_MAX: i32 = -142;
+const HIT_WIN_CLOSE: i32 = -143;
 
+const TITLE_H: i32 = 46;
 const ROW_H: i32 = 32;
-const HDR_H: i32 = 96;
+const HDR_H: i32 = 96 + TITLE_H;
 const TBL_HDR_H: i32 = 28;
-const FOOTER_H: i32 = 40;
+const FOOTER_H: i32 = 52;
 
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const DISABLED_KEY: &str = "Software\\Ferrum\\DisabledRun";
@@ -672,6 +676,7 @@ unsafe fn apply_theme(hwnd: HWND) {
 
 thread_local! {
     static PROC_ICONS: RefCell<HashMap<String, Option<HICON>>> = RefCell::new(HashMap::new());
+    static APP_ICON: RefCell<HICON> = RefCell::new(null_mut());
 }
 
 unsafe fn proc_small_icon(name: &str, pid: u32) -> Option<HICON> {
@@ -1419,7 +1424,7 @@ fn card_rect(w: i32, i: i32) -> RECT {
     let cw = (w - 32 - gap * 4) / 5;
     RECT {
         left: 16 + i * (cw + gap),
-        top: 12,
+        top: TITLE_H + 12,
         right: 16 + i * (cw + gap) + cw,
         bottom: HDR_H - 10,
     }
@@ -1430,36 +1435,73 @@ fn col_bounds(w: i32) -> (i32, i32, i32, i32, i32, i32) {
     (w - 530, w - 426, w - 360, w - 296, w - 202, w - 82)
 }
 
+struct TitleRects {
+    tabs: RECT,
+    items: [RECT; 5],
+    min: RECT,
+    max: RECT,
+    close: RECT,
+}
+
+const TAB_HITS: [i32; 5] = [HIT_SORT, HIT_STARTUP_BTN, HIT_SERVICES_BTN, HIT_USERS_BTN, HIT_DETAILS_BTN];
+
+fn title_rects(w: i32) -> TitleRects {
+    const WIDTHS: [i32; 5] = [90, 76, 80, 64, 72];
+    let total: i32 = WIDTHS.iter().sum::<i32>() + 8;
+    let left = (w - total) / 2;
+    let top = (TITLE_H - 32) / 2;
+    let tabs = RECT { left, top, right: left + total, bottom: top + 32 };
+    let mut items: [RECT; 5] = [RECT { left: 0, top: 0, right: 0, bottom: 0 }; 5];
+    let mut x = left + 4;
+    for (i, wd) in WIDTHS.iter().enumerate() {
+        items[i] = RECT { left: x, top: top + 3, right: x + *wd, bottom: top + 32 - 3 };
+        x += *wd;
+    }
+    let bw = 36;
+    let bh = 28;
+    let bt = (TITLE_H - bh) / 2;
+    let close = RECT { left: w - 8 - bw, top: bt, right: w - 8, bottom: bt + bh };
+    let max = RECT { left: close.left - bw, top: bt, right: close.left, bottom: bt + bh };
+    let min = RECT { left: max.left - bw, top: bt, right: max.left, bottom: bt + bh };
+    TitleRects { tabs, items, min, max, close }
+}
+
 struct FooterRects {
+    group: RECT,
     refresh: RECT,
-    sort: RECT,
-    startup: RECT,
-    services: RECT,
-    users: RECT,
-    details: RECT,
-    pin: RECT,
-    boost: RECT,
     tree: RECT,
+    pin: RECT,
+    sort: RECT,
+    boost: RECT,
     filter: RECT,
     end: RECT,
 }
 
-fn footer_rects(w: i32, h: i32) -> FooterRects {
-    let top = h - FOOTER_H + 8;
-    let bot = h - 9;
+fn footer_rects(w: i32, h: i32, view: ViewMode) -> FooterRects {
+    let top = h - FOOTER_H + 10;
+    let bot = h - 10;
     let mk = |left: i32, right: i32| RECT { left, top, right, bottom: bot };
+    let show_tree = view == ViewMode::Processes;
+    let cell = 34;
+    let gl = 14;
+    let gr = gl + cell * if show_tree { 3 } else { 2 };
+    let (refresh, tree, pin) = if show_tree {
+        (mk(gl, gl + cell), mk(gl + cell, gl + 2 * cell), mk(gl + 2 * cell, gl + 3 * cell))
+    } else {
+        (mk(gl, gl + cell), RECT { left: 0, top: 0, right: 0, bottom: 0 }, mk(gl + cell, gl + 2 * cell))
+    };
+    let sort_l = gr + 10;
+    let end = mk(w - 14 - 88, w - 14);
+    let boost = mk(end.left - 10 - 114, end.left - 10);
     FooterRects {
-        refresh: mk(12, 62),
-        sort: mk(66, 148),
-        startup: mk(152, 202),
-        services: mk(206, 262),
-        users: mk(266, 306),
-        details: mk(310, 360),
-        pin: mk(364, 396),
-        boost: mk(400, 460),
-        tree: mk(464, 500),
-        filter: mk(504, (w - 98).min(694).max(520)),
-        end: RECT { left: w - 76, top, right: w - 12, bottom: bot },
+        group: mk(gl, gr),
+        refresh,
+        tree,
+        pin,
+        sort: mk(sort_l, sort_l + 108),
+        boost,
+        filter: mk(w / 2 - 145, w / 2 + 145),
+        end,
     }
 }
 
@@ -1478,6 +1520,16 @@ fn user_col_bounds(w: i32) -> (i32, i32, i32, i32, i32) {
 }
 
 fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
+    if y < TITLE_H {
+        let tr = title_rects(w);
+        for i in 0..5 {
+            if pt_in(&tr.items[i], x, y) { return TAB_HITS[i]; }
+        }
+        if pt_in(&tr.close, x, y) { return HIT_WIN_CLOSE; }
+        if pt_in(&tr.max, x, y) { return HIT_WIN_MAX; }
+        if pt_in(&tr.min, x, y) { return HIT_WIN_MIN; }
+        return HIT_NONE;
+    }
     for i in 0..5 {
         if pt_in(&card_rect(w, i), x, y) {
             return HIT_CARD_BASE - i;
@@ -1488,15 +1540,11 @@ fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
         return if pt_in(&back_btn_rect(), x, y) { HIT_BACK } else { HIT_NONE };
     }
 
-    let fr = footer_rects(w, h);
+    let fr = footer_rects(w, h, view);
     if pt_in(&fr.refresh, x, y) { return HIT_REFRESH; }
-    if pt_in(&fr.sort, x, y) { return HIT_SORT; }
-    if pt_in(&fr.startup, x, y) { return HIT_STARTUP_BTN; }
-    if pt_in(&fr.services, x, y) { return HIT_SERVICES_BTN; }
-    if pt_in(&fr.users, x, y) { return HIT_USERS_BTN; }
-    if pt_in(&fr.details, x, y) { return HIT_DETAILS_BTN; }
     if pt_in(&fr.pin, x, y) { return HIT_PIN; }
     if view == ViewMode::Processes && pt_in(&fr.tree, x, y) { return HIT_TREE_BTN; }
+    if view == ViewMode::Processes && pt_in(&fr.sort, x, y) { return HIT_SORT; }
     if view == ViewMode::Processes && pt_in(&fr.boost, x, y) { return HIT_BOOST; }
     if matches!(view, ViewMode::Processes | ViewMode::Details | ViewMode::Services) && pt_in(&fr.filter, x, y) {
         return HIT_FILTER;
@@ -1813,24 +1861,6 @@ unsafe fn aa_grad_h(dc: HDC, r: &RECT, rad: i32, left: u32, right: u32, border: 
     });
 }
 
-unsafe fn ferrum_btn(dc: HDC, r: &RECT, label: &str, font: HFONT, pal: Palette, hovered: bool, active: bool) {
-    let (top_c, bot_c, bd_c, fg) = if active {
-        (blend(pal.accent, pal.card, 0.62), blend(pal.accent, pal.card, 0.42), pal.accent, rgb(255, 255, 255))
-    } else if hovered {
-        (blend(pal.accent, pal.card, 0.26), blend(pal.accent, pal.card, 0.14), blend(pal.accent, pal.card, 0.65), pal.text)
-    } else if pal.dark {
-        (rgb(38, 52, 69), rgb(28, 40, 55), rgb(56, 74, 98), pal.text)
-    } else {
-        (pal.card, pal.card, pal.border, pal.text)
-    };
-    if pal.dark && (active || hovered) {
-        let halo = RECT { left: r.left - 1, top: r.top - 1, right: r.right + 1, bottom: r.bottom + 1 };
-        aa_fill(dc, &halo, 7, blend(pal.accent, pal.bg, 0.18));
-    }
-    aa_grad_v(dc, r, 6, top_c, bot_c, Some(bd_c));
-    draw_text(dc, label, r, font, fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-}
-
 unsafe fn fill_clip_round(dc: HDC, outer: &RECT, rad: i32, band: &RECT, col: u32) {
     let saved = SaveDC(dc);
     let rgn = CreateRoundRectRgn(outer.left, outer.top, outer.right + 1, outer.bottom + 1, rad * 2 + 1, rad * 2 + 1);
@@ -1980,7 +2010,7 @@ fn paint_table_glass(panel: &RECT, rows_top: i32, list_bot: i32, base: u32) {
 unsafe fn paint_filter(dc: HDC, r: &RECT, d: &AppData, pal: Palette, f_body: HFONT, f_icon: HFONT, placeholder: &str) {
     let filter_fill = if pal.dark { rgb(24, 38, 52) } else { pal.card };
     let filter_border = if d.filter_focused { pal.accent } else if pal.dark { rgb(56, 74, 98) } else { pal.border };
-    aa_grad_v(dc, r, 6, filter_fill, filter_fill, Some(filter_border));
+    aa_grad_v(dc, r, 8, filter_fill, filter_fill, Some(filter_border));
     let f_owned;
     let f_txt = if d.filter.is_empty() {
         if d.filter_focused { "|" } else { placeholder }
@@ -1990,8 +2020,237 @@ unsafe fn paint_filter(dc: HDC, r: &RECT, d: &AppData, pal: Palette, f_body: HFO
     } else {
         &d.filter
     };
-    draw_text(dc, f_txt, &RECT { left: r.left + 9, top: r.top, right: r.right - 25, bottom: r.bottom }, f_body, if d.filter.is_empty() && !d.filter_focused { pal.dim } else { pal.text }, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-    draw_text(dc, "\u{E721}", &RECT { left: r.right - 23, top: r.top, right: r.right - 6, bottom: r.bottom }, f_icon, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+    draw_text(dc, f_txt, &RECT { left: r.left + 12, top: r.top, right: r.right - 30, bottom: r.bottom }, f_body, if d.filter.is_empty() && !d.filter_focused { pal.dim } else { pal.text }, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+    draw_text(dc, "\u{E721}", &RECT { left: r.right - 28, top: r.top, right: r.right - 8, bottom: r.bottom }, f_icon, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+}
+
+unsafe fn draw_tree_glyph(dc: HDC, r: &RECT, col: u32) {
+    let cx = (r.left + r.right) / 2;
+    let cy = (r.top + r.bottom) / 2;
+    let (x0, y0) = (cx - 8, cy - 8);
+    let pen = CreatePen(PS_SOLID, 2, col);
+    let op = SelectObject(dc, pen as HGDIOBJ);
+    MoveToEx(dc, x0 + 4, y0 + 3, null_mut());
+    LineTo(dc, x0 + 4, y0 + 13);
+    MoveToEx(dc, x0 + 4, y0 + 9, null_mut());
+    LineTo(dc, x0 + 8, y0 + 6);
+    LineTo(dc, x0 + 12, y0 + 6);
+    SelectObject(dc, op);
+    DeleteObject(pen as HGDIOBJ);
+    let br = CreateSolidBrush(col);
+    let ob = SelectObject(dc, br as HGDIOBJ);
+    let on = SelectObject(dc, GetStockObject(NULL_PEN) as HGDIOBJ);
+    for &(nx, ny) in &[(x0 + 4, y0 + 3), (x0 + 4, y0 + 13), (x0 + 12, y0 + 6)] {
+        Ellipse(dc, nx - 2, ny - 2, nx + 3, ny + 3);
+    }
+    SelectObject(dc, on);
+    SelectObject(dc, ob);
+    DeleteObject(br as HGDIOBJ);
+}
+
+unsafe fn paint_titlebar(mem: HDC, w: i32, d: &AppData, pal: Palette, f_semi: HFONT, f_tab: HFONT, f_win: HFONT, maximized: bool) {
+    let tr = title_rects(w);
+    if !pal.dark {
+        let bg = CreateSolidBrush(pal.bg);
+        FillRect(mem, &RECT { left: 0, top: 0, right: w, bottom: TITLE_H }, bg);
+        DeleteObject(bg as HGDIOBJ);
+    }
+    let line = if pal.dark { rgb(34, 49, 66) } else { pal.border };
+    round_rect_fill(mem, &RECT { left: 0, top: TITLE_H - 1, right: w, bottom: TITLE_H }, 0, line, None);
+
+    let ic = APP_ICON.with(|i| *i.borrow());
+    if !ic.is_null() {
+        DrawIconEx(mem, 18, (TITLE_H - 20) / 2, ic, 20, 20, 0, null_mut(), DI_NORMAL);
+    }
+    draw_text(mem, "Ferrum Tasks", &RECT { left: 46, top: 0, right: (tr.tabs.left - 10).max(120), bottom: TITLE_H }, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+
+    // Segmented view-tab pill centered in the titlebar.
+    let box_fill = if pal.dark { rgb(24, 37, 51) } else { pal.card };
+    let box_border = if pal.dark { rgb(48, 64, 86) } else { pal.border };
+    round_rect_fill(mem, &tr.tabs, 10, box_fill, Some(box_border));
+    let active_idx: Option<usize> = match d.view {
+        ViewMode::Processes => Some(0),
+        ViewMode::Startup => Some(1),
+        ViewMode::Services => Some(2),
+        ViewMode::Users => Some(3),
+        ViewMode::Details => Some(4),
+        ViewMode::Perf(_) => None,
+    };
+    let labels = ["Processes", "Startup", "Services", "Users", "Details"];
+    for i in 0..5 {
+        let r = tr.items[i];
+        let act = active_idx == Some(i);
+        let hov = d.hover == TAB_HITS[i];
+        if act {
+            if pal.dark {
+                let halo = RECT { left: r.left, top: r.top - 1, right: r.right, bottom: r.bottom + 1 };
+                aa_fill(mem, &halo, 9, blend(rgb(96, 165, 250), pal.bg, 0.20));
+            }
+            let (top_c, bot_c, bd_c) = if pal.dark {
+                (blend(pal.accent, pal.card, 0.46), blend(pal.accent, pal.card, 0.28), blend(pal.accent, rgb(255, 255, 255), 0.22))
+            } else {
+                (blend(pal.accent, rgb(255, 255, 255), 0.92), pal.accent, blend(pal.accent, rgb(0, 0, 0), 0.10))
+            };
+            aa_grad_v(mem, &r, 7, top_c, bot_c, Some(bd_c));
+        } else if hov {
+            round_rect_fill(mem, &r, 7, pal.row_hov, None);
+        }
+        let col = if act {
+            rgb(255, 255, 255)
+        } else if hov {
+            pal.text
+        } else if pal.dark {
+            blend(pal.text, pal.dim, 0.55)
+        } else {
+            pal.dim
+        };
+        draw_text(mem, labels[i], &r, if act { f_semi } else { f_tab }, col, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+    }
+
+    // Caption buttons
+    let max_glyph = if maximized { "\u{E923}" } else { "\u{E922}" };
+    for (r, glyph, hid, is_close) in [
+        (&tr.min, "\u{E921}", HIT_WIN_MIN, false),
+        (&tr.max, max_glyph, HIT_WIN_MAX, false),
+        (&tr.close, "\u{E8BB}", HIT_WIN_CLOSE, true),
+    ] {
+        let hov = d.hover == hid;
+        if hov {
+            round_rect_fill(mem, r, 7, if is_close { pal.danger } else { pal.row_hov }, if is_close { None } else { Some(if pal.dark { rgb(56, 74, 98) } else { pal.border }) });
+        }
+        draw_text(mem, glyph, r, f_win, if hov && is_close { rgb(255, 255, 255) } else { pal.text }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+    }
+}
+
+struct FooterOpts {
+    sort: bool,
+    tree: bool,
+    filter: Option<&'static str>,
+    boost: bool,
+    end: bool,
+}
+
+unsafe fn group_cell_bg(dc: HDC, r: &RECT, pal: Palette, hovered: bool, active: bool) -> u32 {
+    let inset = RECT { left: r.left + 3, top: r.top + 3, right: r.right - 3, bottom: r.bottom - 3 };
+    if active {
+        aa_grad_v(dc, &inset, 6, blend(pal.accent, pal.card, 0.60), blend(pal.accent, pal.card, 0.40), Some(blend(pal.accent, pal.card, 0.88)));
+        rgb(255, 255, 255)
+    } else if hovered {
+        round_rect_fill(dc, &inset, 6, pal.row_hov, Some(if pal.dark { rgb(56, 74, 98) } else { pal.border }));
+        pal.text
+    } else if pal.dark {
+        blend(pal.text, pal.dim, 0.35)
+    } else {
+        pal.dim
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn paint_footer(
+    mem: HDC, w: i32, h: i32, d: &AppData, pal: Palette,
+    f_fbtn: HFONT, f_ficon: HFONT, f_foot: HFONT, f_icon_s: HFONT,
+    sort_lbl: &str, opts: FooterOpts,
+) {
+    let fr = footer_rects(w, h, d.view);
+    let gfill = if pal.dark { rgb(25, 38, 53) } else { pal.card };
+    let gborder = if pal.dark { rgb(48, 64, 86) } else { pal.border };
+    round_rect_fill(mem, &fr.group, 9, gfill, Some(gborder));
+
+    let fg = group_cell_bg(mem, &fr.refresh, pal, d.hover == HIT_REFRESH, false);
+    draw_text(mem, "\u{E72C}", &fr.refresh, f_ficon, fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+
+    let div_col = blend(gborder, gfill, 0.55);
+    if opts.tree {
+        let fg = group_cell_bg(mem, &fr.tree, pal, d.hover == HIT_TREE_BTN, d.tree_mode);
+        draw_tree_glyph(mem, &fr.tree, fg);
+        round_rect_fill(mem, &RECT { left: fr.tree.left, top: fr.tree.top + 8, right: fr.tree.left + 1, bottom: fr.tree.bottom - 8 }, 0, div_col, None);
+    }
+    round_rect_fill(mem, &RECT { left: fr.refresh.right, top: fr.refresh.top + 8, right: fr.refresh.right + 1, bottom: fr.refresh.bottom - 8 }, 0, div_col, None);
+    let fg = group_cell_bg(mem, &fr.pin, pal, d.hover == HIT_PIN, d.always_on_top);
+    draw_text(mem, "\u{E718}", &fr.pin, f_ficon, fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+
+    if opts.sort {
+        let hov = d.hover == HIT_SORT;
+        let (top_c, bot_c, bd_c, fg) = if hov {
+            (blend(pal.accent, pal.card, 0.26), blend(pal.accent, pal.card, 0.14), blend(pal.accent, pal.card, 0.65), pal.text)
+        } else if pal.dark {
+            (rgb(38, 52, 69), rgb(28, 40, 55), rgb(56, 74, 98), pal.text)
+        } else {
+            (pal.card, pal.card, pal.border, pal.text)
+        };
+        aa_grad_v(mem, &fr.sort, 8, top_c, bot_c, Some(bd_c));
+        let tw = text_width(mem, f_fbtn, sort_lbl);
+        let total = tw + 18;
+        let sx = (fr.sort.left + fr.sort.right) / 2 - total / 2;
+        draw_text(mem, sort_lbl, &RECT { left: sx, top: fr.sort.top, right: sx + tw, bottom: fr.sort.bottom }, f_fbtn, fg, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        draw_text(mem, "\u{E70D}", &RECT { left: sx + tw + 2, top: fr.sort.top, right: sx + total, bottom: fr.sort.bottom }, f_ficon, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+    }
+
+    if opts.boost {
+        let boost_ok = !d.boost_msg.is_empty();
+        let boost_lbl = if boost_ok { d.boost_msg.as_str() } else { "Boost RAM" };
+        if pal.dark {
+            let glow = RECT { left: fr.boost.left - 2, top: fr.boost.top - 2, right: fr.boost.right + 2, bottom: fr.boost.bottom + 2 };
+            aa_fill(mem, &glow, 11, blend(rgb(96, 165, 250), pal.bg, if d.hover == HIT_BOOST { 0.42 } else { 0.24 }));
+            let (lc, rc) = if boost_ok {
+                (rgb(52, 211, 153), rgb(56, 189, 248))
+            } else if d.hover == HIT_BOOST {
+                (rgb(125, 240, 252), rgb(129, 160, 255))
+            } else {
+                (rgb(103, 232, 249), rgb(129, 140, 248))
+            };
+            aa_grad_h(mem, &fr.boost, 8, lc, rc, None);
+            let fg = rgb(10, 22, 40);
+            if boost_ok {
+                draw_text(mem, boost_lbl, &fr.boost, f_fbtn, fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            } else {
+                let tw = text_width(mem, f_fbtn, boost_lbl);
+                let total = tw + 16 + 6;
+                let sx = (fr.boost.left + fr.boost.right) / 2 - total / 2;
+                draw_text(mem, "\u{E945}", &RECT { left: sx, top: fr.boost.top, right: sx + 16, bottom: fr.boost.bottom }, f_ficon, fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                draw_text(mem, boost_lbl, &RECT { left: sx + 22, top: fr.boost.top, right: sx + total, bottom: fr.boost.bottom }, f_fbtn, fg, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+            }
+        } else {
+            let boost_bg = if boost_ok { blend(pal.ok, pal.card, 0.22) } else if d.hover == HIT_BOOST { pal.row_hov } else { pal.card };
+            let boost_fg = if boost_ok { pal.ok } else { pal.accent };
+            round_rect_fill(mem, &fr.boost, 8, boost_bg, Some(pal.border));
+            if boost_ok {
+                draw_text(mem, boost_lbl, &fr.boost, f_fbtn, boost_fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            } else {
+                let tw = text_width(mem, f_fbtn, boost_lbl);
+                let total = tw + 16 + 6;
+                let sx = (fr.boost.left + fr.boost.right) / 2 - total / 2;
+                draw_text(mem, "\u{E945}", &RECT { left: sx, top: fr.boost.top, right: sx + 16, bottom: fr.boost.bottom }, f_ficon, boost_fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                draw_text(mem, boost_lbl, &RECT { left: sx + 22, top: fr.boost.top, right: sx + total, bottom: fr.boost.bottom }, f_fbtn, boost_fg, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+            }
+        }
+    }
+
+    if let Some(ph) = opts.filter {
+        paint_filter(mem, &fr.filter, d, pal, f_foot, f_icon_s, ph);
+    }
+
+    if opts.end {
+        let has_sel = d.selected_pid > 0;
+        if pal.dark {
+            if has_sel {
+                let hov = d.hover == HIT_END;
+                let (tc, bc, bd, fg) = if hov {
+                    (rgb(205, 52, 68), rgb(160, 36, 52), rgb(248, 113, 113), rgb(255, 255, 255))
+                } else {
+                    (rgb(74, 40, 52), rgb(58, 30, 40), rgb(122, 58, 70), rgb(244, 156, 166))
+                };
+                aa_grad_v(mem, &fr.end, 8, tc, bc, Some(bd));
+                draw_text(mem, "End task", &fr.end, f_fbtn, fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            } else {
+                aa_grad_v(mem, &fr.end, 8, rgb(28, 39, 56), rgb(22, 31, 46), Some(rgb(46, 62, 86)));
+                draw_text(mem, "End task", &fr.end, f_fbtn, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            }
+        } else {
+            round_rect_fill(mem, &fr.end, 8, if has_sel && d.hover == HIT_END { pal.danger } else if has_sel { blend(pal.danger, pal.card, 0.16) } else { pal.card }, Some(pal.border));
+            draw_text(mem, "End task", &fr.end, f_fbtn, if has_sel && d.hover == HIT_END { rgb(255, 255, 255) } else if has_sel { pal.danger } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        }
+    }
 }
 
 unsafe fn paint(hwnd: HWND) {
@@ -2030,8 +2289,12 @@ unsafe fn paint(hwnd: HWND) {
     let f_mono = make_font(12, 400, "Cascadia Mono");
     let f_icon = make_font(13, 400, "Segoe Fluent Icons");
     let f_btn = make_font(11, 600, "Segoe UI Variable Text");
-    let f_foot = make_font(11, 400, "Segoe UI Variable Text");
-    let f_icon_s = make_font(11, 400, "Segoe Fluent Icons");
+    let f_foot = make_font(12, 400, "Segoe UI Variable Text");
+    let f_icon_s = make_font(12, 400, "Segoe Fluent Icons");
+    let f_tab = make_font(12, 400, "Segoe UI Variable Text");
+    let f_win = make_font(12, 400, "Segoe Fluent Icons");
+    let f_fbtn = make_font(12, 600, "Segoe UI Variable Text");
+    let f_ficon = make_font(14, 400, "Segoe Fluent Icons");
 
     DATA.with(|d| {
         let d = d.borrow();
@@ -2050,6 +2313,8 @@ unsafe fn paint(hwnd: HWND) {
             FillRect(mem, &rc, bg);
             DeleteObject(bg as HGDIOBJ);
         }
+
+        paint_titlebar(mem, w, &d, pal, f_semi, f_tab, f_win, IsZoomed(hwnd) != 0);
 
         // Ferrum metric cards: rounded navy glass cards with a metric-coloured
         // top rim, tinted value text and gradient-filled sparklines.
@@ -2214,14 +2479,7 @@ unsafe fn paint(hwnd: HWND) {
                     draw_text(mem, if it.enabled { "Enabled" } else { "Disabled" }, &RECT { left: w - 104, top, right: w - 26, bottom: bot }, f_semi, if it.enabled { pal.ok } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
                 }
 
-                let fr = footer_rects(w, h);
-                ferrum_btn(mem, &fr.refresh, "Refresh", f_btn, pal, d.hover == HIT_REFRESH, false);
-                ferrum_btn(mem, &fr.sort, "Processes", f_btn, pal, d.hover == HIT_SORT, false);
-                ferrum_btn(mem, &fr.startup, "Startup", f_btn, pal, false, true);
-                ferrum_btn(mem, &fr.services, "Services", f_btn, pal, d.hover == HIT_SERVICES_BTN, false);
-                ferrum_btn(mem, &fr.users, "Users", f_btn, pal, d.hover == HIT_USERS_BTN, false);
-                ferrum_btn(mem, &fr.details, "Details", f_btn, pal, d.hover == HIT_DETAILS_BTN, false);
-                ferrum_btn(mem, &fr.pin, "Pin", f_btn, pal, d.hover == HIT_PIN, d.always_on_top);
+                paint_footer(mem, w, h, &d, pal, f_fbtn, f_ficon, f_foot, f_icon_s, "", FooterOpts { sort: false, tree: false, filter: None, boost: false, end: false });
             }
             ViewMode::Services => {
                 let th_top = HDR_H;
@@ -2306,15 +2564,7 @@ unsafe fn paint(hwnd: HWND) {
                     round_rect_fill(mem, &RECT { left: w - 22, top: thumb_y, right: w - 18, bottom: thumb_y + thumb_h }, 2, pal.bar_bg, None);
                 }
 
-                let fr = footer_rects(w, h);
-                ferrum_btn(mem, &fr.refresh, "Refresh", f_btn, pal, d.hover == HIT_REFRESH, false);
-                ferrum_btn(mem, &fr.sort, "Processes", f_btn, pal, d.hover == HIT_SORT, false);
-                ferrum_btn(mem, &fr.startup, "Startup", f_btn, pal, d.hover == HIT_STARTUP_BTN, false);
-                ferrum_btn(mem, &fr.services, "Services", f_btn, pal, false, true);
-                ferrum_btn(mem, &fr.users, "Users", f_btn, pal, d.hover == HIT_USERS_BTN, false);
-                ferrum_btn(mem, &fr.details, "Details", f_btn, pal, d.hover == HIT_DETAILS_BTN, false);
-                ferrum_btn(mem, &fr.pin, "Pin", f_btn, pal, d.hover == HIT_PIN, d.always_on_top);
-                paint_filter(mem, &fr.filter, &d, pal, f_foot, f_icon_s, "Filter services…");
+                paint_footer(mem, w, h, &d, pal, f_fbtn, f_ficon, f_foot, f_icon_s, "", FooterOpts { sort: false, tree: false, filter: Some("Filter services…"), boost: false, end: false });
             }
             ViewMode::Users => {
                 let th_top = HDR_H;
@@ -2410,14 +2660,7 @@ unsafe fn paint(hwnd: HWND) {
                     let thumb_y = list_top + 4 + ((d.scroll as f32 / max_sc) * (track_h - thumb_h) as f32).round() as i32;
                     round_rect_fill(mem, &RECT { left: w - 22, top: thumb_y, right: w - 18, bottom: thumb_y + thumb_h }, 2, pal.bar_bg, None);
                 }
-                let fr = footer_rects(w, h);
-                ferrum_btn(mem, &fr.refresh, "Refresh", f_btn, pal, d.hover == HIT_REFRESH, false);
-                ferrum_btn(mem, &fr.sort, "Processes", f_btn, pal, d.hover == HIT_SORT, false);
-                ferrum_btn(mem, &fr.startup, "Startup", f_btn, pal, d.hover == HIT_STARTUP_BTN, false);
-                ferrum_btn(mem, &fr.services, "Services", f_btn, pal, d.hover == HIT_SERVICES_BTN, false);
-                ferrum_btn(mem, &fr.users, "Users", f_btn, pal, false, true);
-                ferrum_btn(mem, &fr.details, "Details", f_btn, pal, d.hover == HIT_DETAILS_BTN, false);
-                ferrum_btn(mem, &fr.pin, "Pin", f_btn, pal, d.hover == HIT_PIN, d.always_on_top);
+                paint_footer(mem, w, h, &d, pal, f_fbtn, f_ficon, f_foot, f_icon_s, "", FooterOpts { sort: false, tree: false, filter: None, boost: false, end: false });
             }
             ViewMode::Details => {
                 let th_top = HDR_H;
@@ -2505,34 +2748,7 @@ unsafe fn paint(hwnd: HWND) {
                     let thumb_y = list_top + 4 + ((d.scroll as f32 / max_sc) * (track_h - thumb_h) as f32).round() as i32;
                     round_rect_fill(mem, &RECT { left: w - 22, top: thumb_y, right: w - 18, bottom: thumb_y + thumb_h }, 2, pal.bar_bg, None);
                 }
-                let fr = footer_rects(w, h);
-                ferrum_btn(mem, &fr.refresh, "Refresh", f_btn, pal, d.hover == HIT_REFRESH, false);
-                ferrum_btn(mem, &fr.sort, "Processes", f_btn, pal, d.hover == HIT_SORT, false);
-                ferrum_btn(mem, &fr.startup, "Startup", f_btn, pal, d.hover == HIT_STARTUP_BTN, false);
-                ferrum_btn(mem, &fr.services, "Services", f_btn, pal, d.hover == HIT_SERVICES_BTN, false);
-                ferrum_btn(mem, &fr.users, "Users", f_btn, pal, d.hover == HIT_USERS_BTN, false);
-                ferrum_btn(mem, &fr.details, "Details", f_btn, pal, false, true);
-                ferrum_btn(mem, &fr.pin, "Pin", f_btn, pal, d.hover == HIT_PIN, d.always_on_top);
-                paint_filter(mem, &fr.filter, &d, pal, f_foot, f_icon_s, "Filter details…");
-                let has_sel = d.selected_pid > 0;
-                if pal.dark {
-                    if has_sel {
-                        let hov = d.hover == HIT_END;
-                        let (tc, bc, bd, fg) = if hov {
-                            (rgb(205, 52, 68), rgb(160, 36, 52), rgb(248, 113, 113), rgb(255, 255, 255))
-                        } else {
-                            (rgb(74, 40, 52), rgb(58, 30, 40), rgb(122, 58, 70), rgb(244, 156, 166))
-                        };
-                        aa_grad_v(mem, &fr.end, 6, tc, bc, Some(bd));
-                        draw_text(mem, "End task", &fr.end, f_btn, fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-                    } else {
-                        aa_grad_v(mem, &fr.end, 6, rgb(28, 39, 56), rgb(22, 31, 46), Some(rgb(46, 62, 86)));
-                        draw_text(mem, "End task", &fr.end, f_btn, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-                    }
-                } else {
-                    round_rect_fill(mem, &fr.end, 4, if has_sel && d.hover == HIT_END { pal.danger } else if has_sel { blend(pal.danger, pal.card, 0.16) } else { pal.card }, None);
-                    draw_text(mem, "End task", &fr.end, f_btn, if has_sel && d.hover == HIT_END { rgb(255, 255, 255) } else if has_sel { pal.danger } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-                }
+                paint_footer(mem, w, h, &d, pal, f_fbtn, f_ficon, f_foot, f_icon_s, "", FooterOpts { sort: false, tree: false, filter: Some("Filter details…"), boost: false, end: true });
             }
             ViewMode::Processes => {
                 let th_top = HDR_H;
@@ -2727,73 +2943,12 @@ unsafe fn paint(hwnd: HWND) {
                     round_rect_fill(mem, &RECT { left: w - 22, top: thumb_y, right: w - 18, bottom: thumb_y + thumb_h }, 2, pal.bar_bg, None);
                 }
 
-                let fr = footer_rects(w, h);
-                let r_ref = fr.refresh;
-                let r_sort = fr.sort;
-                let r_startup = fr.startup;
-                let r_services = fr.services;
-                let r_pin = fr.pin;
-                let r_boost = fr.boost;
-                let r_filter = fr.filter;
-                let r_end = fr.end;
-                ferrum_btn(mem, &r_ref, "Refresh", f_btn, pal, d.hover == HIT_REFRESH, false);
-
                 let sort_lbl = match d.sort_col {
                     SortCol::Name => "Sort: Name", SortCol::Status => "Sort: Status", SortCol::Pid => "Sort: PID",
                     SortCol::Cpu => "Sort: CPU", SortCol::Ram => "Sort: RAM", SortCol::User => "Sort: User",
                     SortCol::Threads => "Sort: Thr", SortCol::Handles => "Sort: Handles",
                 };
-                ferrum_btn(mem, &r_sort, sort_lbl, f_btn, pal, d.hover == HIT_SORT, false);
-                ferrum_btn(mem, &r_startup, "Startup", f_btn, pal, d.hover == HIT_STARTUP_BTN, false);
-                ferrum_btn(mem, &r_services, "Services", f_btn, pal, d.hover == HIT_SERVICES_BTN, false);
-                ferrum_btn(mem, &fr.users, "Users", f_btn, pal, d.hover == HIT_USERS_BTN, false);
-                ferrum_btn(mem, &fr.details, "Details", f_btn, pal, d.hover == HIT_DETAILS_BTN, false);
-                ferrum_btn(mem, &r_pin, "Pin", f_btn, pal, d.hover == HIT_PIN, d.always_on_top);
-                ferrum_btn(mem, &fr.tree, "Tree", f_btn, pal, d.hover == HIT_TREE_BTN, d.tree_mode);
-
-                // Boost RAM: Ferrum cyan→indigo gradient button with dark text.
-                let boost_ok = !d.boost_msg.is_empty();
-                let boost_lbl = if boost_ok { d.boost_msg.as_str() } else { "Boost RAM" };
-                if pal.dark {
-                    let glow = RECT { left: r_boost.left - 2, top: r_boost.top - 2, right: r_boost.right + 2, bottom: r_boost.bottom + 2 };
-                    aa_fill(mem, &glow, 8, blend(rgb(96, 165, 250), pal.bg, if d.hover == HIT_BOOST { 0.42 } else { 0.24 }));
-                    let (lc, rc) = if boost_ok {
-                        (rgb(52, 211, 153), rgb(56, 189, 248))
-                    } else if d.hover == HIT_BOOST {
-                        (rgb(125, 240, 252), rgb(129, 160, 255))
-                    } else {
-                        (rgb(103, 232, 249), rgb(129, 140, 248))
-                    };
-                    aa_grad_h(mem, &r_boost, 6, lc, rc, None);
-                    draw_text(mem, boost_lbl, &r_boost, f_btn, rgb(10, 22, 40), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-                } else {
-                    let boost_bg = if boost_ok { blend(pal.ok, pal.card, 0.22) } else if d.hover == HIT_BOOST { pal.row_hov } else { pal.card };
-                    let boost_fg = if boost_ok { pal.ok } else { pal.accent };
-                    round_rect_fill(mem, &r_boost, 4, boost_bg, None);
-                    draw_text(mem, boost_lbl, &r_boost, f_btn, boost_fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-                }
-
-                paint_filter(mem, &r_filter, &d, pal, f_foot, f_icon_s, "Filter processes…");
-
-                let has_sel = d.selected_pid > 0;
-                if pal.dark {
-                    if has_sel {
-                        let hov = d.hover == HIT_END;
-                        let (tc, bc, bd, fg) = if hov {
-                            (rgb(205, 52, 68), rgb(160, 36, 52), rgb(248, 113, 113), rgb(255, 255, 255))
-                        } else {
-                            (rgb(74, 40, 52), rgb(58, 30, 40), rgb(122, 58, 70), rgb(244, 156, 166))
-                        };
-                        aa_grad_v(mem, &r_end, 6, tc, bc, Some(bd));
-                        draw_text(mem, "End task", &r_end, f_btn, fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-                    } else {
-                        aa_grad_v(mem, &r_end, 6, rgb(28, 39, 56), rgb(22, 31, 46), Some(rgb(46, 62, 86)));
-                        draw_text(mem, "End task", &r_end, f_btn, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-                    }
-                } else {
-                    round_rect_fill(mem, &r_end, 4, if has_sel && d.hover == HIT_END { pal.danger } else if has_sel { blend(pal.danger, pal.card, 0.16) } else { pal.card }, None);
-                    draw_text(mem, "End task", &r_end, f_btn, if has_sel && d.hover == HIT_END { rgb(255, 255, 255) } else if has_sel { pal.danger } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-                }
+                paint_footer(mem, w, h, &d, pal, f_fbtn, f_ficon, f_foot, f_icon_s, sort_lbl, FooterOpts { sort: true, tree: true, filter: Some("Filter processes…"), boost: true, end: true });
             }
         }
 
@@ -3061,7 +3216,7 @@ unsafe fn paint(hwnd: HWND) {
 
     BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
     PAINT_BUF.with(|b| b.set((null_mut(), 0, 0)));
-    for f in [f_title, f_big, f_huge, f_body, f_semi, f_mono, f_icon, f_btn, f_foot, f_icon_s] { DeleteObject(f as HGDIOBJ); }
+    for f in [f_title, f_big, f_huge, f_body, f_semi, f_mono, f_icon, f_btn, f_foot, f_icon_s, f_tab, f_win, f_fbtn, f_ficon] { DeleteObject(f as HGDIOBJ); }
     SelectObject(mem, old_bmp);
     DeleteObject(bmp as HGDIOBJ);
     DeleteDC(mem);
@@ -3865,7 +4020,70 @@ unsafe fn show_process_menu(hwnd: HWND, pid: u32, name: String) {
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        WM_NCACTIVATE => 1,
+        WM_NCCALCSIZE => {
+            if wparam != 0 {
+                // Borderless custom titlebar; keep DWM rounded corners/shadow and inset when maximized.
+                if IsZoomed(hwnd) != 0 {
+                    let params = lparam as *mut NCCALCSIZE_PARAMS;
+                    if !params.is_null() {
+                        let pad = GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                        (*params).rgrc[0].left += pad;
+                        (*params).rgrc[0].top += pad;
+                        (*params).rgrc[0].right -= pad;
+                        (*params).rgrc[0].bottom -= pad;
+                    }
+                }
+                0
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        WM_NCHITTEST => {
+            let mut wr: RECT = std::mem::zeroed();
+            GetWindowRect(hwnd, &mut wr);
+            let sx = (lparam & 0xFFFF) as i16 as i32;
+            let sy = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            let lx = sx - wr.left;
+            let ly = sy - wr.top;
+            let w = wr.right - wr.left;
+            let h = wr.bottom - wr.top;
+            let b = 6;
+            if IsZoomed(hwnd) == 0 {
+                let left = lx < b;
+                let right = lx >= w - b;
+                let top = ly < b;
+                let bot = ly >= h - b;
+                if top && left { return HTTOPLEFT as LRESULT; }
+                if top && right { return HTTOPRIGHT as LRESULT; }
+                if bot && left { return HTBOTTOMLEFT as LRESULT; }
+                if bot && right { return HTBOTTOMRIGHT as LRESULT; }
+                if left { return HTLEFT as LRESULT; }
+                if right { return HTRIGHT as LRESULT; }
+                if top { return HTTOP as LRESULT; }
+                if bot { return HTBOTTOM as LRESULT; }
+            }
+            if ly >= 0 && ly < TITLE_H {
+                let tr = title_rects(w);
+                if !pt_in(&tr.tabs, lx, ly) && !pt_in(&tr.min, lx, ly) && !pt_in(&tr.max, lx, ly) && !pt_in(&tr.close, lx, ly) {
+                    return HTCAPTION as LRESULT;
+                }
+            }
+            HTCLIENT as LRESULT
+        }
+        WM_GETMINMAXINFO => {
+            let mmi = lparam as *mut MINMAXINFO;
+            if !mmi.is_null() {
+                (*mmi).ptMinTrackSize.x = 860;
+                (*mmi).ptMinTrackSize.y = 480;
+            }
+            0
+        }
         WM_CREATE => {
+            APP_ICON.with(|i| {
+                let mut i = i.borrow_mut();
+                if i.is_null() { *i = make_ferrum_icon(20); }
+            });
             apply_theme(hwnd);
             let cpu = read_cpu_name();
             let gpu = read_gpu_name();
@@ -4004,6 +4222,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let h = hit_test(rc.right, rc.bottom, x, y);
             let view = DATA.with(|d| d.borrow().view);
             match h {
+                HIT_WIN_MIN => { ShowWindow(hwnd, SW_MINIMIZE); }
+                HIT_WIN_MAX => {
+                    if IsZoomed(hwnd) != 0 { ShowWindow(hwnd, SW_RESTORE); } else { ShowWindow(hwnd, SW_MAXIMIZE); }
+                }
+                HIT_WIN_CLOSE => { PostMessageW(hwnd, WM_CLOSE, 0, 0); }
                 HIT_BACK => { DATA.with(|d| d.borrow_mut().view = ViewMode::Processes); InvalidateRect(hwnd, null_mut(), FALSE); }
                 HIT_PIN => {
                     let top = DATA.with(|d| { let mut d = d.borrow_mut(); d.always_on_top = !d.always_on_top; d.always_on_top });
@@ -4406,10 +4629,12 @@ fn main() {
         let hwnd = CreateWindowExW(
             0, cls.as_ptr(), wide("Ferrum Tasks").as_ptr(),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-            CW_USEDEFAULT, CW_USEDEFAULT, 940, 600,
+            CW_USEDEFAULT, CW_USEDEFAULT, 980, 660,
             null_mut(), null_mut(), hinst, null_mut(),
         );
         if hwnd.is_null() { return; }
+        // Trigger WM_NCCALCSIZE immediately so Windows never draws a duplicate native titlebar.
+        SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
         let prefs = load_prefs();
         if let Some((x, y, pw, ph)) = prefs.rect {
             SetWindowPos(hwnd, null_mut(), x, y, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
