@@ -471,15 +471,15 @@ fn compute_layout(width: i32, scale: f64, show_bright: bool, show_volume: bool) 
         };
         tile_labels[i] = RECT {
             left: left - px(4),
-            top: top + tile_h + px(1),
+            top: top + tile_h + px(4),
             right: left + tile_w + px(4),
-            bottom: top + tile_h + px(17),
+            bottom: top + tile_h + px(20),
         };
         tile_sub[i] = RECT {
             left: left - px(4),
-            top: top + tile_h + px(16),
+            top: top + tile_h + px(20),
             right: left + tile_w + px(4),
-            bottom: top + tile_h + label_h,
+            bottom: top + tile_h + px(36),
         };
     }
 
@@ -1819,7 +1819,27 @@ unsafe fn make_font(pt: i32, dpi: i32, weight: i32, face: &str) -> HFONT {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        6, // CLEARTYPE_NATURAL_QUALITY
+        4, // ANTIALIASED_QUALITY — crisp grayscale AA with zero RGB fringing on dark obsidian
+        DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
+        face_w.as_ptr(),
+    )
+}
+
+unsafe fn make_icon_font(px_h: i32) -> HFONT {
+    let face_w = wide("Segoe Fluent Icons");
+    CreateFontW(
+        -px_h,
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET as u32,
+        OUT_DEFAULT_PRECIS as u32,
+        CLIP_DEFAULT_PRECIS as u32,
+        4, // ANTIALIASED_QUALITY
         DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
         face_w.as_ptr(),
     )
@@ -1907,21 +1927,20 @@ unsafe fn draw_slider(
     if value > 0.005 {
         let fill_r = (knob_x.round() as i32).max(track_r.left + px(4));
         let fw = (fill_r - track_r.left).max(1);
-        // Smooth Periwinkle Blue (#6AA8FF) -> Prism Violet (#9E7BFF) gradient track
-        let steps = 16i32;
-        for s in 0..steps {
-            let x0 = track_r.left + (fw * s) / steps;
-            let x1 = track_r.left + (fw * (s + 1)) / steps + 1;
-            let t = s as f32 / (steps - 1).max(1) as f32;
+        // Silky-smooth per-pixel-column Periwinkle Blue (#6AA8FF) -> Prism Violet (#9E7BFF) gradient
+        let r_cap = (track_h / 2).max(1) as f32;
+        let cy_f = (track_r.top + track_r.bottom) as f32 * 0.5;
+        for x in track_r.left..fill_r {
+            let t = (x - track_r.left) as f32 / fw as f32;
             let col = mix(rgb(106, 168, 255), rgb(158, 123, 255), t);
-            let seg = RECT {
-                left: x0,
-                top: track_r.top,
-                right: x1.min(fill_r),
-                bottom: track_r.bottom,
-            };
-            if seg.right > seg.left {
-                canvas.blend_round_rect(&seg, if s == 0 || s == steps - 1 { track_rad } else { 0 }, col, 1.0);
+            let dx_l = (track_r.left as f32 + r_cap) - (x as f32 + 0.5);
+            let dx_r = (x as f32 + 0.5) - (fill_r as f32 - r_cap);
+            let dx = dx_l.max(dx_r).max(0.0);
+            let max_dy = (r_cap * r_cap - dx * dx).max(0.0).sqrt();
+            let y0 = (cy_f - max_dy).round() as i32;
+            let y1 = (cy_f + max_dy).round() as i32;
+            if y1 > y0 {
+                canvas.blend_vline(x, y0, y1, col, 1.0);
             }
         }
     }
@@ -2011,9 +2030,12 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let th = crate::theme::current();
     let accent = th.accent;
 
-    let label_font = make_font(9, dpi, 400, "Segoe UI Variable Text");
-    let semi_font = make_font(9, dpi, 600, "Segoe UI Variable Text");
-    let title_font = make_font(10, dpi, 600, "Segoe UI Variable Display");
+    let label_font = make_font(9, dpi, 400, "Segoe UI Variable Small");
+    let semi_font = make_font(9, dpi, 500, "Segoe UI Variable Text");
+    let title_font = make_font(9, dpi, 600, "Segoe UI Variable Display");
+    let icon_font = make_icon_font(px(17));
+    let chev_font = make_icon_font(px(12));
+    let sm_icon_font = make_icon_font(px(13));
 
     let is_lumina = st.island_mode;
     if is_lumina {
@@ -2043,29 +2065,29 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         DeleteObject(title_font as HGDIOBJ);
         DeleteObject(semi_font as HGDIOBJ);
         DeleteObject(label_font as HGDIOBJ);
+        DeleteObject(icon_font as HGDIOBJ);
+        DeleteObject(chev_font as HGDIOBJ);
+        DeleteObject(sm_icon_font as HGDIOBJ);
         EndPaint(hwnd, &ps);
         return;
     }
 
-    // Header strip: 4-diamond accent mark + "QUICK SETTINGS" + right battery pill
+    // Header strip: crisp Fluent sparkle mark + "QUICK SETTINGS" + right battery pill with icon
     {
-        let hy = px(26);
-        let hx = px(24);
-        // 4 tiny diamond facets in Electric Cyan + Prism Violet
-        for (dx, dy, col) in [
-            (0, -4, rgb(104, 232, 250)),
-            (4, 0, rgb(106, 168, 255)),
-            (0, 4, rgb(158, 123, 255)),
-            (-4, 0, rgb(106, 168, 255)),
-        ] {
-            let dr = RECT {
-                left: hx + px(dx) - px(2),
-                top: hy + px(dy) - px(2),
-                right: hx + px(dx) + px(2),
-                bottom: hy + px(dy) + px(2),
-            };
-            canvas.blend_round_rect(&dr, px(1), col, 0.95);
-        }
+        let mut mark_r = RECT {
+            left: px(18),
+            top: px(12),
+            right: px(36),
+            bottom: px(40),
+        };
+        draw_text_flags(
+            dc,
+            "\u{E734}",
+            &mut mark_r,
+            sm_icon_font,
+            rgb(158, 123, 255),
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+        );
         let mut htr = RECT {
             left: px(38),
             top: px(12),
@@ -2084,27 +2106,46 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             if st.quick.battery_charging {
                 format!("{}% · Charging", st.quick.battery_percent)
             } else {
-                format!("{}% · Battery", st.quick.battery_percent)
+                format!("{}%", st.quick.battery_percent)
             }
         } else {
             "AC Power".to_string()
         };
         let pill_r = RECT {
-            left: width - px(124),
+            left: width - px(122),
             top: px(14),
             right: width - px(20),
             bottom: px(38),
         };
         canvas.blend_round_rect(&pill_r, px(7), rgb(43, 46, 54), 1.0);
         canvas.stroke_round_rect_aa(&pill_r, px(7), rgb(255, 255, 255), 0.14);
-        let mut btr = pill_r;
+        let mut bir = RECT {
+            left: pill_r.left + px(8),
+            top: pill_r.top,
+            right: pill_r.left + px(24),
+            bottom: pill_r.bottom,
+        };
+        draw_text_flags(
+            dc,
+            "\u{E83F}",
+            &mut bir,
+            sm_icon_font,
+            rgb(208, 214, 226),
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+        );
+        let mut btr = RECT {
+            left: pill_r.left + px(26),
+            top: pill_r.top,
+            right: pill_r.right - px(6),
+            bottom: pill_r.bottom,
+        };
         draw_text_flags(
             dc,
             &bat_txt,
             &mut btr,
             label_font,
             rgb(208, 214, 226),
-            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT,
         );
     }
     DeleteObject(title_font as HGDIOBJ);
@@ -2272,7 +2313,15 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         } else {
             th.text
         };
-        let cy = (rect.top + rect.bottom) / 2;
+        let fluent_glyph = match i {
+            0 => if st.quick.wifi_available { "\u{E701}" } else { "\u{E839}" },
+            1 => "\u{E702}",
+            2 => "\u{E709}",
+            3 => "\u{EC0A}",
+            4 => "\u{E706}",
+            _ => "\u{E776}",
+        };
+        let _ = glyph_id;
         if is_split {
             let mid = (rect.left + rect.right) / 2;
             canvas.blend_vline(
@@ -2282,11 +2331,13 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 if active { rgb(0, 0, 0) } else { rgb(255, 255, 255) },
                 if active { 0.16 } else { 0.08 },
             );
-            glyphs::paint(&mut canvas, glyph_id, (rect.left + mid) / 2, cy, px(16), fg);
-            glyphs::paint(&mut canvas, glyphs::CHEVRON_RIGHT, (mid + rect.right) / 2, cy, px(12), fg);
+            let mut lr = RECT { right: mid, ..rect };
+            let mut rr = RECT { left: mid, ..rect };
+            draw_text_flags(dc, fluent_glyph, &mut lr, icon_font, fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            draw_text_flags(dc, "\u{E76C}", &mut rr, chev_font, fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
         } else {
-            let cx = (rect.left + rect.right) / 2;
-            glyphs::paint(&mut canvas, glyph_id, cx, cy, px(18), fg);
+            let mut cr = rect;
+            draw_text_flags(dc, fluent_glyph, &mut cr, icon_font, fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
         }
 
         let mut lr = lay.tile_labels[i];
@@ -2367,16 +2418,26 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         if th.light { 0.14 } else { 0.07 },
     );
 
-    // Footer: live network status on left + Frosted Slate "All settings [gear]" pill on right.
-    let status = if st.wifi {
-        "Wi-Fi  ·  Connected".to_string()
+    // Footer: Fluent network icon + live status on left + Frosted Slate "All settings [gear]" pill on right.
+    let (net_ic, status) = if st.wifi {
+        ("\u{E701}", "Wi-Fi  ·  Connected")
     } else {
-        "Ethernet  ·  Connected".to_string()
+        ("\u{E839}", "Ethernet  ·  Connected")
     };
-    let mut tr = lay.footer_text;
+    let mut nir = RECT {
+        left: lay.footer_text.left,
+        top: lay.footer_text.top,
+        right: lay.footer_text.left + px(20),
+        bottom: lay.footer_text.bottom,
+    };
+    draw_text_flags(dc, net_ic, &mut nir, sm_icon_font, rgb(188, 198, 214), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+    let mut tr = RECT {
+        left: lay.footer_text.left + px(24),
+        ..lay.footer_text
+    };
     draw_text_flags(
         dc,
-        &status,
+        status,
         &mut tr,
         label_font,
         rgb(196, 204, 218),
@@ -2396,14 +2457,8 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         1.0,
     );
     canvas.stroke_round_rect_aa(&pill_all, px(8), rgb(255, 255, 255), if gear_hover { 0.28 } else { 0.16 });
-    glyphs::paint(
-        &mut canvas,
-        glyphs::GEAR,
-        (lay.settings.left + lay.settings.right) / 2,
-        (lay.settings.top + lay.settings.bottom) / 2,
-        px(16),
-        rgb(240, 244, 252),
-    );
+    let mut gr = lay.settings;
+    draw_text_flags(dc, "\u{E713}", &mut gr, sm_icon_font, rgb(240, 244, 252), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     let mut sr = lay.settings_label;
     draw_text_flags(
         dc,
@@ -2423,6 +2478,9 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
 
     DeleteObject(semi_font as HGDIOBJ);
     DeleteObject(label_font as HGDIOBJ);
+    DeleteObject(icon_font as HGDIOBJ);
+    DeleteObject(chev_font as HGDIOBJ);
+    DeleteObject(sm_icon_font as HGDIOBJ);
     EndPaint(hwnd, &ps);
 }
 
