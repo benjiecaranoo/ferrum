@@ -12,11 +12,11 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const ROW_H: i32 = 34;
-const SEP_H: i32 = 9;
-const PAD: i32 = 6;
-const MIN_W: i32 = 220;
-const MAX_W: i32 = 340;
+const ROW_H: i32 = 27;
+const SEP_H: i32 = 7;
+const PAD: i32 = 4;
+const MIN_W: i32 = 196;
+const MAX_W: i32 = 320;
 const TIMER_POLL: usize = 81;
 
 fn rgb(r: u8, g: u8, b: u8) -> u32 {
@@ -123,7 +123,7 @@ fn measure(items: &[MenuItem]) -> (i32, i32) {
             h += SEP_H;
         } else {
             h += ROW_H;
-            let est = 46 + it.label.len() as i32 * 7 + 20;
+            let est = 42 + it.label.len() as i32 * 6 + 18;
             if est > mw { mw = est; }
         }
     }
@@ -170,8 +170,8 @@ unsafe fn paint(hwnd: HWND) {
     let bbr = CreateSolidBrush(bg);
     FillRect(mem, &rc, bbr);
     DeleteObject(bbr as HGDIOBJ);
-    let f_ui = make_font(13, 400, "Segoe UI Variable Text");
-    let f_ic = make_font(13, 400, "Segoe Fluent Icons");
+    let f_ui = make_font(12, 400, "Segoe UI Variable Text");
+    let f_ic = make_font(12, 400, "Segoe Fluent Icons");
 
     MS.with(|st| {
         if let Some(ref s) = *st.borrow() {
@@ -198,14 +198,14 @@ unsafe fn paint(hwnd: HWND) {
                     let of = SelectObject(mem, f_ic as HGDIOBJ);
                     SetTextColor(mem, if it.disabled { dim } else if it.checked { acc } else { dim });
                     let ws = wide(g);
-                    let mut gr = RECT { left: row.left + 6, top: row.top, right: row.left + 32, bottom: row.bottom };
+                    let mut gr = RECT { left: row.left + 4, top: row.top, right: row.left + 28, bottom: row.bottom };
                     DrawTextW(mem, ws.as_ptr(), ws.len() as i32 - 1, &mut gr, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
                     SelectObject(mem, of);
                 }
                 let of = SelectObject(mem, f_ui as HGDIOBJ);
                 SetTextColor(mem, if it.disabled { dim } else { txt });
                 let ws = wide(&it.label);
-                let mut tr = RECT { left: row.left + 36, top: row.top, right: row.right - 12, bottom: row.bottom };
+                let mut tr = RECT { left: row.left + 32, top: row.top, right: row.right - 10, bottom: row.bottom };
                 DrawTextW(mem, ws.as_ptr(), ws.len() as i32 - 1, &mut tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
                 SelectObject(mem, of);
                 y += ROW_H;

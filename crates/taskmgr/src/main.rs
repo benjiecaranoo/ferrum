@@ -40,6 +40,11 @@ use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
     RegSetValueExW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_SZ,
 };
+use windows_sys::Win32::System::RemoteDesktop::{
+    WTSConnectQuery, WTSConnectState, WTSConnected, WTSDisconnected, WTSDomainName, WTSDown,
+    WTSEnumerateSessionsW, WTSFreeMemory, WTSIdle, WTSInit, WTSListen, WTSQuerySessionInformationW,
+    WTSReset, WTSShadow, WTSUserName, WTS_SESSION_INFOW, WTSActive, WTS_CURRENT_SERVER_HANDLE,
+};
 use windows_sys::Win32::Security::{
     GetTokenInformation, LookupAccountSidW, TokenUser, TOKEN_QUERY, TOKEN_USER,
 };
@@ -100,8 +105,11 @@ const HIT_STARTUP_BTN: i32 = -7;
 const HIT_PIN: i32 = -8;
 const HIT_BOOST: i32 = -9;
 const HIT_SERVICES_BTN: i32 = -10;
+const HIT_USERS_BTN: i32 = -11;
+const HIT_DETAILS_BTN: i32 = -12;
+const HIT_TREE_BTN: i32 = -13;
 const HIT_CARD_BASE: i32 = -20; // -20..-24 for CPU, MEM, DISK, NET, GPU
-const HIT_COL_BASE: i32 = -30;  // -30..-36 for Name, Status, PID, CPU, Mem, User, Thr
+const HIT_COL_BASE: i32 = -30;  // -30..-37 for Name, Status, PID, CPU, Mem, User, Thr, Handles
 const HIT_PROMPT_OK: i32 = -40;
 const HIT_PROMPT_ADMIN: i32 = -41;
 const HIT_PROMPT_CANCEL: i32 = -42;
@@ -403,6 +411,8 @@ enum ViewMode {
     Perf(PerfKind),
     Startup,
     Services,
+    Users,
+    Details,
 }
 
 #[derive(Clone)]
@@ -414,6 +424,17 @@ struct ServiceRow {
     startup: u32,
 }
 
+#[derive(Clone)]
+struct UserRow {
+    name: String,
+    domain: String,
+    session: u32,
+    state: String,
+    procs: usize,
+    cpu_pct: f64,
+    ram_mb: f64,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SortCol {
     Name,
@@ -423,16 +444,21 @@ enum SortCol {
     Ram,
     User,
     Threads,
+    Handles,
 }
 
 struct ProcRow {
     pid: u32,
+    ppid: u32,
     name: String,
     ram_mb: f64,
     cpu_pct: f64,
     threads: u32,
+    handles: u32,
     user: String,
     status: u8,
+    depth: i32,
+    has_kids: bool,
 }
 
 struct PdhHandles {
@@ -515,6 +541,10 @@ struct AppData {
     user_cache: HashMap<u32, String>,
     services_all: Vec<ServiceRow>,
     services: Vec<ServiceRow>,
+    user_rows: Vec<UserRow>,
+    sel_user_session: u32,
+    tree_mode: bool,
+    collapsed: HashSet<u32>,
 }
 
 impl AppData {
@@ -585,6 +615,10 @@ thread_local! {
         user_cache: HashMap::new(),
         services_all: Vec::new(),
         services: Vec::new(),
+        user_rows: Vec::new(),
+        sel_user_session: 0,
+        tree_mode: false,
+        collapsed: HashSet::new(),
     });
 }
 
@@ -774,10 +808,10 @@ unsafe fn read_pdh() -> (f64, f64, f64, f64) {
     })
 }
 
-unsafe fn proc_stats(pid: u32) -> (f64, u64) {
+unsafe fn proc_stats(pid: u32, want_handles: bool) -> (f64, u64, u32) {
     let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if h.is_null() {
-        return (0.0, 0);
+        return (0.0, 0, 0);
     }
     let mut pmc: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
     pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
@@ -797,8 +831,14 @@ unsafe fn proc_stats(pid: u32) -> (f64, u64) {
     } else {
         0
     };
+    let handles = if want_handles {
+        let mut cnt: u32 = 0;
+        if GetProcessHandleCount(h, &mut cnt) != 0 { cnt } else { 0 }
+    } else {
+        0
+    };
     CloseHandle(h);
-    (ram, cpu)
+    (ram, cpu, handles)
 }
 
 unsafe fn proc_image_path(pid: u32) -> Option<PathBuf> {
@@ -1032,27 +1072,164 @@ unsafe fn sort_procs(rows: &mut [ProcRow], col: SortCol, desc: bool) {
             SortCol::Ram => a.ram_mb.partial_cmp(&b.ram_mb).unwrap_or(std::cmp::Ordering::Equal),
             SortCol::User => a.user.to_lowercase().cmp(&b.user.to_lowercase()),
             SortCol::Threads => a.threads.cmp(&b.threads),
+            SortCol::Handles => a.handles.cmp(&b.handles),
         };
         if desc { ord.reverse() } else { ord }
     });
 }
 
+fn walk_tree(
+    idx: usize,
+    depth: i32,
+    rows: &mut [ProcRow],
+    children: &HashMap<u32, Vec<usize>>,
+    collapsed: &HashSet<u32>,
+    visited: &mut [bool],
+    out: &mut Vec<(usize, i32)>,
+) {
+    visited[idx] = true;
+    let pid = rows[idx].pid;
+    let kids = children.get(&pid).cloned().unwrap_or_default();
+    let has_kids = kids.iter().any(|&k| !visited[k]);
+    rows[idx].has_kids = has_kids;
+    out.push((idx, depth));
+    if has_kids && !collapsed.contains(&pid) {
+        for k in kids {
+            if !visited[k] {
+                walk_tree(k, depth + 1, rows, children, collapsed, visited, out);
+            }
+        }
+    }
+}
+
+fn arrange_tree(rows: Vec<ProcRow>, collapsed: &HashSet<u32>) -> Vec<ProcRow> {
+    let n = rows.len();
+    if n == 0 { return rows; }
+    let mut pid_to_idx: HashMap<u32, usize> = HashMap::with_capacity(n);
+    for (i, p) in rows.iter().enumerate() {
+        pid_to_idx.insert(p.pid, i);
+    }
+    let mut children: HashMap<u32, Vec<usize>> = HashMap::new();
+    let mut is_child = vec![false; n];
+    for (i, p) in rows.iter().enumerate() {
+        if p.ppid != p.pid && p.ppid != 0 {
+            if let Some(&pi) = pid_to_idx.get(&p.ppid) {
+                if pi != i {
+                    children.entry(p.ppid).or_default().push(i);
+                    is_child[i] = true;
+                }
+            }
+        }
+    }
+    let mut rows = rows;
+    let mut visited = vec![false; n];
+    let mut order: Vec<(usize, i32)> = Vec::with_capacity(n);
+    for i in 0..n {
+        if !is_child[i] && !visited[i] {
+            walk_tree(i, 0, &mut rows, &children, collapsed, &mut visited, &mut order);
+        }
+    }
+    for i in 0..n {
+        if !visited[i] {
+            walk_tree(i, 0, &mut rows, &children, collapsed, &mut visited, &mut order);
+        }
+    }
+    let mut slots: Vec<Option<ProcRow>> = rows.into_iter().map(Some).collect();
+    let mut out = Vec::with_capacity(order.len());
+    for (idx, depth) in order {
+        if let Some(mut p) = slots[idx].take() {
+            p.depth = depth;
+            out.push(p);
+        }
+    }
+    out
+}
+
+unsafe fn load_user_rows(stats: &HashMap<String, (usize, f64, f64)>) -> Vec<UserRow> {
+    let mut rows: Vec<UserRow> = Vec::new();
+    let mut ptr: *mut WTS_SESSION_INFOW = null_mut();
+    let mut count: u32 = 0;
+    if WTSEnumerateSessionsW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &mut ptr, &mut count) != 0 && !ptr.is_null() {
+        let sessions = std::slice::from_raw_parts(ptr, count as usize);
+        for s in sessions {
+            let mut user_ptr: *mut u16 = null_mut();
+            let mut bytes: u32 = 0;
+            let mut user = String::new();
+            if WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, s.SessionId, WTSUserName, &mut user_ptr, &mut bytes) != 0 && !user_ptr.is_null() && bytes > 0 {
+                let n = (bytes as usize / 2).min(256);
+                user = String::from_utf16_lossy(std::slice::from_raw_parts(user_ptr, n)).trim_end_matches('\0').to_string();
+                WTSFreeMemory(user_ptr as *mut core::ffi::c_void);
+            }
+            if user.is_empty() { continue; }
+            let mut dom_ptr: *mut u16 = null_mut();
+            let mut dbytes: u32 = 0;
+            let mut domain = String::new();
+            if WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, s.SessionId, WTSDomainName, &mut dom_ptr, &mut dbytes) != 0 && !dom_ptr.is_null() && dbytes > 0 {
+                let n = (dbytes as usize / 2).min(256);
+                domain = String::from_utf16_lossy(std::slice::from_raw_parts(dom_ptr, n)).trim_end_matches('\0').to_string();
+                WTSFreeMemory(dom_ptr as *mut core::ffi::c_void);
+            }
+            let mut st_ptr: *mut u16 = null_mut();
+            let mut st_bytes: u32 = 0;
+            let mut state = String::from("Unknown");
+            if WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, s.SessionId, WTSConnectState, &mut st_ptr, &mut st_bytes) != 0 && !st_ptr.is_null() && st_bytes >= 4 {
+                let code = *(st_ptr as *const i32);
+                state = if code == WTSActive { "Active" }
+                    else if code == WTSConnected { "Connected" }
+                    else if code == WTSConnectQuery { "Connecting" }
+                    else if code == WTSShadow { "Shadow" }
+                    else if code == WTSDisconnected { "Disconnected" }
+                    else if code == WTSIdle { "Idle" }
+                    else if code == WTSListen { "Listening" }
+                    else if code == WTSReset { "Resetting" }
+                    else if code == WTSDown { "Down" }
+                    else if code == WTSInit { "Initializing" }
+                    else { "Unknown" }.to_string();
+                WTSFreeMemory(st_ptr as *mut core::ffi::c_void);
+            }
+            let (procs, cpu_pct, ram_mb) = stats.get(&user.to_lowercase()).copied().unwrap_or((0, 0.0, 0.0));
+            rows.push(UserRow { name: user, domain, session: s.SessionId, state, procs, cpu_pct, ram_mb });
+        }
+        WTSFreeMemory(ptr as *mut core::ffi::c_void);
+    }
+    if rows.is_empty() {
+        // Fallback: aggregate distinct process owners when WTS enumeration is unavailable.
+        let mut keys: Vec<(String, (usize, f64, f64))> = stats.iter()
+            .filter(|(k, _)| k.as_str() != "—" && k.as_str() != "system idle")
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
+        keys.sort_by(|a, b| b.1.2.partial_cmp(&a.1.2).unwrap_or(std::cmp::Ordering::Equal));
+        for (name, (procs, cpu_pct, ram_mb)) in keys {
+            rows.push(UserRow { name, domain: String::new(), session: 0, state: "Active".to_string(), procs, cpu_pct, ram_mb });
+        }
+    }
+    rows.sort_by(|a, b| {
+        let au = a.name.to_lowercase();
+        let bu = b.name.to_lowercase();
+        au.cmp(&bu).then_with(|| a.session.cmp(&b.session))
+    });
+    rows
+}
+
 unsafe fn refresh_data(hwnd: HWND) {
     let ticks = GetTickCount64();
     let now_wall = ticks * 10_000;
-    let (prev_times, prev_wall, filter, sort_col, sort_desc, cpus, susp_set, eco_set, mut users) = DATA.with(|d| {
+    let (prev_times, prev_wall, filter, sort_col, sort_desc, cpus, susp_set, eco_set, mut users, view, tree_mode, collapsed) = DATA.with(|d| {
         let d = d.borrow();
         (
             d.prev_times.clone(), d.prev_wall, d.filter.trim().to_lowercase(), d.sort_col, d.sort_desc,
             d.cpu_count as f64, d.suspended.clone(), d.efficiency.clone(), d.user_cache.clone(),
+            d.view, d.tree_mode, d.collapsed.clone(),
         )
     });
     let wall_delta = if prev_wall > 0 && now_wall > prev_wall { (now_wall - prev_wall) as f64 } else { 0.0 };
-    let svc_map = if DATA.with(|d| d.borrow().view == ViewMode::Services) { Some(service_status_map()) } else { None };
+    let svc_map = if view == ViewMode::Services { Some(service_status_map()) } else { None };
+    let want_handles = view == ViewMode::Details;
 
     let mut rows = Vec::with_capacity(256);
     let mut new_times = HashMap::with_capacity(256);
     let mut all_pids: HashSet<u32> = HashSet::with_capacity(256);
+    let mut user_stats: HashMap<String, (usize, f64, f64)> = HashMap::new();
     let mut cpu_sum = 0.0f64;
 
     let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -1064,7 +1241,8 @@ unsafe fn refresh_data(hwnd: HWND) {
                 let len = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(pe.szExeFile.len());
                 let name = String::from_utf16_lossy(&pe.szExeFile[..len]);
                 let pid = pe.th32ProcessID;
-                let (ram_mb, cpu_time) = proc_stats(pid);
+                let ppid = pe.th32ParentProcessID;
+                let (ram_mb, cpu_time, handles) = proc_stats(pid, want_handles);
                 new_times.insert(pid, cpu_time);
                 all_pids.insert(pid);
                 let cpu_pct = if wall_delta > 0.0 && pid > 0 {
@@ -1084,7 +1262,14 @@ unsafe fn refresh_data(hwnd: HWND) {
                         u
                     };
                     let status = if susp_set.contains(&pid) { 2 } else if eco_set.contains(&pid) { 1 } else { 0 };
-                    rows.push(ProcRow { pid, name, ram_mb, cpu_pct, threads: pe.cntThreads, user, status });
+                    let st = user_stats.entry(user.to_lowercase()).or_insert((0usize, 0.0, 0.0));
+                    st.0 += 1;
+                    st.1 += cpu_pct;
+                    st.2 += ram_mb;
+                    rows.push(ProcRow {
+                        pid, ppid, name, ram_mb, cpu_pct, threads: pe.cntThreads, handles, user, status,
+                        depth: 0, has_kids: false,
+                    });
                 }
                 if Process32NextW(snap, &mut pe) == 0 {
                     break;
@@ -1096,6 +1281,16 @@ unsafe fn refresh_data(hwnd: HWND) {
 
     users.retain(|pid, _| all_pids.contains(pid));
     sort_procs(&mut rows, sort_col, sort_desc);
+    let rows = if tree_mode && view == ViewMode::Processes {
+        arrange_tree(rows, &collapsed)
+    } else {
+        rows
+    };
+    let new_user_rows = if view == ViewMode::Users {
+        Some(load_user_rows(&user_stats))
+    } else {
+        None
+    };
 
     let mut ms: MEMORYSTATUSEX = std::mem::zeroed();
     ms.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
@@ -1125,6 +1320,14 @@ unsafe fn refresh_data(hwnd: HWND) {
             };
             upd(&mut d.services_all);
             upd(&mut d.services);
+        }
+        if let Some(ur) = new_user_rows {
+            d.user_rows = ur;
+        }
+        if d.view == ViewMode::Users {
+            if d.sel_user_session == 0 || !d.user_rows.iter().any(|u| u.session == d.sel_user_session) {
+                d.sel_user_session = d.user_rows.first().map(|u| u.session).unwrap_or(0);
+            }
         }
         d.prev_times = new_times;
         d.prev_wall = now_wall;
@@ -1227,22 +1430,51 @@ fn col_bounds(w: i32) -> (i32, i32, i32, i32, i32, i32) {
     (w - 530, w - 426, w - 360, w - 296, w - 202, w - 82)
 }
 
-fn footer_rects(w: i32, h: i32) -> (RECT, RECT, RECT, RECT, RECT, RECT, RECT, RECT) {
+struct FooterRects {
+    refresh: RECT,
+    sort: RECT,
+    startup: RECT,
+    services: RECT,
+    users: RECT,
+    details: RECT,
+    pin: RECT,
+    boost: RECT,
+    tree: RECT,
+    filter: RECT,
+    end: RECT,
+}
+
+fn footer_rects(w: i32, h: i32) -> FooterRects {
     let top = h - FOOTER_H + 8;
     let bot = h - 10;
-    let r_ref = RECT { left: 16, top, right: 82, bottom: bot };
-    let r_sort = RECT { left: 88, top, right: 184, bottom: bot };
-    let r_startup = RECT { left: 190, top, right: 260, bottom: bot };
-    let r_services = RECT { left: 266, top, right: 338, bottom: bot };
-    let r_pin = RECT { left: 344, top, right: 388, bottom: bot };
-    let r_boost = RECT { left: 394, top, right: 472, bottom: bot };
-    let r_end = RECT { left: w - 112, top, right: w - 16, bottom: bot };
-    let r_filter = RECT { left: 480, top, right: (w - 122).max(520), bottom: bot };
-    (r_ref, r_sort, r_startup, r_services, r_pin, r_boost, r_filter, r_end)
+    let mk = |left: i32, right: i32| RECT { left, top, right, bottom: bot };
+    FooterRects {
+        refresh: mk(16, 78),
+        sort: mk(84, 178),
+        startup: mk(184, 248),
+        services: mk(254, 324),
+        users: mk(330, 382),
+        details: mk(388, 452),
+        pin: mk(458, 500),
+        boost: mk(506, 584),
+        tree: mk(590, 638),
+        filter: mk(644, (w - 122).max(654)),
+        end: RECT { left: w - 112, top, right: w - 16, bottom: bot },
+    }
 }
 
 fn back_btn_rect() -> RECT {
     RECT { left: 28, top: HDR_H + 14, right: 146, bottom: HDR_H + 42 }
+}
+
+fn detail_col_bounds(w: i32) -> (i32, i32, i32, i32, i32, i32) {
+    // PID, User, CPU, Memory, Threads, Handles
+    (w - 530, w - 470, w - 316, w - 240, w - 154, w - 86)
+}
+
+fn user_col_bounds(w: i32) -> (i32, i32, i32, i32, i32) {
+    // Session, Status, Processes, CPU, Memory
+    (w - 424, w - 364, w - 252, w - 170, w - 84)
 }
 
 fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
@@ -1256,15 +1488,20 @@ fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
         return if pt_in(&back_btn_rect(), x, y) { HIT_BACK } else { HIT_NONE };
     }
 
-    let (r_ref, r_sort, r_startup, r_services, r_pin, r_boost, r_filter, r_end) = footer_rects(w, h);
-    if pt_in(&r_ref, x, y) { return HIT_REFRESH; }
-    if pt_in(&r_sort, x, y) { return HIT_SORT; }
-    if pt_in(&r_startup, x, y) { return HIT_STARTUP_BTN; }
-    if pt_in(&r_services, x, y) { return HIT_SERVICES_BTN; }
-    if pt_in(&r_pin, x, y) { return HIT_PIN; }
-    if pt_in(&r_boost, x, y) { return HIT_BOOST; }
-    if pt_in(&r_end, x, y) { return HIT_END; }
-    if pt_in(&r_filter, x, y) { return HIT_FILTER; }
+    let fr = footer_rects(w, h);
+    if pt_in(&fr.refresh, x, y) { return HIT_REFRESH; }
+    if pt_in(&fr.sort, x, y) { return HIT_SORT; }
+    if pt_in(&fr.startup, x, y) { return HIT_STARTUP_BTN; }
+    if pt_in(&fr.services, x, y) { return HIT_SERVICES_BTN; }
+    if pt_in(&fr.users, x, y) { return HIT_USERS_BTN; }
+    if pt_in(&fr.details, x, y) { return HIT_DETAILS_BTN; }
+    if pt_in(&fr.pin, x, y) { return HIT_PIN; }
+    if view == ViewMode::Processes && pt_in(&fr.tree, x, y) { return HIT_TREE_BTN; }
+    if view == ViewMode::Processes && pt_in(&fr.boost, x, y) { return HIT_BOOST; }
+    if matches!(view, ViewMode::Processes | ViewMode::Details | ViewMode::Services) && pt_in(&fr.filter, x, y) {
+        return HIT_FILTER;
+    }
+    if matches!(view, ViewMode::Processes | ViewMode::Details) && pt_in(&fr.end, x, y) { return HIT_END; }
 
     if view == ViewMode::Startup {
         let list_top = HDR_H + TBL_HDR_H;
@@ -1290,10 +1527,33 @@ fn hit_test(w: i32, h: i32, x: i32, y: i32) -> i32 {
         }
         return HIT_NONE;
     }
+    if view == ViewMode::Users {
+        let list_top = HDR_H + TBL_HDR_H;
+        let list_bot = h - FOOTER_H;
+        if x >= 16 && x < w - 16 && y >= list_top && y < list_bot {
+            let (scroll, len) = DATA.with(|d| { let d = d.borrow(); (d.scroll, d.user_rows.len() as i32) });
+            let idx = (y - list_top) / ROW_H + scroll;
+            if idx >= 0 && idx < len {
+                return idx;
+            }
+        }
+        return HIT_NONE;
+    }
 
     let th_top = HDR_H;
     let th_bot = HDR_H + TBL_HDR_H;
-    if y >= th_top && y < th_bot && x >= 16 && x < w - 16 {
+    if view == ViewMode::Details {
+        if y >= th_top && y < th_bot && x >= 16 && x < w - 16 {
+            let (col_pid, col_user, col_cpu, col_ram, col_thr, col_handles) = detail_col_bounds(w);
+            if x < col_pid { return HIT_COL_BASE; }
+            if x < col_user { return HIT_COL_BASE - 2; }
+            if x < col_cpu { return HIT_COL_BASE - 5; }
+            if x < col_ram { return HIT_COL_BASE - 3; }
+            if x < col_thr { return HIT_COL_BASE - 4; }
+            if x < col_handles { return HIT_COL_BASE - 6; }
+            return HIT_COL_BASE - 7;
+        }
+    } else if y >= th_top && y < th_bot && x >= 16 && x < w - 16 {
         let (col_status, col_pid, col_cpu, col_ram, col_user, col_thr) = col_bounds(w);
         if x < col_status { return HIT_COL_BASE; }
         if x < col_pid { return HIT_COL_BASE - 1; }
@@ -1717,6 +1977,23 @@ fn paint_table_glass(panel: &RECT, rows_top: i32, list_bot: i32, base: u32) {
     }
 }
 
+unsafe fn paint_filter(dc: HDC, r: &RECT, d: &AppData, pal: Palette, f_body: HFONT, f_icon: HFONT, placeholder: &str) {
+    let filter_fill = if pal.dark { rgb(24, 38, 52) } else { pal.card };
+    let filter_border = if d.filter_focused { pal.accent } else if pal.dark { rgb(56, 74, 98) } else { pal.border };
+    aa_grad_v(dc, r, 9, filter_fill, filter_fill, Some(filter_border));
+    let f_owned;
+    let f_txt = if d.filter.is_empty() {
+        if d.filter_focused { "|" } else { placeholder }
+    } else if d.filter_focused {
+        f_owned = format!("{}|", d.filter);
+        &f_owned
+    } else {
+        &d.filter
+    };
+    draw_text(dc, f_txt, &RECT { left: r.left + 12, top: r.top, right: r.right - 32, bottom: r.bottom }, f_body, if d.filter.is_empty() && !d.filter_focused { pal.dim } else { pal.text }, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+    draw_text(dc, "\u{E721}", &RECT { left: r.right - 30, top: r.top, right: r.right - 8, bottom: r.bottom }, f_icon, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+}
+
 unsafe fn paint(hwnd: HWND) {
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
     let hdc = BeginPaint(hwnd, &mut ps);
@@ -1934,12 +2211,14 @@ unsafe fn paint(hwnd: HWND) {
                     draw_text(mem, if it.enabled { "Enabled" } else { "Disabled" }, &RECT { left: w - 104, top, right: w - 26, bottom: bot }, f_semi, if it.enabled { pal.ok } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
                 }
 
-                let (r_ref, r_sort, r_startup, r_services, r_pin, _r_boost, _r_filter, _r_end) = footer_rects(w, h);
-                ferrum_btn(mem, &r_ref, "Refresh", f_semi, pal, d.hover == HIT_REFRESH, false);
-                ferrum_btn(mem, &r_sort, "Processes", f_semi, pal, d.hover == HIT_SORT, false);
-                ferrum_btn(mem, &r_startup, "Startup", f_semi, pal, false, true);
-                ferrum_btn(mem, &r_services, "Services", f_semi, pal, d.hover == HIT_SERVICES_BTN, false);
-                ferrum_btn(mem, &r_pin, "Pin", f_semi, pal, d.hover == HIT_PIN, d.always_on_top);
+                let fr = footer_rects(w, h);
+                ferrum_btn(mem, &fr.refresh, "Refresh", f_semi, pal, d.hover == HIT_REFRESH, false);
+                ferrum_btn(mem, &fr.sort, "Processes", f_semi, pal, d.hover == HIT_SORT, false);
+                ferrum_btn(mem, &fr.startup, "Startup", f_semi, pal, false, true);
+                ferrum_btn(mem, &fr.services, "Services", f_semi, pal, d.hover == HIT_SERVICES_BTN, false);
+                ferrum_btn(mem, &fr.users, "Users", f_semi, pal, d.hover == HIT_USERS_BTN, false);
+                ferrum_btn(mem, &fr.details, "Details", f_semi, pal, d.hover == HIT_DETAILS_BTN, false);
+                ferrum_btn(mem, &fr.pin, "Pin", f_semi, pal, d.hover == HIT_PIN, d.always_on_top);
             }
             ViewMode::Services => {
                 let th_top = HDR_H;
@@ -2024,21 +2303,233 @@ unsafe fn paint(hwnd: HWND) {
                     round_rect_fill(mem, &RECT { left: w - 22, top: thumb_y, right: w - 18, bottom: thumb_y + thumb_h }, 2, pal.bar_bg, None);
                 }
 
-                let (r_ref, r_sort, r_startup, r_services, r_pin, _r_boost, r_filter, _r_end) = footer_rects(w, h);
-                ferrum_btn(mem, &r_ref, "Refresh", f_semi, pal, d.hover == HIT_REFRESH, false);
-                ferrum_btn(mem, &r_sort, "Processes", f_semi, pal, d.hover == HIT_SORT, false);
-                ferrum_btn(mem, &r_startup, "Startup", f_semi, pal, d.hover == HIT_STARTUP_BTN, false);
-                ferrum_btn(mem, &r_services, "Services", f_semi, pal, false, true);
-                ferrum_btn(mem, &r_pin, "Pin", f_semi, pal, d.hover == HIT_PIN, d.always_on_top);
-                let filter_fill = if pal.dark { rgb(24, 38, 52) } else { pal.card };
-                let filter_border = if d.filter_focused { pal.accent } else if pal.dark { rgb(56, 74, 98) } else { pal.border };
-                aa_grad_v(mem, &r_filter, 9, filter_fill, filter_fill, Some(filter_border));
-                let f_owned;
-                let f_txt = if d.filter.is_empty() {
-                    if d.filter_focused { "|" } else { "Filter services…" }
-                } else if d.filter_focused { f_owned = format!("{}|", d.filter); &f_owned } else { &d.filter };
-                draw_text(mem, f_txt, &RECT { left: r_filter.left + 12, top: r_filter.top, right: r_filter.right - 32, bottom: r_filter.bottom }, f_body, if d.filter.is_empty() && !d.filter_focused { pal.dim } else { pal.text }, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-                draw_text(mem, "\u{E721}", &RECT { left: r_filter.right - 30, top: r_filter.top, right: r_filter.right - 8, bottom: r_filter.bottom }, f_icon, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                let fr = footer_rects(w, h);
+                ferrum_btn(mem, &fr.refresh, "Refresh", f_semi, pal, d.hover == HIT_REFRESH, false);
+                ferrum_btn(mem, &fr.sort, "Processes", f_semi, pal, d.hover == HIT_SORT, false);
+                ferrum_btn(mem, &fr.startup, "Startup", f_semi, pal, d.hover == HIT_STARTUP_BTN, false);
+                ferrum_btn(mem, &fr.services, "Services", f_semi, pal, false, true);
+                ferrum_btn(mem, &fr.users, "Users", f_semi, pal, d.hover == HIT_USERS_BTN, false);
+                ferrum_btn(mem, &fr.details, "Details", f_semi, pal, d.hover == HIT_DETAILS_BTN, false);
+                ferrum_btn(mem, &fr.pin, "Pin", f_semi, pal, d.hover == HIT_PIN, d.always_on_top);
+                paint_filter(mem, &fr.filter, &d, pal, f_body, f_icon, "Filter services…");
+            }
+            ViewMode::Users => {
+                let th_top = HDR_H;
+                let list_top = HDR_H + TBL_HDR_H;
+                let list_bot = h - FOOTER_H;
+                let panel = RECT { left: 16, top: th_top, right: w - 16, bottom: list_bot };
+                let panel_top = if pal.dark { rgb(35, 49, 65) } else { blend(pal.accent, pal.card, 0.02) };
+                let panel_border = if pal.dark { rgb(55, 73, 96) } else { pal.border };
+                if pal.dark {
+                    let base = rgb(31, 46, 62);
+                    round_rect_fill(mem, &panel, 12, base, Some(panel_border));
+                    paint_table_glass(&panel, th_top + TBL_HDR_H, list_bot, base);
+                } else {
+                    round_grad_v(mem, &panel, 12, panel_top, pal.card, Some(panel_border));
+                }
+                fill_clip_round(
+                    mem, &panel, 12,
+                    &RECT { left: panel.left, top: panel.top, right: panel.right, bottom: th_top + TBL_HDR_H },
+                    if pal.dark { rgb(33, 47, 63) } else { pal.row_alt },
+                );
+                fill_clip_round(
+                    mem, &panel, 12,
+                    &RECT { left: panel.left, top: th_top + TBL_HDR_H - 1, right: panel.right, bottom: th_top + TBL_HDR_H },
+                    if pal.dark { rgb(55, 73, 96) } else { pal.grid },
+                );
+                let (col_session, col_status, col_procs, col_cpu, col_ram) = user_col_bounds(w);
+                draw_text(mem, "User", &RECT { left: 28, top: th_top, right: col_session - 8, bottom: th_top + TBL_HDR_H }, f_title, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                draw_text(mem, "Session", &RECT { left: col_session, top: th_top, right: col_status - 8, bottom: th_top + TBL_HDR_H }, f_title, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                draw_text(mem, "Status", &RECT { left: col_status, top: th_top, right: col_procs - 8, bottom: th_top + TBL_HDR_H }, f_title, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                draw_text(mem, "Processes", &RECT { left: col_procs, top: th_top, right: col_cpu - 8, bottom: th_top + TBL_HDR_H }, f_title, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                draw_text(mem, "CPU", &RECT { left: col_cpu, top: th_top, right: col_ram - 8, bottom: th_top + TBL_HDR_H }, f_title, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                draw_text(mem, "Memory", &RECT { left: col_ram, top: th_top, right: w - 24, bottom: th_top + TBL_HDR_H }, f_title, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+
+                let vis = ((list_bot - list_top) / ROW_H).max(1) as usize;
+                if d.user_rows.is_empty() {
+                    draw_text(mem, "No active user sessions.", &RECT { left: 16, top: list_top, right: w - 16, bottom: list_bot }, f_body, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                }
+                for (slot, (idx, u)) in d.user_rows.iter().enumerate().skip(d.scroll.max(0) as usize).take(vis).enumerate() {
+                    let top = list_top + slot as i32 * ROW_H + 1;
+                    let bot = top + ROW_H - 2;
+                    let is_hov = d.hover == idx as i32;
+                    let is_sel = u.session == d.sel_user_session;
+                    let r_row = RECT { left: panel.left + 8, top, right: panel.right - 8, bottom: bot };
+                    if slot > 0 {
+                        let div_col = if pal.dark { rgb(42, 58, 78) } else { pal.grid };
+                        round_rect_fill(mem, &RECT { left: panel.left + 8, top: top - 1, right: panel.right - 8, bottom: top }, 0, div_col, None);
+                    }
+                    if is_sel {
+                        let lc = pal.row_sel;
+                        let rc = blend(pal.accent, pal.row_sel, 0.12);
+                        let bc = blend(pal.dim, pal.row_sel, 0.28);
+                        round_grad_h(mem, &r_row, 8, lc, rc, Some(bc));
+                    } else if is_hov {
+                        round_rect_fill(mem, &r_row, 8, pal.row_hov, None);
+                    } else if !pal.dark && slot % 2 == 1 {
+                        round_rect_fill(mem, &r_row, 8, pal.row_alt, None);
+                    }
+                    let disp = if u.domain.is_empty() { u.name.clone() } else { format!("{}\\{}", u.domain, u.name) };
+                    draw_text(mem, &disp, &RECT { left: 28, top, right: col_session - 8, bottom: bot }, if is_sel { f_semi } else { f_body }, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+                    draw_text(mem, &u.session.to_string(), &RECT { left: col_session, top, right: col_status - 8, bottom: bot }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                    let (lbl, fg, base, bbase) = match u.state.as_str() {
+                        "Active" => {
+                            if pal.dark { ("Active", rgb(134, 239, 172), rgb(74, 222, 128), rgb(74, 222, 128)) }
+                            else { ("Active", rgb(21, 128, 61), rgb(34, 197, 94), rgb(22, 163, 74)) }
+                        }
+                        "Connected" => {
+                            if pal.dark { ("Connected", rgb(125, 211, 252), rgb(56, 189, 248), rgb(56, 189, 248)) }
+                            else { ("Connected", rgb(3, 105, 161), rgb(56, 189, 248), rgb(2, 132, 199)) }
+                        }
+                        "Disconnected" | "Idle" => {
+                            let l = u.state.as_str();
+                            if pal.dark { (l, rgb(253, 186, 116), rgb(251, 146, 60), rgb(251, 146, 60)) }
+                            else { (l, rgb(161, 98, 7), rgb(251, 191, 36), rgb(217, 119, 6)) }
+                        }
+                        _ => (u.state.as_str(), pal.dim, pal.dim, pal.dim),
+                    };
+                    let tw = text_width(mem, f_title, lbl);
+                    let pw = (tw + 16).min(col_procs - 8 - col_status);
+                    let pill = RECT { left: col_status, top: top + 5, right: col_status + pw, bottom: bot - 5 };
+                    let fill = blend(base, pal.card, if pal.dark { 0.20 } else { 0.16 });
+                    let bd = blend(bbase, pal.card, 0.55);
+                    aa_grad_v(mem, &pill, 7, fill, fill, Some(bd));
+                    draw_text(mem, lbl, &pill, f_title, fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                    draw_text(mem, &u.procs.to_string(), &RECT { left: col_procs, top, right: col_cpu - 8, bottom: bot }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                    draw_text(mem, &format!("{:.1}%", u.cpu_pct), &RECT { left: col_cpu, top, right: col_ram - 8, bottom: bot }, f_mono, if u.cpu_pct >= 5.0 { if pal.dark { pal.cpu } else { pal.accent } } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                    let mem_txt = if u.ram_mb >= 1024.0 { format!("{:.1} GB", u.ram_mb / 1024.0) } else { format!("{:.0} MB", u.ram_mb) };
+                    draw_text(mem, &mem_txt, &RECT { left: col_ram, top, right: w - 24, bottom: bot }, f_mono, pal.text, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                }
+                if d.user_rows.len() > vis {
+                    let track_h = (list_bot - list_top - 8).max(20);
+                    let thumb_h = ((vis as f32 / d.user_rows.len() as f32) * track_h as f32).round().max(24.0) as i32;
+                    let max_sc = (d.user_rows.len() - vis).max(1) as f32;
+                    let thumb_y = list_top + 4 + ((d.scroll as f32 / max_sc) * (track_h - thumb_h) as f32).round() as i32;
+                    round_rect_fill(mem, &RECT { left: w - 22, top: thumb_y, right: w - 18, bottom: thumb_y + thumb_h }, 2, pal.bar_bg, None);
+                }
+                let fr = footer_rects(w, h);
+                ferrum_btn(mem, &fr.refresh, "Refresh", f_semi, pal, d.hover == HIT_REFRESH, false);
+                ferrum_btn(mem, &fr.sort, "Processes", f_semi, pal, d.hover == HIT_SORT, false);
+                ferrum_btn(mem, &fr.startup, "Startup", f_semi, pal, d.hover == HIT_STARTUP_BTN, false);
+                ferrum_btn(mem, &fr.services, "Services", f_semi, pal, d.hover == HIT_SERVICES_BTN, false);
+                ferrum_btn(mem, &fr.users, "Users", f_semi, pal, false, true);
+                ferrum_btn(mem, &fr.details, "Details", f_semi, pal, d.hover == HIT_DETAILS_BTN, false);
+                ferrum_btn(mem, &fr.pin, "Pin", f_semi, pal, d.hover == HIT_PIN, d.always_on_top);
+            }
+            ViewMode::Details => {
+                let th_top = HDR_H;
+                let list_top = HDR_H + TBL_HDR_H;
+                let list_bot = h - FOOTER_H;
+                let panel = RECT { left: 16, top: th_top, right: w - 16, bottom: list_bot };
+                let panel_top = if pal.dark { rgb(35, 49, 65) } else { blend(pal.accent, pal.card, 0.02) };
+                let panel_border = if pal.dark { rgb(55, 73, 96) } else { pal.border };
+                if pal.dark {
+                    let base = rgb(31, 46, 62);
+                    round_rect_fill(mem, &panel, 12, base, Some(panel_border));
+                    paint_table_glass(&panel, th_top + TBL_HDR_H, list_bot, base);
+                } else {
+                    round_grad_v(mem, &panel, 12, panel_top, pal.card, Some(panel_border));
+                }
+                fill_clip_round(
+                    mem, &panel, 12,
+                    &RECT { left: panel.left, top: panel.top, right: panel.right, bottom: th_top + TBL_HDR_H },
+                    if pal.dark { rgb(33, 47, 63) } else { pal.row_alt },
+                );
+                fill_clip_round(
+                    mem, &panel, 12,
+                    &RECT { left: panel.left, top: th_top + TBL_HDR_H - 1, right: panel.right, bottom: th_top + TBL_HDR_H },
+                    if pal.dark { rgb(55, 73, 96) } else { pal.grid },
+                );
+                let (col_pid, col_user, col_cpu, col_ram, col_thr, col_handles) = detail_col_bounds(w);
+                let hdr_label = |label: &str, c: SortCol| -> String {
+                    if d.sort_col == c { format!("{} {}", label, if d.sort_desc { "▼" } else { "▲" }) } else { label.to_string() }
+                };
+                let hdr_base = if pal.dark { blend(pal.text, pal.dim, 0.35) } else { pal.dim };
+                let hcol = |c: SortCol, idx: i32| {
+                    if d.sort_col == c { pal.accent } else if d.hover == HIT_COL_BASE - idx { pal.text } else { hdr_base }
+                };
+                draw_text(mem, &hdr_label("Name", SortCol::Name), &RECT { left: 28, top: th_top, right: col_pid - 8, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Name, 0), DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                draw_text(mem, &hdr_label("PID", SortCol::Pid), &RECT { left: col_pid, top: th_top, right: col_user - 8, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Pid, 2), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                draw_text(mem, &hdr_label("User", SortCol::User), &RECT { left: col_user, top: th_top, right: col_cpu - 8, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::User, 5), DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                draw_text(mem, &hdr_label("CPU", SortCol::Cpu), &RECT { left: col_cpu, top: th_top, right: col_ram - 8, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Cpu, 3), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                draw_text(mem, &hdr_label("Memory", SortCol::Ram), &RECT { left: col_ram, top: th_top, right: col_thr - 8, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Ram, 4), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                draw_text(mem, &hdr_label("Threads", SortCol::Threads), &RECT { left: col_thr, top: th_top, right: col_handles - 8, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Threads, 6), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                draw_text(mem, &hdr_label("Handles", SortCol::Handles), &RECT { left: col_handles, top: th_top, right: w - 24, bottom: th_top + TBL_HDR_H }, f_title, hcol(SortCol::Handles, 7), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+
+                let vis = ((list_bot - list_top) / ROW_H).max(1) as usize;
+                if d.procs.is_empty() {
+                    draw_text(mem, "No matching processes.", &RECT { left: 16, top: list_top, right: w - 16, bottom: list_bot }, f_body, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                }
+                for (slot, (idx, p)) in d.procs.iter().enumerate().skip(d.scroll.max(0) as usize).take(vis).enumerate() {
+                    let top = list_top + slot as i32 * ROW_H + 1;
+                    let bot = top + ROW_H - 2;
+                    let is_sel = p.pid == d.selected_pid;
+                    let is_hov = d.hover == idx as i32;
+                    let r_row = RECT { left: panel.left + 8, top, right: panel.right - 8, bottom: bot };
+                    if slot > 0 {
+                        let div_col = if pal.dark { rgb(42, 58, 78) } else { pal.grid };
+                        round_rect_fill(mem, &RECT { left: panel.left + 8, top: top - 1, right: panel.right - 8, bottom: top }, 0, div_col, None);
+                    }
+                    if is_sel {
+                        let lc = pal.row_sel;
+                        let rc = blend(pal.accent, pal.row_sel, 0.12);
+                        let bc = blend(pal.dim, pal.row_sel, 0.28);
+                        round_grad_h(mem, &r_row, 8, lc, rc, Some(bc));
+                    } else if is_hov {
+                        round_rect_fill(mem, &r_row, 8, pal.row_hov, None);
+                    } else if !pal.dark && slot % 2 == 1 {
+                        round_rect_fill(mem, &r_row, 8, pal.row_alt, None);
+                    }
+                    let iy = top + (bot - top - 16) / 2;
+                    if let Some(ic) = proc_small_icon(&p.name, p.pid) {
+                        DrawIconEx(mem, 28, iy, ic, 16, 16, 0, null_mut(), DI_NORMAL);
+                    } else {
+                        draw_text(mem, "\u{E756}", &RECT { left: 28, top, right: 44, bottom: bot }, f_icon, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                    }
+                    draw_text(mem, &p.name, &RECT { left: 50, top, right: col_pid - 8, bottom: bot }, if is_sel { f_semi } else { f_body }, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+                    draw_text(mem, &format!("{}", p.pid), &RECT { left: col_pid, top, right: col_user - 8, bottom: bot }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                    draw_text(mem, &p.user, &RECT { left: col_user, top, right: col_cpu - 8, bottom: bot }, f_body, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+                    draw_text(mem, &format!("{:.1}%", p.cpu_pct), &RECT { left: col_cpu, top, right: col_ram - 8, bottom: bot }, f_mono, if p.cpu_pct >= 5.0 { if pal.dark { pal.cpu } else { pal.accent } } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                    draw_text(mem, &format!("{:.1} MB", p.ram_mb), &RECT { left: col_ram, top, right: col_thr - 8, bottom: bot }, f_mono, pal.text, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                    draw_text(mem, &format!("{}", p.threads), &RECT { left: col_thr, top, right: col_handles - 8, bottom: bot }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                    let hand_txt = if p.handles > 0 { p.handles.to_string() } else { "—".to_string() };
+                    draw_text(mem, &hand_txt, &RECT { left: col_handles, top, right: w - 24, bottom: bot }, f_mono, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+                }
+                if d.procs.len() > vis {
+                    let track_h = (list_bot - list_top - 8).max(20);
+                    let thumb_h = ((vis as f32 / d.procs.len() as f32) * track_h as f32).round().max(24.0) as i32;
+                    let max_sc = (d.procs.len() - vis).max(1) as f32;
+                    let thumb_y = list_top + 4 + ((d.scroll as f32 / max_sc) * (track_h - thumb_h) as f32).round() as i32;
+                    round_rect_fill(mem, &RECT { left: w - 22, top: thumb_y, right: w - 18, bottom: thumb_y + thumb_h }, 2, pal.bar_bg, None);
+                }
+                let fr = footer_rects(w, h);
+                ferrum_btn(mem, &fr.refresh, "Refresh", f_semi, pal, d.hover == HIT_REFRESH, false);
+                ferrum_btn(mem, &fr.sort, "Processes", f_semi, pal, d.hover == HIT_SORT, false);
+                ferrum_btn(mem, &fr.startup, "Startup", f_semi, pal, d.hover == HIT_STARTUP_BTN, false);
+                ferrum_btn(mem, &fr.services, "Services", f_semi, pal, d.hover == HIT_SERVICES_BTN, false);
+                ferrum_btn(mem, &fr.users, "Users", f_semi, pal, d.hover == HIT_USERS_BTN, false);
+                ferrum_btn(mem, &fr.details, "Details", f_semi, pal, false, true);
+                ferrum_btn(mem, &fr.pin, "Pin", f_semi, pal, d.hover == HIT_PIN, d.always_on_top);
+                paint_filter(mem, &fr.filter, &d, pal, f_body, f_icon, "Filter details…");
+                let has_sel = d.selected_pid > 0;
+                if pal.dark {
+                    if has_sel {
+                        let hov = d.hover == HIT_END;
+                        let (tc, bc, bd, fg) = if hov {
+                            (rgb(205, 52, 68), rgb(160, 36, 52), rgb(248, 113, 113), rgb(255, 255, 255))
+                        } else {
+                            (rgb(74, 40, 52), rgb(58, 30, 40), rgb(122, 58, 70), rgb(244, 156, 166))
+                        };
+                        aa_grad_v(mem, &fr.end, 9, tc, bc, Some(bd));
+                        draw_text(mem, "End task", &fr.end, f_semi, fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                    } else {
+                        aa_grad_v(mem, &fr.end, 9, rgb(28, 39, 56), rgb(22, 31, 46), Some(rgb(46, 62, 86)));
+                        draw_text(mem, "End task", &fr.end, f_semi, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                    }
+                } else {
+                    round_rect_fill(mem, &fr.end, 6, if has_sel && d.hover == HIT_END { pal.danger } else if has_sel { blend(pal.danger, pal.card, 0.16) } else { pal.card }, None);
+                    draw_text(mem, "End task", &fr.end, f_semi, if has_sel && d.hover == HIT_END { rgb(255, 255, 255) } else if has_sel { pal.danger } else { pal.dim }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                }
             }
             ViewMode::Processes => {
                 let th_top = HDR_H;
@@ -2179,13 +2670,25 @@ unsafe fn paint(hwnd: HWND) {
                             round_rect_fill(mem, &br_r, 1, pal.accent, None);
                         }
                     }
+                    let depth = if d.tree_mode { p.depth.max(0) } else { 0 };
+                    let tree_x = 28 + depth * 14;
+                    let (icon_x, name_x) = if d.tree_mode {
+                        if p.has_kids {
+                            let collapsed_now = d.collapsed.contains(&p.pid);
+                            let glyph = if collapsed_now { "\u{E76C}" } else { "\u{E70D}" };
+                            draw_text(mem, glyph, &RECT { left: tree_x, top, right: tree_x + 16, bottom: bot }, f_icon, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                        }
+                        (tree_x + 16, tree_x + 38)
+                    } else {
+                        (28, 50)
+                    };
                     let iy = top + (bot - top - 16) / 2;
                     if let Some(ic) = proc_small_icon(&p.name, p.pid) {
-                        DrawIconEx(mem, 28, iy, ic, 16, 16, 0, null_mut(), DI_NORMAL);
+                        DrawIconEx(mem, icon_x, iy, ic, 16, 16, 0, null_mut(), DI_NORMAL);
                     } else {
-                        draw_text(mem, "\u{E756}", &RECT { left: 28, top, right: 44, bottom: bot }, f_icon, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                        draw_text(mem, "\u{E756}", &RECT { left: icon_x, top, right: icon_x + 16, bottom: bot }, f_icon, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
                     }
-                    draw_text(mem, &p.name, &RECT { left: 50, top, right: col_status - 8, bottom: bot }, if is_sel { f_semi } else { f_body }, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+                    draw_text(mem, &p.name, &RECT { left: name_x, top, right: col_status - 8, bottom: bot }, if is_sel { f_semi } else { f_body }, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
                     let susp = d.suspended.contains(&p.pid);
                     let eco = d.efficiency.contains(&p.pid);
                     if susp || eco {
@@ -2221,18 +2724,29 @@ unsafe fn paint(hwnd: HWND) {
                     round_rect_fill(mem, &RECT { left: w - 22, top: thumb_y, right: w - 18, bottom: thumb_y + thumb_h }, 2, pal.bar_bg, None);
                 }
 
-                let (r_ref, r_sort, r_startup, r_services, r_pin, r_boost, r_filter, r_end) = footer_rects(w, h);
+                let fr = footer_rects(w, h);
+                let r_ref = fr.refresh;
+                let r_sort = fr.sort;
+                let r_startup = fr.startup;
+                let r_services = fr.services;
+                let r_pin = fr.pin;
+                let r_boost = fr.boost;
+                let r_filter = fr.filter;
+                let r_end = fr.end;
                 ferrum_btn(mem, &r_ref, "Refresh", f_semi, pal, d.hover == HIT_REFRESH, false);
 
                 let sort_lbl = match d.sort_col {
                     SortCol::Name => "Sort: Name", SortCol::Status => "Sort: Status", SortCol::Pid => "Sort: PID",
                     SortCol::Cpu => "Sort: CPU", SortCol::Ram => "Sort: RAM", SortCol::User => "Sort: User",
-                    SortCol::Threads => "Sort: Thr",
+                    SortCol::Threads => "Sort: Thr", SortCol::Handles => "Sort: Handles",
                 };
                 ferrum_btn(mem, &r_sort, sort_lbl, f_semi, pal, d.hover == HIT_SORT, false);
                 ferrum_btn(mem, &r_startup, "Startup", f_semi, pal, d.hover == HIT_STARTUP_BTN, false);
                 ferrum_btn(mem, &r_services, "Services", f_semi, pal, d.hover == HIT_SERVICES_BTN, false);
+                ferrum_btn(mem, &fr.users, "Users", f_semi, pal, d.hover == HIT_USERS_BTN, false);
+                ferrum_btn(mem, &fr.details, "Details", f_semi, pal, d.hover == HIT_DETAILS_BTN, false);
                 ferrum_btn(mem, &r_pin, "Pin", f_semi, pal, d.hover == HIT_PIN, d.always_on_top);
+                ferrum_btn(mem, &fr.tree, "Tree", f_semi, pal, d.hover == HIT_TREE_BTN, d.tree_mode);
 
                 // Boost RAM: Ferrum cyan→indigo gradient button with dark text.
                 let boost_ok = !d.boost_msg.is_empty();
@@ -3027,7 +3541,7 @@ unsafe fn nudge_selection(hwnd: HWND, vk: u16) {
     let vis = ((rc.bottom - FOOTER_H - HDR_H - TBL_HDR_H) / ROW_H).max(1);
     let changed = DATA.with(|d| {
         let mut d = d.borrow_mut();
-        if d.view != ViewMode::Processes || d.procs.is_empty() { return false; }
+        if !matches!(d.view, ViewMode::Processes | ViewMode::Details) || d.procs.is_empty() { return false; }
         let len = d.procs.len() as i32;
         let cur = d.procs.iter().position(|p| p.pid == d.selected_pid).unwrap_or(0) as i32;
         let next = match vk {
@@ -3056,6 +3570,7 @@ struct Prefs {
     top: bool,
     sort_col: SortCol,
     sort_desc: bool,
+    tree: bool,
 }
 
 fn sort_col_from_key(s: &str) -> Option<SortCol> {
@@ -3067,6 +3582,7 @@ fn sort_col_from_key(s: &str) -> Option<SortCol> {
         "ram" => Some(SortCol::Ram),
         "user" => Some(SortCol::User),
         "threads" => Some(SortCol::Threads),
+        "handles" => Some(SortCol::Handles),
         _ => None,
     }
 }
@@ -3080,6 +3596,7 @@ fn sort_col_key(c: SortCol) -> &'static str {
         SortCol::Ram => "ram",
         SortCol::User => "user",
         SortCol::Threads => "threads",
+        SortCol::Handles => "handles",
     }
 }
 
@@ -3089,7 +3606,7 @@ fn taskmgr_prefs_path() -> PathBuf {
 }
 
 fn load_prefs() -> Prefs {
-    let mut p = Prefs { rect: None, maximized: false, top: false, sort_col: SortCol::Ram, sort_desc: true };
+    let mut p = Prefs { rect: None, maximized: false, top: false, sort_col: SortCol::Ram, sort_desc: true, tree: false };
     let Ok(text) = std::fs::read_to_string(taskmgr_prefs_path()) else { return p; };
     for line in text.lines() {
         let Some((k, v)) = line.split_once('=') else { continue; };
@@ -3117,6 +3634,7 @@ fn load_prefs() -> Prefs {
             "top" => p.top = v == "1",
             "sort" => if let Some(c) = sort_col_from_key(v) { p.sort_col = c; },
             "desc" => p.sort_desc = v == "1",
+            "tree" => p.tree = v == "1",
             _ => {}
         }
     }
@@ -3129,11 +3647,11 @@ unsafe fn save_prefs(hwnd: HWND) {
     if GetWindowPlacement(hwnd, &mut wp) == 0 { return; }
     let r = wp.rcNormalPosition;
     let maximized = wp.showCmd == SW_SHOWMAXIMIZED as u32;
-    let (top, sort, desc) = DATA.with(|d| { let d = d.borrow(); (d.always_on_top, sort_col_key(d.sort_col), d.sort_desc) });
+    let (top, sort, desc, tree) = DATA.with(|d| { let d = d.borrow(); (d.always_on_top, sort_col_key(d.sort_col), d.sort_desc, d.tree_mode) });
     let text = format!(
-        "rect={},{},{},{}\nmaximized={}\ntop={}\nsort={}\ndesc={}\n",
+        "rect={},{},{},{}\nmaximized={}\ntop={}\nsort={}\ndesc={}\ntree={}\n",
         r.left, r.top, r.right - r.left, r.bottom - r.top,
-        if maximized { 1 } else { 0 }, if top { 1 } else { 0 }, sort, if desc { 1 } else { 0 },
+        if maximized { 1 } else { 0 }, if top { 1 } else { 0 }, sort, if desc { 1 } else { 0 }, if tree { 1 } else { 0 },
     );
     let path = taskmgr_prefs_path();
     if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
@@ -3366,6 +3884,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 d.sort_col = prefs.sort_col;
                 d.sort_desc = prefs.sort_desc;
                 d.always_on_top = prefs.top;
+                d.tree_mode = prefs.tree;
             });
             init_pdh();
             refresh_data(hwnd);
@@ -3526,6 +4045,39 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     }
                     refresh_data(hwnd);
                 }
+                HIT_USERS_BTN => {
+                    let target = DATA.with(|d| { let d = d.borrow(); if d.view == ViewMode::Users { ViewMode::Processes } else { ViewMode::Users } });
+                    DATA.with(|d| {
+                        let mut d = d.borrow_mut();
+                        d.view = target;
+                        d.filter.clear();
+                        d.filter_focused = false;
+                        d.scroll = 0;
+                        d.hover = HIT_NONE;
+                    });
+                    refresh_data(hwnd);
+                }
+                HIT_DETAILS_BTN => {
+                    let target = DATA.with(|d| { let d = d.borrow(); if d.view == ViewMode::Details { ViewMode::Processes } else { ViewMode::Details } });
+                    DATA.with(|d| {
+                        let mut d = d.borrow_mut();
+                        d.view = target;
+                        d.filter.clear();
+                        d.filter_focused = false;
+                        d.scroll = 0;
+                        d.hover = HIT_NONE;
+                    });
+                    refresh_data(hwnd);
+                }
+                HIT_TREE_BTN => {
+                    DATA.with(|d| {
+                        let mut d = d.borrow_mut();
+                        d.tree_mode = !d.tree_mode;
+                        d.scroll = 0;
+                    });
+                    save_prefs(hwnd);
+                    refresh_data(hwnd);
+                }
                 c if c <= HIT_CARD_BASE && c > HIT_CARD_BASE - 5 => {
                     let kind = PerfKind::from_idx((HIT_CARD_BASE - c) as usize);
                     DATA.with(|d| {
@@ -3534,20 +4086,20 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     });
                     InvalidateRect(hwnd, null_mut(), FALSE);
                 }
-                c if c <= HIT_COL_BASE && c > HIT_COL_BASE - 7 => {
+                c if c <= HIT_COL_BASE && c > HIT_COL_BASE - 8 => {
                     let target = match HIT_COL_BASE - c {
                         0 => SortCol::Name, 1 => SortCol::Status, 2 => SortCol::Pid, 3 => SortCol::Cpu,
-                        4 => SortCol::Ram, 5 => SortCol::User, _ => SortCol::Threads,
+                        4 => SortCol::Ram, 5 => SortCol::User, 6 => SortCol::Threads, _ => SortCol::Handles,
                     };
-                    DATA.with(|d| {
+                    let re_tree = DATA.with(|d| {
                         let mut d = d.borrow_mut();
                         if d.sort_col == target { d.sort_desc = !d.sort_desc; } else { d.sort_col = target; d.sort_desc = target != SortCol::Name; }
                         d.scroll = 0;
                         let (col, desc) = (d.sort_col, d.sort_desc);
-                        sort_procs(&mut d.procs, col, desc);
+                        if d.tree_mode && d.view == ViewMode::Processes { true } else { sort_procs(&mut d.procs, col, desc); false }
                     });
                     save_prefs(hwnd);
-                    InvalidateRect(hwnd, null_mut(), FALSE);
+                    if re_tree { refresh_data(hwnd); } else { InvalidateRect(hwnd, null_mut(), FALSE); }
                 }
                 HIT_REFRESH => {
                     match view {
@@ -3561,24 +4113,25 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     refresh_data(hwnd);
                 }
                 HIT_SORT => {
-                    if view == ViewMode::Startup || view == ViewMode::Services {
+                    let need_refresh = if view != ViewMode::Processes {
                         DATA.with(|d| { let mut d = d.borrow_mut(); d.view = ViewMode::Processes; d.scroll = 0; d.filter.clear(); d.filter_focused = false; });
+                        true
                     } else {
                         DATA.with(|d| {
                             let mut d = d.borrow_mut();
                             d.sort_col = match d.sort_col {
                                 SortCol::Ram => SortCol::Cpu, SortCol::Cpu => SortCol::Name, SortCol::Name => SortCol::Status,
                                 SortCol::Status => SortCol::Pid, SortCol::Pid => SortCol::User, SortCol::User => SortCol::Threads,
-                                SortCol::Threads => SortCol::Ram,
+                                SortCol::Threads | SortCol::Handles => SortCol::Ram,
                             };
                             d.sort_desc = d.sort_col != SortCol::Name;
                             d.scroll = 0;
                             let (col, desc) = (d.sort_col, d.sort_desc);
-                            sort_procs(&mut d.procs, col, desc);
-                        });
-                    }
+                            if d.tree_mode { true } else { sort_procs(&mut d.procs, col, desc); false }
+                        })
+                    };
                     save_prefs(hwnd);
-                    InvalidateRect(hwnd, null_mut(), FALSE);
+                    if need_refresh { refresh_data(hwnd); } else { InvalidateRect(hwnd, null_mut(), FALSE); }
                 }
                 HIT_END => { let pid = DATA.with(|d| d.borrow().selected_pid); end_pid(hwnd, pid); }
                 HIT_BOOST => boost_ram(hwnd),
@@ -3595,13 +4148,39 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     } else if view == ViewMode::Services {
                         DATA.with(|d| d.borrow_mut().filter_focused = false);
                         InvalidateRect(hwnd, null_mut(), FALSE);
-                    } else {
+                    } else if view == ViewMode::Users {
                         DATA.with(|d| {
                             let mut d = d.borrow_mut();
                             d.filter_focused = false;
-                            if let Some(p) = d.procs.get(idx as usize) { d.selected_pid = p.pid; }
+                            if let Some(u) = d.user_rows.get(idx as usize) { d.sel_user_session = u.session; }
                         });
                         InvalidateRect(hwnd, null_mut(), FALSE);
+                    } else {
+                        let mut handled = false;
+                        if view == ViewMode::Processes {
+                            let info = DATA.with(|d| { let d = d.borrow(); d.procs.get(idx as usize).map(|p| (p.depth, p.has_kids, p.pid, d.tree_mode)) });
+                            if let Some((depth, has_kids, pid, tree_mode)) = info {
+                                if tree_mode && has_kids {
+                                    let ax = 28 + depth.max(0) * 14;
+                                    if x >= ax && x < ax + 18 {
+                                        DATA.with(|d| {
+                                            let mut d = d.borrow_mut();
+                                            if !d.collapsed.remove(&pid) { d.collapsed.insert(pid); }
+                                        });
+                                        refresh_data(hwnd);
+                                        handled = true;
+                                    }
+                                }
+                            }
+                        }
+                        if !handled {
+                            DATA.with(|d| {
+                                let mut d = d.borrow_mut();
+                                d.filter_focused = false;
+                                if let Some(p) = d.procs.get(idx as usize) { d.selected_pid = p.pid; }
+                            });
+                            InvalidateRect(hwnd, null_mut(), FALSE);
+                        }
                     }
                 }
                 _ => { DATA.with(|d| d.borrow_mut().filter_focused = false); InvalidateRect(hwnd, null_mut(), FALSE); }
@@ -3611,7 +4190,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_RBUTTONDOWN => {
             if DATA.with(|d| d.borrow().modal_open()) { return 0; }
             let view = DATA.with(|d| d.borrow().view);
-            if matches!(view, ViewMode::Perf(_) | ViewMode::Startup) { return 0; }
+            if matches!(view, ViewMode::Perf(_) | ViewMode::Startup | ViewMode::Users) { return 0; }
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut rc: RECT = std::mem::zeroed();
@@ -3644,11 +4223,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let step = if delta > 0 { -3 } else { 3 };
             DATA.with(|d| {
                 let mut d = d.borrow_mut();
-                if d.view == ViewMode::Processes {
+                if matches!(d.view, ViewMode::Processes | ViewMode::Details) {
                     let max_s = (d.procs.len() as i32 - 12).max(0);
                     d.scroll = (d.scroll + step).clamp(0, max_s);
                 } else if d.view == ViewMode::Services {
                     let max_s = (d.services.len() as i32 - 12).max(0);
+                    d.scroll = (d.scroll + step).clamp(0, max_s);
+                } else if d.view == ViewMode::Users {
+                    let max_s = (d.user_rows.len() as i32 - 12).max(0);
                     d.scroll = (d.scroll + step).clamp(0, max_s);
                 }
             });
@@ -3687,7 +4269,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 if changed { apply_service_filter(hwnd); }
                 return 0;
             }
-            if view != ViewMode::Processes { return 0; }
+            if view != ViewMode::Processes && view != ViewMode::Details { return 0; }
             let changed = DATA.with(|d| {
                 let mut d = d.borrow_mut();
                 if ch == 8 { d.filter_focused = true; d.filter.pop(); d.scroll = 0; true }
@@ -3750,6 +4332,22 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         DATA.with(|d| d.borrow_mut().view = ViewMode::Processes);
                         refresh_data(hwnd);
                     }
+                } else if view == ViewMode::Users {
+                    DATA.with(|d| { let mut d = d.borrow_mut(); d.view = ViewMode::Processes; d.scroll = 0; });
+                    refresh_data(hwnd);
+                } else if view == ViewMode::Details {
+                    let had_filter = DATA.with(|d| {
+                        let mut d = d.borrow_mut();
+                        let had = !d.filter.is_empty() || d.filter_focused;
+                        if had { d.filter.clear(); d.filter_focused = false; d.scroll = 0; }
+                        had
+                    });
+                    if had_filter {
+                        refresh_data(hwnd);
+                    } else {
+                        DATA.with(|d| { let mut d = d.borrow_mut(); d.view = ViewMode::Processes; d.scroll = 0; });
+                        refresh_data(hwnd);
+                    }
                 } else {
                     DATA.with(|d| {
                         let mut d = d.borrow_mut();
@@ -3768,10 +4366,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             } else if ctrl && vk == b'R' as u16 {
                 open_run_prompt(hwnd);
             } else if vk == 0x74 /* VK_F5 */ {
-                refresh_data(hwnd);
+                let view = DATA.with(|d| d.borrow().view);
+                if view == ViewMode::Services { refresh_services(hwnd); } else { refresh_data(hwnd); }
             } else if vk == 0x2E /* VK_DELETE */ {
                 let is_filtering = DATA.with(|d| d.borrow().filter_focused);
-                if !is_filtering {
+                let view = DATA.with(|d| d.borrow().view);
+                if !is_filtering && matches!(view, ViewMode::Processes | ViewMode::Details) {
                     let pid = DATA.with(|d| d.borrow().selected_pid);
                     end_pid(hwnd, pid);
                 }
