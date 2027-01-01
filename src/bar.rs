@@ -1701,9 +1701,10 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         RECT { left: 0, top: 0, right: 0, bottom: 0 }
     };
     if island_mode {
-        // Obsidian Frosted Glass solid #181B22 capsules with subtle 6px corners and crisp 1px rim
-        let bg_col = rgb(24, 27, 34);
-        let rad = px(6);
+        // Ferrum glass cards: deep navy fill, rounded 11px corners, cool blue
+        // rim, and a cyan glow while a control inside the capsule is hovered.
+        let bg_col = rgb(12, 21, 38);
+        let rad = px(11);
         let cur_hov = st.bars[index].hover;
         let left_hov = matches!(cur_hov, Hover::Widgets);
         let center_hov = matches!(cur_hov, Hover::Start | Hover::Search | Hover::TaskView | Hover::Entry(_));
@@ -1712,12 +1713,36 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             if isl.right <= isl.left {
                 continue;
             }
-            canvas.blend_round_rect(isl, rad, bg_col, 1.0);
+            if is_h {
+                let halo = RECT {
+                    left: isl.left - px(1),
+                    top: isl.top - px(1),
+                    right: isl.right + px(1),
+                    bottom: isl.bottom + px(1),
+                };
+                canvas.blend_round_rect(&halo, rad + px(1), rgb(56, 189, 248), 0.10);
+            }
+            canvas.blend_round_rect(isl, rad, bg_col, 0.95);
+            // Lighter navy sheen over the top portion of the card.
+            let sheen = RECT {
+                left: isl.left + px(1),
+                top: isl.top + px(1),
+                right: isl.right - px(1),
+                bottom: isl.top + px(22),
+            };
+            canvas.blend_round_rect(&sheen, (rad - px(1)).max(px(1)), rgb(28, 47, 82), 0.40);
+            canvas.blend_hline(
+                isl.left + rad,
+                isl.right - rad,
+                isl.top,
+                if is_h { rgb(125, 211, 252) } else { rgb(148, 197, 255) },
+                if is_h { 0.50 } else { 0.22 },
+            );
             canvas.stroke_round_rect_aa(
                 isl,
                 rad,
-                if is_h { rgb(104, 232, 250) } else { rgb(255, 255, 255) },
-                if is_h { 0.45 } else { 0.20 },
+                if is_h { rgb(56, 189, 248) } else { rgb(125, 165, 235) },
+                if is_h { 0.60 } else { 0.22 },
             );
         }
         // Subtle 1px vertical divider between Task View and App Icons
@@ -1728,8 +1753,8 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                     div_x,
                     dock_pill.top + px(9),
                     dock_pill.bottom - px(9),
-                    rgb(255, 255, 255),
-                    0.16,
+                    rgb(148, 180, 255),
+                    0.20,
                 );
             }
         }
@@ -1793,7 +1818,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     // Hover and focus highlights: sleek flat rounded pills (6 px radius)
     // with balanced 5 px top/bottom breathing room.
     let box_h = (height - px(10)).max(px(8));
-    let tile_rad = px(6);
+    let tile_rad = if island_mode { px(8) } else { px(6) };
     let tile = |rect: &RECT, want_w: i32| -> RECT {
         let max_w = (rect.right - rect.left).max(px(8));
         let box_w = want_w.min(max_w).max(px(8));
@@ -1812,15 +1837,26 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             return;
         }
         let r = tile(rect, want_w);
-        let fill_a = (strength * (tile_fill_alpha / 0.11)).clamp(0.0, 0.16);
         let rc_pal = crate::theme::rim_colors();
-        canvas.blend_round_rect(&r, tile_rad, th.bar_hover, fill_a);
-        canvas.stroke_round_rect_aa(
-            &r,
-            tile_rad,
-            if strength > 0.55 { rc_pal.rim_hover } else { rc_pal.rim },
-            (strength * 0.42).clamp(0.0, 0.52),
-        );
+        if island_mode {
+            let fill_a = (strength * 1.45).clamp(0.0, 0.20);
+            canvas.blend_round_rect(&r, tile_rad, rgb(59, 130, 246), fill_a);
+            canvas.stroke_round_rect_aa(
+                &r,
+                tile_rad,
+                if strength > 0.55 { rgb(56, 189, 248) } else { rgb(125, 165, 235) },
+                (strength * 2.6).clamp(0.0, 0.55),
+            );
+        } else {
+            let fill_a = (strength * (tile_fill_alpha / 0.11)).clamp(0.0, 0.16);
+            canvas.blend_round_rect(&r, tile_rad, th.bar_hover, fill_a);
+            canvas.stroke_round_rect_aa(
+                &r,
+                tile_rad,
+                if strength > 0.55 { rc_pal.rim_hover } else { rc_pal.rim },
+                (strength * 0.42).clamp(0.0, 0.52),
+            );
+        }
     };
 
     // Buttons whose panel is open keep a lifted glass tile plus a crisp
@@ -2354,17 +2390,26 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             bottom: height / 2 + px(13),
         };
         let hov = hover_alpha(&bar, Hover::Focus);
+        if running {
+            let glow = RECT {
+                left: pill.left - px(2),
+                top: pill.top - px(2),
+                right: pill.right + px(2),
+                bottom: pill.bottom + px(2),
+            };
+            canvas.blend_round_rect(&glow, px(9), rgb(56, 189, 248), 0.12);
+        }
         canvas.blend_round_rect(
             &pill,
-            px(6),
-            if running { rgb(43, 62, 92) } else { rgb(43, 46, 54) },
-            if running { 1.0 } else { 0.85 + hov * 0.15 },
+            px(8),
+            if running { rgb(11, 45, 68) } else { rgb(15, 29, 51) },
+            if running { 0.98 } else { 0.90 + hov * 0.10 },
         );
         canvas.stroke_round_rect_aa(
             &pill,
-            px(6),
-            if running { rgb(104, 232, 250) } else { rgb(255, 255, 255) },
-            if running { 0.72 } else { 0.18 },
+            px(8),
+            if running { rgb(103, 232, 249) } else { rgb(56, 189, 248) },
+            if running { 0.85 } else { 0.32 + hov * 0.35 },
         );
         let f_tm = CreateFontW(
             -(11 * dpi as i32 / 72),
@@ -2383,11 +2428,11 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             wide("Segoe Fluent Icons").as_ptr(),
         );
         let mut ir = RECT { left: pill.left + px(6), top: pill.top, right: pill.left + px(20), bottom: pill.bottom };
-        draw_text(dc, "\u{E916}", &mut ir, f_tm, if running { rgb(104, 232, 250) } else { rgb(164, 174, 192) }, false);
+        draw_text(dc, "\u{E916}", &mut ir, f_tm, if running { rgb(103, 232, 249) } else { rgb(56, 189, 248) }, false);
         DeleteObject(f_tm as HGDIOBJ);
         let mut fr = RECT { left: pill.left + px(21), top: pill.top, right: pill.right - px(4), bottom: pill.bottom };
         let old_f = SelectObject(dc, font_semi as HGDIOBJ);
-        SetTextColor(dc, if running { rgb(104, 232, 250) } else { rgb(226, 232, 240) });
+        SetTextColor(dc, if running { rgb(103, 232, 249) } else { rgb(224, 242, 254) });
         SetBkMode(dc, TRANSPARENT as i32);
         let wf = wide(&label);
         DrawTextW(dc, wf.as_ptr(), wf.len() as i32 - 1, &mut fr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
@@ -2395,7 +2440,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
 
         // Thin vertical separator between the Focus chip and the tray icons.
         let sep_x = bar.focus_rect.right + px(3);
-        canvas.blend_vline(sep_x, px(11), height - px(11), rgb(255, 255, 255), 0.14);
+        canvas.blend_vline(sep_x, px(11), height - px(11), rgb(148, 180, 255), 0.20);
 
         // Drop Shelf toggle button (bar.desktop_rect)
         let dr = bar.desktop_rect;
@@ -2554,7 +2599,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 right,
                 bottom: px(41),
             };
-            draw_text(dc, &date, &mut r2, font_sm, th.text_secondary, true);
+            draw_text(dc, &date, &mut r2, font_sm, rgb(148, 163, 184), true);
         } else {
             let mut r1 = RECT {
                 left: bar.clock_rect.left,
