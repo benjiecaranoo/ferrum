@@ -256,7 +256,20 @@ unsafe fn watchdog(parent_pid: u32) {
         CloseHandle(parent);
     }
     if FindWindowW(wide("TaskbarRustWindow").as_ptr(), null_mut()).is_null() {
-        restore_shell();
+        if !FindWindowW(wide("Shell_TrayWnd").as_ptr(), null_mut()).is_null() {
+            restore_shell();
+        } else {
+            // explorer.exe is not running with its own taskbar, so restoring
+            // it would leave the desktop black. Bring Ferrum back instead.
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            let bar = FindWindowW(wide("TaskbarRustWindow").as_ptr(), null_mut());
+            let shell = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null_mut());
+            if bar.is_null() && shell.is_null() {
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::process::Command::new(exe).spawn();
+                }
+            }
+        }
     }
 }
 const TIMER_ANIMATE: usize = 1;
