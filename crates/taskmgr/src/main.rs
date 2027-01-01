@@ -34,16 +34,20 @@ use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
     RegSetValueExW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_SZ,
 };
+use windows_sys::Win32::Storage::FileSystem::FileTimeToLocalFileTime;
 use windows_sys::Win32::System::SystemInformation::{
     GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
 use windows_sys::Win32::System::Threading::{
-    GetPriorityClass, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, SetPriorityClass,
+    GetCurrentProcess, GetPriorityClass, GetProcessAffinityMask, GetProcessHandleCount, GetProcessTimes,
+    OpenProcess, QueryFullProcessImageNameW, SetPriorityClass, SetProcessAffinityMask,
     SetProcessInformation, TerminateProcess, ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS,
     HIGH_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-    PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SET_QUOTA, PROCESS_TERMINATE, ProcessPowerThrottling, REALTIME_PRIORITY_CLASS,
+    PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE, ProcessPowerThrottling,
+    REALTIME_PRIORITY_CLASS,
 };
+use windows_sys::Win32::System::Time::FileTimeToSystemTime;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_RETURN,
 };
@@ -70,6 +74,8 @@ const CMD_COPY_PATH: usize = 13;
 const CMD_PRIORITY: usize = 14;
 const CMD_EFF_ON: usize = 15;
 const CMD_EFF_OFF: usize = 16;
+const CMD_AFFINITY: usize = 17;
+const CMD_PROPS: usize = 18;
 
 const HIT_NONE: i32 = -1;
 const HIT_SORT: i32 = -2;
@@ -87,6 +93,12 @@ const HIT_PROMPT_ADMIN: i32 = -41;
 const HIT_PROMPT_CANCEL: i32 = -42;
 const HIT_PRIO_BASE: i32 = -50; // -50..-55 priority rows
 const HIT_PRIO_CANCEL: i32 = -56;
+const HIT_AFF_BASE: i32 = -60; // -60..-123 CPU affinity core chips
+const HIT_AFF_ALL: i32 = -130;
+const HIT_AFF_CLEAR: i32 = -131;
+const HIT_AFF_CANCEL: i32 = -132;
+const HIT_AFF_APPLY: i32 = -133;
+const HIT_PROPS_CLOSE: i32 = -140;
 
 const ROW_H: i32 = 32;
 const HDR_H: i32 = 96;
@@ -463,6 +475,21 @@ struct AppData {
     prio_pid: u32,
     prio_name: String,
     prio_current: u32,
+    aff_open: bool,
+    aff_pid: u32,
+    aff_name: String,
+    aff_mask: u64,
+    aff_sys: u64,
+    props_open: bool,
+    props_pid: u32,
+    props_name: String,
+    props_lines: Vec<(String, String)>,
+}
+
+impl AppData {
+    fn modal_open(&self) -> bool {
+        self.prompt.is_some() || self.prio_pid != 0 || self.aff_open || self.props_open
+    }
 }
 
 thread_local! {
@@ -515,6 +542,15 @@ thread_local! {
         prio_pid: 0,
         prio_name: String::new(),
         prio_current: 0,
+        aff_open: false,
+        aff_pid: 0,
+        aff_name: String::new(),
+        aff_mask: 0,
+        aff_sys: 0,
+        props_open: false,
+        props_pid: 0,
+        props_name: String::new(),
+        props_lines: Vec::new(),
     });
 }
 
@@ -1927,6 +1963,136 @@ unsafe fn paint(hwnd: HWND) {
             draw_text(mem, "Cancel", &cancel, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
             draw_text(mem, "Esc to cancel", &RECT { left: card.left + 16, top: card.bottom - 42, right: cancel.left - 8, bottom: card.bottom - 14 }, f_title, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
         }
+
+        if d.aff_open {
+            let (ptr, bw, bh) = PAINT_BUF.with(|b| b.get());
+            if !ptr.is_null() {
+                let scrim = if pal.dark { rgb(6, 11, 20) } else { rgb(20, 24, 32) };
+                for y in 0..bh {
+                    for x in 0..bw {
+                        unsafe {
+                            let p = ptr.add((y * bw + x) as usize);
+                            let c = px_to_col(*p);
+                            *p = px_to_col(blend(scrim, c, 0.48));
+                        }
+                    }
+                }
+            }
+            let n = d.cpu_count.min(64).max(1);
+            let (card, chips, btns) = affinity_rects(w, h, n);
+            let [b_all, b_clear, b_cancel, b_apply] = btns;
+            let halo = RECT { left: card.left - 8, top: card.top - 8, right: card.right + 8, bottom: card.bottom + 10 };
+            aa_fill(mem, &halo, 18, if pal.dark { rgb(8, 13, 23) } else { pal.bg });
+            let card_top = if pal.dark { rgb(29, 44, 62) } else { blend(pal.accent, pal.card, 0.05) };
+            let card_bot = if pal.dark { rgb(20, 32, 46) } else { pal.card };
+            let card_bd = if pal.dark { rgb(78, 102, 134) } else { pal.border };
+            aa_grad_v(mem, &card, 12, card_top, card_bot, Some(card_bd));
+            draw_text(mem, "CPU affinity", &RECT { left: card.left + 16, top: card.top + 8, right: card.right - 16, bottom: card.top + 32 }, f_big, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+            draw_text(mem, &format!("{}  ·  PID {}", d.aff_name, d.aff_pid), &RECT { left: card.left + 16, top: card.top + 31, right: card.right - 16, bottom: card.top + 46 }, f_title, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+            for (i, r) in chips.iter().enumerate() {
+                let avail = ((d.aff_sys >> i) & 1) == 1;
+                let sel = ((d.aff_mask >> i) & 1) == 1;
+                let hov = d.hover == HIT_AFF_BASE - i as i32;
+                let (fill, bd, tc) = if !avail {
+                    (if pal.dark { rgb(20, 32, 46) } else { pal.card }, if pal.dark { rgb(38, 52, 70) } else { pal.grid }, pal.dim)
+                } else if sel {
+                    let f = blend(pal.accent, pal.card, if pal.dark { 0.30 } else { 0.18 });
+                    (if hov { blend(pal.accent, f, 0.18) } else { f }, blend(pal.accent, pal.card, 0.78), pal.text)
+                } else if hov {
+                    (pal.row_hov, blend(pal.accent, pal.card, 0.45), pal.text)
+                } else {
+                    (if pal.dark { rgb(24, 37, 52) } else { pal.card }, if pal.dark { rgb(48, 64, 86) } else { pal.border }, pal.dim)
+                };
+                aa_grad_v(mem, r, 8, fill, fill, Some(bd));
+                draw_text(mem, &i.to_string(), r, f_semi, tc, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            }
+            for (rect, lbl, hit) in [(&b_all, "Select all", HIT_AFF_ALL), (&b_clear, "Clear", HIT_AFF_CLEAR)] {
+                let hov = d.hover == hit;
+                if pal.dark {
+                    let (tc, bc, bd) = if hov {
+                        (blend(pal.accent, pal.card, 0.30), blend(pal.accent, pal.card, 0.18), blend(pal.accent, pal.card, 0.70))
+                    } else {
+                        (rgb(38, 52, 69), rgb(28, 40, 55), rgb(56, 74, 98))
+                    };
+                    aa_grad_v(mem, rect, 9, tc, bc, Some(bd));
+                } else {
+                    aa_grad_v(mem, rect, 8, pal.card, pal.card, Some(if hov { pal.accent } else { pal.border }));
+                }
+                draw_text(mem, lbl, rect, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            }
+            let can_apply = d.aff_mask != 0;
+            let hov_a = d.hover == HIT_AFF_APPLY && can_apply;
+            if can_apply {
+                let (t_c, b_c) = if pal.dark { (rgb(56, 189, 248), rgb(79, 70, 229)) } else { (pal.accent, blend(rgb(15, 23, 42), pal.accent, 0.18)) };
+                let t_c = if hov_a { blend(rgb(255, 255, 255), t_c, 0.14) } else { t_c };
+                let b_c = if hov_a { blend(rgb(255, 255, 255), b_c, 0.14) } else { b_c };
+                aa_grad_v(mem, &b_apply, 9, t_c, b_c, None);
+                draw_text(mem, "Apply", &b_apply, f_semi, rgb(255, 255, 255), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            } else if pal.dark {
+                aa_grad_v(mem, &b_apply, 9, rgb(38, 52, 69), rgb(28, 40, 55), Some(rgb(56, 74, 98)));
+                draw_text(mem, "Apply", &b_apply, f_semi, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            } else {
+                aa_grad_v(mem, &b_apply, 8, pal.card, pal.card, Some(pal.border));
+                draw_text(mem, "Apply", &b_apply, f_semi, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            }
+            let hov_c = d.hover == HIT_AFF_CANCEL;
+            if pal.dark {
+                let (tc, bc, bd) = if hov_c {
+                    (blend(pal.accent, pal.card, 0.30), blend(pal.accent, pal.card, 0.18), blend(pal.accent, pal.card, 0.70))
+                } else {
+                    (rgb(38, 52, 69), rgb(28, 40, 55), rgb(56, 74, 98))
+                };
+                aa_grad_v(mem, &b_cancel, 9, tc, bc, Some(bd));
+            } else {
+                aa_grad_v(mem, &b_cancel, 8, pal.card, pal.card, Some(if hov_c { pal.accent } else { pal.border }));
+            }
+            draw_text(mem, "Cancel", &b_cancel, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            draw_text(mem, "Esc to cancel", &RECT { left: card.left + 16, top: b_apply.top, right: b_apply.left - 8, bottom: b_apply.bottom }, f_title, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        }
+
+        if d.props_open {
+            let (ptr, bw, bh) = PAINT_BUF.with(|b| b.get());
+            if !ptr.is_null() {
+                let scrim = if pal.dark { rgb(6, 11, 20) } else { rgb(20, 24, 32) };
+                for y in 0..bh {
+                    for x in 0..bw {
+                        unsafe {
+                            let p = ptr.add((y * bw + x) as usize);
+                            let c = px_to_col(*p);
+                            *p = px_to_col(blend(scrim, c, 0.48));
+                        }
+                    }
+                }
+            }
+            let n = d.props_lines.len();
+            let (card, close) = props_rects(w, h, n);
+            let halo = RECT { left: card.left - 8, top: card.top - 8, right: card.right + 8, bottom: card.bottom + 10 };
+            aa_fill(mem, &halo, 18, if pal.dark { rgb(8, 13, 23) } else { pal.bg });
+            let card_top = if pal.dark { rgb(29, 44, 62) } else { blend(pal.accent, pal.card, 0.05) };
+            let card_bot = if pal.dark { rgb(20, 32, 46) } else { pal.card };
+            let card_bd = if pal.dark { rgb(78, 102, 134) } else { pal.border };
+            aa_grad_v(mem, &card, 12, card_top, card_bot, Some(card_bd));
+            draw_text(mem, "Properties", &RECT { left: card.left + 16, top: card.top + 8, right: card.right - 16, bottom: card.top + 32 }, f_big, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+            draw_text(mem, &format!("{}  ·  PID {}", d.props_name, d.props_pid), &RECT { left: card.left + 16, top: card.top + 31, right: card.right - 16, bottom: card.top + 46 }, f_title, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+            for (i, (label, value)) in d.props_lines.iter().enumerate() {
+                let ry = card.top + 48 + i as i32 * 26;
+                draw_text(mem, label, &RECT { left: card.left + 16, top: ry, right: card.left + 98, bottom: ry + 26 }, f_title, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                draw_text(mem, value, &RECT { left: card.left + 102, top: ry, right: card.right - 16, bottom: ry + 26 }, f_body, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+            }
+            let hov = d.hover == HIT_PROPS_CLOSE;
+            if pal.dark {
+                let (tc, bc, bd) = if hov {
+                    (blend(pal.accent, pal.card, 0.30), blend(pal.accent, pal.card, 0.18), blend(pal.accent, pal.card, 0.70))
+                } else {
+                    (rgb(38, 52, 69), rgb(28, 40, 55), rgb(56, 74, 98))
+                };
+                aa_grad_v(mem, &close, 9, tc, bc, Some(bd));
+            } else {
+                aa_grad_v(mem, &close, 8, pal.card, pal.card, Some(if hov { pal.accent } else { pal.border }));
+            }
+            draw_text(mem, "Close", &close, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            draw_text(mem, "Esc to close", &RECT { left: card.left + 16, top: close.top, right: close.left - 8, bottom: close.bottom }, f_title, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        }
     });
 
     BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
@@ -2108,6 +2274,11 @@ unsafe fn open_priority_picker(hwnd: HWND, pid: u32, name: String) {
         let mut d = d.borrow_mut();
         d.prompt = None;
         d.filter_focused = false;
+        d.aff_open = false;
+        d.aff_name.clear();
+        d.props_open = false;
+        d.props_name.clear();
+        d.props_lines.clear();
         d.prio_pid = pid;
         d.prio_name = name;
         d.prio_current = cur;
@@ -2126,11 +2297,229 @@ unsafe fn apply_priority(hwnd: HWND, pid: u32, class: u32) {
     InvalidateRect(hwnd, null_mut(), FALSE);
 }
 
+unsafe fn query_process_affinity(pid: u32) -> (u64, u64) {
+    let h = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid);
+    if h.is_null() { return (0, 0); }
+    let mut pm: usize = 0;
+    let mut sm: usize = 0;
+    let ok = GetProcessAffinityMask(h, &mut pm, &mut sm);
+    CloseHandle(h);
+    if ok == 0 { return (0, 0); }
+    (pm as u64, sm as u64)
+}
+
+unsafe fn system_affinity_mask() -> u64 {
+    let mut pm: usize = 0;
+    let mut sm: usize = 0;
+    if GetProcessAffinityMask(GetCurrentProcess(), &mut pm, &mut sm) != 0 { sm as u64 } else { 0 }
+}
+
+fn affinity_rects(w: i32, h: i32, n: usize) -> (RECT, Vec<RECT>, [RECT; 4]) {
+    let cols = 8usize;
+    let rows = ((n + cols - 1) / cols).max(1) as i32;
+    let cw = (w - 120).clamp(340, 420);
+    let ch = 48 + rows * 40 + 94;
+    let left = (w - cw) / 2;
+    let top = (h - ch) / 2;
+    let card = RECT { left, top, right: left + cw, bottom: top + ch };
+    let gap = 8;
+    let chip_w = ((cw - 32 - (cols as i32 - 1) * gap) / cols as i32).max(24);
+    let grid_w = cols as i32 * chip_w + (cols as i32 - 1) * gap;
+    let gx = left + (cw - grid_w) / 2;
+    let gy = top + 48;
+    let mut chips = Vec::with_capacity(n);
+    for i in 0..n {
+        let c = (i % cols) as i32;
+        let r = (i / cols) as i32;
+        let x = gx + c * (chip_w + gap);
+        let y = gy + r * 40;
+        chips.push(RECT { left: x, top: y, right: x + chip_w, bottom: y + 32 });
+    }
+    let tool_top = gy + rows * 40 - 8 + 14;
+    let b_all = RECT { left: left + 16, top: tool_top, right: left + 16 + 84, bottom: tool_top + 30 };
+    let b_clear = RECT { left: left + 16 + 92, top: tool_top, right: left + 16 + 92 + 72, bottom: tool_top + 30 };
+    let bot = top + ch - 12;
+    let b_cancel = RECT { left: left + cw - 16 - 88, top: bot - 32, right: left + cw - 16, bottom: bot };
+    let b_apply = RECT { left: b_cancel.left - 10 - 88, top: bot - 32, right: b_cancel.left - 10, bottom: bot };
+    (card, chips, [b_all, b_clear, b_cancel, b_apply])
+}
+
+fn affinity_hit(w: i32, h: i32, x: i32, y: i32, n: usize, sys: u64) -> i32 {
+    let (_card, chips, btns) = affinity_rects(w, h, n);
+    for (i, r) in chips.iter().enumerate() {
+        if ((sys >> i) & 1) == 1 && pt_in(r, x, y) { return HIT_AFF_BASE - i as i32; }
+    }
+    let [b_all, b_clear, b_cancel, b_apply] = btns;
+    if pt_in(&b_all, x, y) { return HIT_AFF_ALL; }
+    if pt_in(&b_clear, x, y) { return HIT_AFF_CLEAR; }
+    if pt_in(&b_cancel, x, y) { return HIT_AFF_CANCEL; }
+    if pt_in(&b_apply, x, y) { return HIT_AFF_APPLY; }
+    HIT_NONE
+}
+
+unsafe fn open_affinity_picker(hwnd: HWND, pid: u32, name: String) {
+    let (proc_mask, sys_mask) = query_process_affinity(pid);
+    let n = DATA.with(|d| d.borrow().cpu_count.min(64).max(1));
+    let nmask: u64 = if n >= 64 { u64::MAX } else { (1u64 << n) - 1 };
+    let mut sys = sys_mask;
+    if sys == 0 { sys = system_affinity_mask(); }
+    if sys == 0 { sys = nmask; }
+    sys &= nmask;
+    let mut sel = proc_mask & sys;
+    if sel == 0 { sel = sys; }
+    DATA.with(|d| {
+        let mut d = d.borrow_mut();
+        d.prompt = None;
+        d.prompt_err.clear();
+        d.filter_focused = false;
+        d.prio_pid = 0;
+        d.prio_name.clear();
+        d.props_open = false;
+        d.props_name.clear();
+        d.props_lines.clear();
+        d.aff_open = true;
+        d.aff_pid = pid;
+        d.aff_name = name;
+        d.aff_mask = sel;
+        d.aff_sys = sys;
+    });
+    SetFocus(hwnd);
+    InvalidateRect(hwnd, null_mut(), FALSE);
+}
+
+unsafe fn apply_affinity(hwnd: HWND, pid: u32, mask: u64) {
+    if mask == 0 { return; }
+    let h = OpenProcess(PROCESS_SET_INFORMATION, FALSE, pid);
+    if !h.is_null() {
+        let _ = SetProcessAffinityMask(h, mask as usize);
+        CloseHandle(h);
+    }
+    DATA.with(|d| {
+        let mut d = d.borrow_mut();
+        d.aff_open = false;
+        d.aff_name.clear();
+    });
+    InvalidateRect(hwnd, null_mut(), FALSE);
+}
+
+fn priority_label(class: u32) -> &'static str {
+    for &(c, l) in PRIORITY_LEVELS.iter() {
+        if c == class { return l; }
+    }
+    "Normal"
+}
+
+unsafe fn process_start_time(pid: u32) -> Option<String> {
+    let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if h.is_null() { return None; }
+    let (mut c, mut e, mut k, mut u) = (
+        std::mem::zeroed(),
+        std::mem::zeroed(),
+        std::mem::zeroed(),
+        std::mem::zeroed(),
+    );
+    let ok = GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u);
+    CloseHandle(h);
+    if ok == 0 { return None; }
+    let _ = (e, k, u);
+    let mut local: FILETIME = std::mem::zeroed();
+    let mut st: SYSTEMTIME = std::mem::zeroed();
+    if FileTimeToLocalFileTime(&c, &mut local) == 0 { return None; }
+    if FileTimeToSystemTime(&local, &mut st) == 0 { return None; }
+    Some(format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
+    ))
+}
+
+fn props_rects(w: i32, h: i32, n: usize) -> (RECT, RECT) {
+    let cw = (w - 140).clamp(400, 480);
+    let ch = 48 + n as i32 * 26 + 14 + 32 + 12;
+    let left = (w - cw) / 2;
+    let top = (h - ch) / 2;
+    let card = RECT { left, top, right: left + cw, bottom: top + ch };
+    let close = RECT { left: left + cw - 16 - 88, top: top + ch - 12 - 32, right: left + cw - 16, bottom: top + ch - 12 };
+    (card, close)
+}
+
+fn props_hit(w: i32, h: i32, x: i32, y: i32, n: usize) -> i32 {
+    let (_card, close) = props_rects(w, h, n);
+    if pt_in(&close, x, y) { HIT_PROPS_CLOSE } else { HIT_NONE }
+}
+
+unsafe fn open_props_modal(hwnd: HWND, pid: u32, name: String) {
+    let (cpu_pct, ram_mb, threads) = DATA.with(|d| {
+        let d = d.borrow();
+        d.procs.iter().find(|p| p.pid == pid).map(|p| (p.cpu_pct, p.ram_mb, p.threads)).unwrap_or((0.0, 0.0, 0))
+    });
+    let (proc_aff, _sys_aff) = query_process_affinity(pid);
+    let path = proc_image_path(pid).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| "Unavailable".to_string());
+    let prio = priority_label(get_process_priority(pid));
+    let handles = {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if h.is_null() {
+            None
+        } else {
+            let mut cnt: u32 = 0;
+            let ok = GetProcessHandleCount(h, &mut cnt);
+            CloseHandle(h);
+            if ok != 0 { Some(cnt) } else { None }
+        }
+    };
+    let start = process_start_time(pid).unwrap_or_else(|| "Unavailable".to_string());
+    let (suspended, efficiency, total_cores) = DATA.with(|d| {
+        let d = d.borrow();
+        (d.suspended.contains(&pid), d.efficiency.contains(&pid), d.cpu_count)
+    });
+    let mut status_parts: Vec<&str> = Vec::new();
+    if suspended { status_parts.push("Suspended"); }
+    if efficiency { status_parts.push("Efficiency mode"); }
+    let status = if status_parts.is_empty() { "Running".to_string() } else { status_parts.join(", ") };
+    let aff_label = if proc_aff == 0 { "Unavailable".to_string() } else { format!("{} of {} cores", proc_aff.count_ones(), total_cores) };
+    let mem_label = if ram_mb >= 1024.0 { format!("{:.2} GB", ram_mb / 1024.0) } else { format!("{:.1} MB", ram_mb) };
+    let lines: Vec<(String, String)> = vec![
+        ("Name".to_string(), name.clone()),
+        ("PID".to_string(), pid.to_string()),
+        ("Path".to_string(), path),
+        ("Status".to_string(), status),
+        ("Priority".to_string(), prio.to_string()),
+        ("CPU".to_string(), format!("{:.1}%", cpu_pct)),
+        ("Memory".to_string(), mem_label),
+        ("Threads".to_string(), threads.to_string()),
+        ("Handles".to_string(), handles.map(|c| c.to_string()).unwrap_or_else(|| "Unavailable".to_string())),
+        ("Affinity".to_string(), aff_label),
+        ("Started".to_string(), start),
+    ];
+    DATA.with(|d| {
+        let mut d = d.borrow_mut();
+        d.prompt = None;
+        d.prompt_err.clear();
+        d.filter_focused = false;
+        d.prio_pid = 0;
+        d.prio_name.clear();
+        d.aff_open = false;
+        d.aff_name.clear();
+        d.props_open = true;
+        d.props_pid = pid;
+        d.props_name = name;
+        d.props_lines = lines;
+    });
+    SetFocus(hwnd);
+    InvalidateRect(hwnd, null_mut(), FALSE);
+}
+
 unsafe fn open_run_prompt(hwnd: HWND) {
     DATA.with(|d| {
         let mut d = d.borrow_mut();
         d.view = ViewMode::Processes;
         d.filter_focused = false;
+        d.prio_pid = 0;
+        d.prio_name.clear();
+        d.aff_open = false;
+        d.aff_name.clear();
+        d.props_open = false;
+        d.props_name.clear();
+        d.props_lines.clear();
         d.prompt = Some(String::new());
         d.prompt_err.clear();
     });
@@ -2412,6 +2801,7 @@ unsafe fn show_process_menu(hwnd: HWND, pid: u32, name: String) {
         AppendMenuW(menu, MF_STRING, CMD_SUSPEND, wide("Suspend process").as_ptr());
     }
     AppendMenuW(menu, MF_STRING, CMD_PRIORITY, wide("Set priority…").as_ptr());
+    AppendMenuW(menu, MF_STRING, CMD_AFFINITY, wide("Set affinity…").as_ptr());
     let eco_on = DATA.with(|d| d.borrow().efficiency.contains(&pid));
     if eco_on {
         AppendMenuW(menu, MF_STRING, CMD_EFF_OFF, wide("Disable efficiency mode").as_ptr());
@@ -2427,6 +2817,8 @@ unsafe fn show_process_menu(hwnd: HWND, pid: u32, name: String) {
     AppendMenuW(menu, MF_STRING, CMD_SEARCH, wide("Search online").as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
     AppendMenuW(menu, MF_STRING, CMD_NEW_TASK, wide("Run new task…").as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+    AppendMenuW(menu, MF_STRING, CMD_PROPS, wide("Properties").as_ptr());
 
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
@@ -2449,6 +2841,8 @@ unsafe fn show_process_menu(hwnd: HWND, pid: u32, name: String) {
         }
         CMD_NEW_TASK => open_run_prompt(hwnd),
         CMD_PRIORITY => open_priority_picker(hwnd, pid, name.clone()),
+        CMD_AFFINITY => open_affinity_picker(hwnd, pid, name.clone()),
+        CMD_PROPS => open_props_modal(hwnd, pid, name.clone()),
         CMD_EFF_ON => {
             if set_process_efficiency(pid, true) {
                 DATA.with(|d| { d.borrow_mut().efficiency.insert(pid); });
@@ -2527,11 +2921,20 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
-            let (prompt_open, prio_open) = DATA.with(|d| { let d = d.borrow(); (d.prompt.is_some(), d.prio_pid != 0) });
+            let (prompt_open, prio_open, aff_open, props_open) = DATA.with(|d| {
+                let d = d.borrow();
+                (d.prompt.is_some(), d.prio_pid != 0, d.aff_open, d.props_open)
+            });
             let h = if prompt_open {
                 prompt_hit(rc.right, rc.bottom, x, y)
             } else if prio_open {
                 priority_hit(rc.right, rc.bottom, x, y)
+            } else if aff_open {
+                let (n, sys) = DATA.with(|d| { let d = d.borrow(); (d.cpu_count.min(64).max(1), d.aff_sys) });
+                affinity_hit(rc.right, rc.bottom, x, y, n, sys)
+            } else if props_open {
+                let n = DATA.with(|d| d.borrow().props_lines.len());
+                props_hit(rc.right, rc.bottom, x, y, n)
             } else {
                 hit_test(rc.right, rc.bottom, x, y)
             };
@@ -2576,6 +2979,52 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         }
                     }
                     _ => {}
+                }
+                return 0;
+            }
+            if DATA.with(|d| d.borrow().aff_open) {
+                let (pid, n, sys) = DATA.with(|d| { let d = d.borrow(); (d.aff_pid, d.cpu_count.min(64).max(1), d.aff_sys) });
+                match affinity_hit(rc.right, rc.bottom, x, y, n, sys) {
+                    HIT_AFF_CANCEL => {
+                        DATA.with(|d| { let mut d = d.borrow_mut(); d.aff_open = false; d.aff_name.clear(); d.hover = HIT_NONE; });
+                        InvalidateRect(hwnd, null_mut(), FALSE);
+                    }
+                    HIT_AFF_APPLY => {
+                        let mask = DATA.with(|d| { let d = d.borrow(); d.aff_mask & d.aff_sys });
+                        if mask != 0 { apply_affinity(hwnd, pid, mask); }
+                    }
+                    HIT_AFF_ALL => {
+                        let nmask: u64 = if n >= 64 { u64::MAX } else { (1u64 << n) - 1 };
+                        DATA.with(|d| { let mut d = d.borrow_mut(); d.aff_mask = d.aff_sys & nmask; });
+                        InvalidateRect(hwnd, null_mut(), FALSE);
+                    }
+                    HIT_AFF_CLEAR => {
+                        DATA.with(|d| { d.borrow_mut().aff_mask = 0; });
+                        InvalidateRect(hwnd, null_mut(), FALSE);
+                    }
+                    h if h <= HIT_AFF_BASE && h > HIT_AFF_BASE - 64 => {
+                        let i = (HIT_AFF_BASE - h) as usize;
+                        DATA.with(|d| {
+                            let mut d = d.borrow_mut();
+                            if i < n && ((d.aff_sys >> i) & 1) == 1 { d.aff_mask ^= 1u64 << i; }
+                        });
+                        InvalidateRect(hwnd, null_mut(), FALSE);
+                    }
+                    _ => {}
+                }
+                return 0;
+            }
+            if DATA.with(|d| d.borrow().props_open) {
+                let n = DATA.with(|d| d.borrow().props_lines.len());
+                if props_hit(rc.right, rc.bottom, x, y, n) == HIT_PROPS_CLOSE {
+                    DATA.with(|d| {
+                        let mut d = d.borrow_mut();
+                        d.props_open = false;
+                        d.props_name.clear();
+                        d.props_lines.clear();
+                        d.hover = HIT_NONE;
+                    });
+                    InvalidateRect(hwnd, null_mut(), FALSE);
                 }
                 return 0;
             }
@@ -2668,7 +3117,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_RBUTTONDOWN => {
-            if DATA.with(|d| { let d = d.borrow(); d.prompt.is_some() || d.prio_pid != 0 }) { return 0; }
+            if DATA.with(|d| d.borrow().modal_open()) { return 0; }
             let view = DATA.with(|d| d.borrow().view);
             if view != ViewMode::Processes { return 0; }
             let x = (lparam & 0xFFFF) as i16 as i32;
@@ -2691,7 +3140,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_MOUSEWHEEL => {
-            if DATA.with(|d| { let d = d.borrow(); d.prompt.is_some() || d.prio_pid != 0 }) { return 0; }
+            if DATA.with(|d| d.borrow().modal_open()) { return 0; }
             let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16 as i32;
             let step = if delta > 0 { -3 } else { 3 };
             DATA.with(|d| {
@@ -2721,7 +3170,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 InvalidateRect(hwnd, null_mut(), FALSE);
                 return 0;
             }
-            if DATA.with(|d| d.borrow().prio_pid != 0) { return 0; }
+            if DATA.with(|d| d.borrow().modal_open()) { return 0; }
             let view = DATA.with(|d| d.borrow().view);
             if view != ViewMode::Processes { return 0; }
             let changed = DATA.with(|d| {
@@ -2751,6 +3200,20 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if DATA.with(|d| d.borrow().prio_pid != 0) {
                 if vk == VK_ESCAPE {
                     DATA.with(|d| { let mut d = d.borrow_mut(); d.prio_pid = 0; d.prio_name.clear(); d.hover = HIT_NONE; });
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                }
+                return 0;
+            }
+            if DATA.with(|d| d.borrow().aff_open) {
+                if vk == VK_ESCAPE {
+                    DATA.with(|d| { let mut d = d.borrow_mut(); d.aff_open = false; d.aff_name.clear(); d.hover = HIT_NONE; });
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                }
+                return 0;
+            }
+            if DATA.with(|d| d.borrow().props_open) {
+                if vk == VK_ESCAPE || vk == VK_RETURN {
+                    DATA.with(|d| { let mut d = d.borrow_mut(); d.props_open = false; d.props_name.clear(); d.props_lines.clear(); d.hover = HIT_NONE; });
                     InvalidateRect(hwnd, null_mut(), FALSE);
                 }
                 return 0;
