@@ -19,11 +19,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use crate::theme::{self, Theme};
 use crate::util::{rgb, wide};
 
-const ROW_H: i32 = 34;
-const SEP_H: i32 = 9;
-const PAD: i32 = 6;
-const MIN_W: i32 = 224;
-const MAX_W: i32 = 340;
+const ROW_H: i32 = 27;
+const SEP_H: i32 = 7;
+const PAD: i32 = 4;
+const MIN_W: i32 = 196;
+const MAX_W: i32 = 320;
 const TIMER_POLL: usize = 77;
 
 #[derive(Clone)]
@@ -172,10 +172,10 @@ fn measure_menu(items: &[MenuItem]) -> (i32, i32) {
             let sc_w = if it.shortcut.is_empty() {
                 0
             } else {
-                it.shortcut.len() as i32 * 7 + 22
+                it.shortcut.len() as i32 * 6 + 20
             };
-            let sub_w = if it.children.is_some() { 20 } else { 0 };
-            let est = 46 + it.label.len() as i32 * 7 + sc_w + sub_w + 18;
+            let sub_w = if it.children.is_some() { 18 } else { 0 };
+            let est = 40 + it.label.len() as i32 * 6 + sc_w + sub_w + 14;
             if est > max_w {
                 max_w = est;
             }
@@ -277,10 +277,10 @@ unsafe fn paint_level(hwnd: HWND) {
     let mem = CreateCompatibleDC(hdc);
     let bmp = CreateCompatibleBitmap(hdc, w, h);
     let old_bmp = SelectObject(mem, bmp as HGDIOBJ);
-    let f_ui = make_font(13, 400, "Segoe UI Variable Text");
-    let f_sc = make_font(12, 400, "Segoe UI Variable Text");
-    let f_ic = make_font(13, 400, "Segoe Fluent Icons");
-    let f_ch = make_font(10, 400, "Segoe Fluent Icons");
+    let f_ui = make_font(12, 400, "Segoe UI Variable Text");
+    let f_sc = make_font(11, 400, "Segoe UI Variable Text");
+    let f_ic = make_font(12, 400, "Segoe Fluent Icons");
+    let f_ch = make_font(9, 400, "Segoe Fluent Icons");
 
     SESSION.with(|st| {
         if let Some(ref s) = *st.borrow() {
@@ -345,9 +345,9 @@ unsafe fn paint_level(hwnd: HWND) {
                             mem,
                             g,
                             &RECT {
-                                left: row.left + 6,
+                                left: row.left + 4,
                                 top: row.top,
-                                right: row.left + 32,
+                                right: row.left + 26,
                                 bottom: row.bottom,
                             },
                             f_ic,
@@ -356,17 +356,17 @@ unsafe fn paint_level(hwnd: HWND) {
                         );
                     }
                     let right_pad = if it.children.is_some() {
-                        26
+                        20
                     } else if !it.shortcut.is_empty() {
-                        it.shortcut.len() as i32 * 7 + 18
+                        it.shortcut.len() as i32 * 6 + 16
                     } else {
-                        12
+                        10
                     };
                     draw_txt(
                         mem,
                         &it.label,
                         &RECT {
-                            left: row.left + 36,
+                            left: row.left + 30,
                             top: row.top,
                             right: row.right - right_pad,
                             bottom: row.bottom,
@@ -382,7 +382,7 @@ unsafe fn paint_level(hwnd: HWND) {
                             &RECT {
                                 left: row.right - right_pad,
                                 top: row.top,
-                                right: row.right - 12,
+                                right: row.right - 10,
                                 bottom: row.bottom,
                             },
                             f_sc,
@@ -395,7 +395,7 @@ unsafe fn paint_level(hwnd: HWND) {
                             mem,
                             "\u{E76C}",
                             &RECT {
-                                left: row.right - 22,
+                                left: row.right - 20,
                                 top: row.top,
                                 right: row.right - 6,
                                 bottom: row.bottom,
