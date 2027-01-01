@@ -228,11 +228,6 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
     let width = px(FLYOUT_WIDTH);
     let bar = &st.bars[bar_index];
-    let right = if bar.bell_rect.right > 0 {
-        bar.bell_rect.right
-    } else {
-        bar.clock_rect.right
-    };
     let max_h = if st.menubar_mode {
         (bar.rc_shown.top - bar.rc_work.top - px(16)).max(px(320))
     } else {
@@ -241,7 +236,14 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
     let height = px(FLYOUT_MAX_HEIGHT).min(max_h);
     let right_edge = if st.menubar_mode {
         bar.rc_work.right - px(12)
+    } else if st.island_mode {
+        (bar.rc_shown.left + bar.clock_rect.right + px(12)).min(bar.rc_work.right - px(14))
     } else {
+        let right = if bar.clock_rect.right > 0 {
+            bar.rc_shown.left + bar.clock_rect.right
+        } else {
+            bar.rc_work.right - px(12)
+        };
         right
     };
     let mut x = right_edge - width;

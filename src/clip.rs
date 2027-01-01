@@ -29,17 +29,32 @@ const SEARCH_H: i32 = 36;
 const LIST_TOP: i32 = HDR_H + SEARCH_H + 14;
 const FOOT_H: i32 = 32;
 const CARD_GAP: i32 = 10;
+const CF_BITMAP: u32 = 2;
 const CF_UNICODETEXT: u32 = 13;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 static VISIBLE: AtomicBool = AtomicBool::new(false);
 static IGNORING_SELF: AtomicBool = AtomicBool::new(false);
 
-#[derive(Clone)]
+enum ClipContent {
+    Text(String),
+    Image { bmp: HBITMAP, w: i32, h: i32 },
+}
+
 struct ClipEntry {
-    text: String,
+    content: ClipContent,
     pinned: bool,
     captured_at: Instant,
+}
+
+impl Drop for ClipEntry {
+    fn drop(&mut self) {
+        if let ClipContent::Image { bmp, .. } = self.content {
+            if !bmp.is_null() {
+                unsafe { DeleteObject(bmp as HGDIOBJ); }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -162,12 +177,15 @@ fn classify_entry(text: &str) -> CardKind {
     CardKind::Text
 }
 
-fn card_height_for(text: &str) -> i32 {
-    match classify_entry(text) {
-        CardKind::Colors(cols) => 34 + cols.len() as i32 * 34 + 10,
-        CardKind::Code => 118,
-        CardKind::Link => 56,
-        CardKind::Text => 78,
+fn card_height_for(entry: &ClipEntry) -> i32 {
+    match &entry.content {
+        ClipContent::Image { .. } => 176,
+        ClipContent::Text(text) => match classify_entry(text) {
+            CardKind::Colors(cols) => 34 + cols.len() as i32 * 34 + 10,
+            CardKind::Code => 118,
+            CardKind::Link => 56,
+            CardKind::Text => 78,
+        },
     }
 }
 
@@ -202,7 +220,45 @@ fn color_label(r: u8, g: u8, b: u8) -> &'static str {
     }
 }
 
-unsafe fn read_clipboard_text() -> Option<String> {
+unsafe fn clone_hbitmap(src: HBITMAP) -> Option<(HBITMAP, i32, i32)> {
+    if src.is_null() {
+        return None;
+    }
+    let mut bm: BITMAP = std::mem::zeroed();
+    if GetObjectW(
+        src as HGDIOBJ,
+        std::mem::size_of::<BITMAP>() as i32,
+        &mut bm as *mut BITMAP as *mut core::ffi::c_void,
+    ) == 0
+    {
+        return None;
+    }
+    let w = bm.bmWidth;
+    let h = bm.bmHeight;
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let screen = GetDC(null_mut());
+    let sdc = CreateCompatibleDC(screen);
+    let ddc = CreateCompatibleDC(screen);
+    let dst = CreateCompatibleBitmap(screen, w, h);
+    ReleaseDC(null_mut(), screen);
+    if dst.is_null() {
+        DeleteDC(sdc);
+        DeleteDC(ddc);
+        return None;
+    }
+    let os = SelectObject(sdc, src as HGDIOBJ);
+    let od = SelectObject(ddc, dst as HGDIOBJ);
+    BitBlt(ddc, 0, 0, w, h, sdc, 0, 0, SRCCOPY);
+    SelectObject(sdc, os);
+    SelectObject(ddc, od);
+    DeleteDC(sdc);
+    DeleteDC(ddc);
+    Some((dst, w, h))
+}
+
+unsafe fn read_clipboard_content() -> Option<ClipContent> {
     if OpenClipboard(null_mut()) == 0 {
         return None;
     }
@@ -218,14 +274,39 @@ unsafe fn read_clipboard_text() -> Option<String> {
             if len > 0 {
                 let s = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
                 if !s.trim().is_empty() {
-                    out = Some(s);
+                    out = Some(ClipContent::Text(s));
                 }
             }
             GlobalUnlock(h as _);
         }
     }
+    if out.is_none() {
+        let hbm = GetClipboardData(CF_BITMAP) as HBITMAP;
+        if !hbm.is_null() {
+            if let Some((cloned, w, h)) = clone_hbitmap(hbm) {
+                out = Some(ClipContent::Image { bmp: cloned, w, h });
+            }
+        }
+    }
     CloseClipboard();
     out
+}
+
+unsafe fn write_clipboard_bitmap(src: HBITMAP) {
+    let Some((cloned, _, _)) = clone_hbitmap(src) else {
+        return;
+    };
+    IGNORING_SELF.store(true, Ordering::SeqCst);
+    if OpenClipboard(null_mut()) != 0 {
+        EmptyClipboard();
+        if SetClipboardData(CF_BITMAP, cloned as _).is_null() {
+            DeleteObject(cloned as HGDIOBJ);
+        }
+        CloseClipboard();
+    } else {
+        DeleteObject(cloned as HGDIOBJ);
+    }
+    IGNORING_SELF.store(false, Ordering::SeqCst);
 }
 
 unsafe fn write_clipboard_text(text: &str) {
@@ -252,22 +333,28 @@ pub unsafe fn on_clipboard_update() {
     if IGNORING_SELF.load(Ordering::SeqCst) {
         return;
     }
-    let Some(text) = read_clipboard_text() else {
+    let Some(content) = read_clipboard_content() else {
         return;
     };
     CLIP.with(|c| {
         let mut c = c.borrow_mut();
-        let was_pinned = c
-            .entries
-            .iter()
-            .find(|e| e.text == text)
-            .map(|e| e.pinned)
-            .unwrap_or(false);
-        c.entries.retain(|e| e.text != text);
+        let was_pinned = match &content {
+            ClipContent::Text(text) => {
+                let wp = c
+                    .entries
+                    .iter()
+                    .find(|e| matches!(&e.content, ClipContent::Text(t) if t == text))
+                    .map(|e| e.pinned)
+                    .unwrap_or(false);
+                c.entries.retain(|e| !matches!(&e.content, ClipContent::Text(t) if t == text));
+                wp
+            }
+            ClipContent::Image { .. } => false,
+        };
         c.entries.insert(
             0,
             ClipEntry {
-                text,
+                content,
                 pinned: was_pinned,
                 captured_at: Instant::now(),
             },
@@ -332,7 +419,17 @@ fn filtered_indices(c: &ClipState) -> Vec<usize> {
     c.entries
         .iter()
         .enumerate()
-        .filter(|(_, e)| q.is_empty() || e.text.to_ascii_lowercase().contains(&q))
+        .filter(|(_, e)| {
+            if q.is_empty() {
+                return true;
+            }
+            match &e.content {
+                ClipContent::Text(t) => t.to_ascii_lowercase().contains(&q),
+                ClipContent::Image { w, h, .. } => {
+                    "screenshot image png".contains(&q) || format!("{}x{}", w, h).contains(&q)
+                }
+            }
+        })
         .map(|(i, _)| i)
         .collect()
 }
@@ -341,7 +438,7 @@ fn compute_card_rects(c: &ClipState, indices: &[usize]) -> Vec<(usize, RECT)> {
     let mut out = Vec::with_capacity(indices.len());
     let mut y = LIST_TOP - c.scroll;
     for &idx in indices {
-        let h = card_height_for(&c.entries[idx].text);
+        let h = card_height_for(&c.entries[idx]);
         out.push((
             idx,
             RECT {
@@ -534,6 +631,20 @@ unsafe fn paste_entry(text: String) {
     }
 }
 
+unsafe fn paste_image(bmp: HBITMAP) {
+    let prev = CLIP.with(|c| c.borrow().prev_fg);
+    write_clipboard_bitmap(bmp);
+    hide();
+    if !prev.is_null() && IsWindow(prev) != 0 {
+        SetForegroundWindow(prev);
+        std::thread::sleep(std::time::Duration::from_millis(45));
+        keybd_event(VK_CONTROL as u8, 0, 0, 0);
+        keybd_event(b'V', 0, 0, 0);
+        keybd_event(b'V', 0, KEYEVENTF_KEYUP, 0);
+        keybd_event(VK_CONTROL as u8, 0, KEYEVENTF_KEYUP, 0);
+    }
+}
+
 unsafe fn paint(hwnd: HWND) {
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
     let hdc = BeginPaint(hwnd, &mut ps);
@@ -706,12 +817,14 @@ unsafe fn paint(hwnd: HWND) {
                     );
 
                     let ago = fmt_ago(e.captured_at);
-                    let kind = classify_entry(&e.text);
-                    let (badge_ic, badge_lbl) = match &kind {
-                        CardKind::Colors(_) => ("\u{E790}", format!("Color Swatches  ·  {}", ago)),
-                        CardKind::Code => ("\u{E943}", format!("Code Snippet  ·  {}", ago)),
-                        CardKind::Link => ("\u{E71B}", format!("Link  ·  {}", ago)),
-                        CardKind::Text => ("\u{E8A5}", format!("Text  ·  {}", ago)),
+                    let (badge_ic, badge_lbl) = match &e.content {
+                        ClipContent::Image { .. } => ("\u{EB9F}", format!("Screenshot Captured  ·  {}", ago)),
+                        ClipContent::Text(text) => match classify_entry(text) {
+                            CardKind::Colors(_) => ("\u{E790}", format!("Color Swatches  ·  {}", ago)),
+                            CardKind::Code => ("\u{E943}", format!("Code Snippet  ·  {}", ago)),
+                            CardKind::Link => ("\u{E71B}", format!("Link  ·  {}", ago)),
+                            CardKind::Text => ("\u{E8A5}", format!("Text  ·  {}", ago)),
+                        },
                     };
 
                     // Card header strip
@@ -746,46 +859,8 @@ unsafe fn paint(hwnd: HWND) {
                     draw_text(dc, "\u{E711}", &del_r, f_ic, text_dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 
                     // Smart card body
-                    match kind {
-                        CardKind::Colors(cols) => {
-                            let mut sy = cr.top + 32;
-                            for (r, g, b, code) in cols {
-                                let row_r = RECT {
-                                    left: cr.left + 10,
-                                    top: sy,
-                                    right: cr.right - 10,
-                                    bottom: sy + 28,
-                                };
-                                let sw_r = RECT {
-                                    left: row_r.left,
-                                    top: row_r.top,
-                                    right: row_r.right - 82,
-                                    bottom: row_r.bottom,
-                                };
-                                canvas.blend_round_rect(&row_r, 6, code_bg, 1.0);
-                                canvas.blend_round_rect(&sw_r, 6, rgb(r, g, b), 1.0);
-                                let luma = (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000;
-                                let fg = if luma > 145 { rgb(18, 22, 32) } else { rgb(248, 250, 252) };
-                                draw_text(
-                                    dc,
-                                    &code,
-                                    &RECT { left: sw_r.left + 10, top: sw_r.top, right: sw_r.right - 6, bottom: sw_r.bottom },
-                                    f_mono,
-                                    fg,
-                                    DT_SINGLELINE | DT_VCENTER | DT_LEFT,
-                                );
-                                draw_text(
-                                    dc,
-                                    color_label(r, g, b),
-                                    &RECT { left: sw_r.right + 6, top: row_r.top, right: row_r.right - 6, bottom: row_r.bottom },
-                                    f_sm,
-                                    text_sec,
-                                    DT_SINGLELINE | DT_VCENTER | DT_CENTER,
-                                );
-                                sy += 34;
-                            }
-                        }
-                        CardKind::Code => {
+                    match &e.content {
+                        ClipContent::Image { bmp, w, h } => {
                             let well = RECT {
                                 left: cr.left + 10,
                                 top: cr.top + 30,
@@ -793,49 +868,120 @@ unsafe fn paint(hwnd: HWND) {
                                 bottom: cr.bottom - 10,
                             };
                             canvas.blend_round_rect(&well, 6, code_bg, 1.0);
-                            let lines: String = e
-                                .text
-                                .lines()
-                                .take(5)
-                                .collect::<Vec<_>>()
-                                .join("\r\n");
-                            draw_text(
-                                dc,
-                                &lines,
-                                &RECT { left: well.left + 10, top: well.top + 6, right: well.right - 8, bottom: well.bottom - 6 },
-                                f_mono,
-                                rgb(165, 214, 255),
-                                DT_LEFT | DT_END_ELLIPSIS,
-                            );
+                            if !bmp.is_null() && *w > 0 && *h > 0 {
+                                let max_w = (well.right - well.left - 4).max(1);
+                                let max_h = (well.bottom - well.top - 4).max(1);
+                                let sc = (max_w as f32 / *w as f32).min(max_h as f32 / *h as f32);
+                                let dw = (*w as f32 * sc).round().max(1.0) as i32;
+                                let dh = (*h as f32 * sc).round().max(1.0) as i32;
+                                let dx = well.left + (well.right - well.left - dw) / 2;
+                                let dy = well.top + (well.bottom - well.top - dh) / 2;
+                                let sdc = CreateCompatibleDC(dc);
+                                let os = SelectObject(sdc, *bmp as HGDIOBJ);
+                                SetStretchBltMode(dc, HALFTONE as i32);
+                                StretchBlt(dc, dx, dy, dw, dh, sdc, 0, 0, *w, *h, SRCCOPY);
+                                SelectObject(sdc, os);
+                                DeleteDC(sdc);
+                            }
+                            let dim_lbl = format!("{}×{}  ·  PNG", w, h);
+                            let br = RECT {
+                                left: well.right - 114,
+                                top: well.bottom - 22,
+                                right: well.right - 6,
+                                bottom: well.bottom - 4,
+                            };
+                            canvas.blend_round_rect(&br, 4, rgb(14, 18, 28), 0.88);
+                            draw_text(dc, &dim_lbl, &br, f_sm, text_sec, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
                         }
-                        CardKind::Link => {
-                            draw_text(
-                                dc,
-                                e.text.trim(),
-                                &RECT { left: cr.left + 12, top: cr.top + 28, right: cr.right - 12, bottom: cr.bottom - 6 },
-                                f_semi,
-                                accent,
-                                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
-                            );
-                        }
-                        CardKind::Text => {
-                            let preview: String = e
-                                .text
-                                .lines()
-                                .take(2)
-                                .map(|l| l.trim())
-                                .filter(|l| !l.is_empty())
-                                .collect::<Vec<_>>()
-                                .join("  ");
-                            draw_text(
-                                dc,
-                                &preview,
-                                &RECT { left: cr.left + 12, top: cr.top + 30, right: cr.right - 12, bottom: cr.bottom - 8 },
-                                f_ui,
-                                text_pri,
-                                DT_WORDBREAK | DT_END_ELLIPSIS,
-                            );
-                        }
+                        ClipContent::Text(text) => match classify_entry(text) {
+                            CardKind::Colors(cols) => {
+                                let mut sy = cr.top + 32;
+                                for (r, g, b, code) in cols {
+                                    let row_r = RECT {
+                                        left: cr.left + 10,
+                                        top: sy,
+                                        right: cr.right - 10,
+                                        bottom: sy + 28,
+                                    };
+                                    let sw_r = RECT {
+                                        left: row_r.left,
+                                        top: row_r.top,
+                                        right: row_r.right - 82,
+                                        bottom: row_r.bottom,
+                                    };
+                                    canvas.blend_round_rect(&row_r, 6, code_bg, 1.0);
+                                    canvas.blend_round_rect(&sw_r, 6, rgb(r, g, b), 1.0);
+                                    let luma = (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000;
+                                    let fg = if luma > 145 { rgb(18, 22, 32) } else { rgb(248, 250, 252) };
+                                    draw_text(
+                                        dc,
+                                        &code,
+                                        &RECT { left: sw_r.left + 10, top: sw_r.top, right: sw_r.right - 6, bottom: sw_r.bottom },
+                                        f_mono,
+                                        fg,
+                                        DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+                                    );
+                                    draw_text(
+                                        dc,
+                                        color_label(r, g, b),
+                                        &RECT { left: sw_r.right + 6, top: row_r.top, right: row_r.right - 6, bottom: row_r.bottom },
+                                        f_sm,
+                                        text_sec,
+                                        DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+                                    );
+                                    sy += 34;
+                                }
+                            }
+                            CardKind::Code => {
+                                let well = RECT {
+                                    left: cr.left + 10,
+                                    top: cr.top + 30,
+                                    right: cr.right - 10,
+                                    bottom: cr.bottom - 10,
+                                };
+                                canvas.blend_round_rect(&well, 6, code_bg, 1.0);
+                                let lines: String = text
+                                    .lines()
+                                    .take(5)
+                                    .collect::<Vec<_>>()
+                                    .join("\r\n");
+                                draw_text(
+                                    dc,
+                                    &lines,
+                                    &RECT { left: well.left + 10, top: well.top + 6, right: well.right - 8, bottom: well.bottom - 6 },
+                                    f_mono,
+                                    rgb(165, 214, 255),
+                                    DT_LEFT | DT_END_ELLIPSIS,
+                                );
+                            }
+                            CardKind::Link => {
+                                draw_text(
+                                    dc,
+                                    text.trim(),
+                                    &RECT { left: cr.left + 12, top: cr.top + 28, right: cr.right - 12, bottom: cr.bottom - 6 },
+                                    f_semi,
+                                    accent,
+                                    DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+                                );
+                            }
+                            CardKind::Text => {
+                                let preview: String = text
+                                    .lines()
+                                    .take(2)
+                                    .map(|l| l.trim())
+                                    .filter(|l| !l.is_empty())
+                                    .collect::<Vec<_>>()
+                                    .join("  ");
+                                draw_text(
+                                    dc,
+                                    &preview,
+                                    &RECT { left: cr.left + 12, top: cr.top + 30, right: cr.right - 12, bottom: cr.bottom - 8 },
+                                    f_ui,
+                                    text_pri,
+                                    DT_WORDBREAK | DT_END_ELLIPSIS,
+                                );
+                            }
+                        },
                     }
                 }
             }
@@ -925,7 +1071,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 });
                 InvalidateRect(hwnd, null_mut(), FALSE);
             } else if vk == VK_RETURN {
-                let txt = CLIP.with(|c| {
+                let chosen = CLIP.with(|c| {
                     let c = c.borrow();
                     if c.tab != PanelTab::Clipboard {
                         return None;
@@ -933,10 +1079,17 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     let idxs = filtered_indices(&c);
                     idxs.get(c.selected)
                         .and_then(|&i| c.entries.get(i))
-                        .map(|e| e.text.clone())
+                        .map(|e| match &e.content {
+                            ClipContent::Text(t) => (Some(t.clone()), null_mut()),
+                            ClipContent::Image { bmp, .. } => (None, *bmp),
+                        })
                 });
-                if let Some(t) = txt {
-                    paste_entry(t);
+                if let Some((txt, bmp)) = chosen {
+                    if let Some(t) = txt {
+                        paste_entry(t);
+                    } else if !bmp.is_null() {
+                        paste_image(bmp);
+                    }
                 }
             }
             0
@@ -948,7 +1101,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let idxs = filtered_indices(&c);
                 let total_h: i32 = idxs
                     .iter()
-                    .map(|&i| card_height_for(&c.entries[i].text) + CARD_GAP)
+                    .map(|&i| card_height_for(&c.entries[i]) + CARD_GAP)
                     .sum();
                 let view_h = CLIP_H - LIST_TOP - FOOT_H - 8;
                 let max_sc = (total_h - view_h).max(0);
@@ -1092,9 +1245,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                             InvalidateRect(hwnd, null_mut(), FALSE);
                         }
                         _ => {
-                            let txt = CLIP.with(|c| c.borrow().entries.get(idx).map(|e| e.text.clone()));
-                            if let Some(t) = txt {
-                                paste_entry(t);
+                            let chosen = CLIP.with(|c| {
+                                c.borrow().entries.get(idx).map(|e| match &e.content {
+                                    ClipContent::Text(t) => (Some(t.clone()), null_mut()),
+                                    ClipContent::Image { bmp, .. } => (None, *bmp),
+                                })
+                            });
+                            if let Some((txt, bmp)) = chosen {
+                                if let Some(t) = txt {
+                                    paste_entry(t);
+                                } else if !bmp.is_null() {
+                                    paste_image(bmp);
+                                }
                             }
                         }
                     }

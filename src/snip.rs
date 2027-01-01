@@ -262,16 +262,17 @@ unsafe fn copy_region_to_clipboard(hwnd: HWND, src: HBITMAP, r: &RECT) {
 // Floating post-capture preview card with Copy / Open / Folder / Close
 // ---------------------------------------------------------------------------
 
-const PV_W: i32 = 332;
-const PV_H: i32 = 248;
+const PV_W: i32 = 524;
+const PV_H: i32 = 64;
 const PV_TIMER_CLOSE: usize = 91;
 const PV_TIMER_COPIED: usize = 92;
 
 const PV_HIT_NONE: i32 = 0;
 const PV_HIT_CLOSE: i32 = 1;
 const PV_HIT_COPY: i32 = 2;
-const PV_HIT_OPEN: i32 = 3;
+const PV_HIT_BLUR: i32 = 3;
 const PV_HIT_FOLDER: i32 = 4;
+const PV_HIT_THUMB: i32 = 5;
 
 struct SnipPreviewState {
     hwnd: HWND,
@@ -281,6 +282,7 @@ struct SnipPreviewState {
     path: Option<std::path::PathBuf>,
     hover: i32,
     copied_flash: bool,
+    blurred: bool,
 }
 
 thread_local! {
@@ -293,19 +295,18 @@ thread_local! {
             path: None,
             hover: PV_HIT_NONE,
             copied_flash: false,
+            blurred: false,
         })
     };
 }
 
 fn pv_rects() -> (RECT, RECT, RECT, RECT, RECT) {
-    let close_r = RECT { left: PV_W - 36, top: 8, right: PV_W - 10, bottom: 32 };
-    let img_r = RECT { left: 12, top: 40, right: PV_W - 12, bottom: PV_H - 50 };
-    let by = PV_H - 40;
-    let bh = 30;
-    let copy_r = RECT { left: 12, top: by, right: 124, bottom: by + bh };
-    let open_r = RECT { left: 132, top: by, right: 222, bottom: by + bh };
-    let folder_r = RECT { left: 230, top: by, right: PV_W - 12, bottom: by + bh };
-    (close_r, img_r, copy_r, open_r, folder_r)
+    let img_r = RECT { left: 10, top: 9, right: 86, bottom: PV_H - 9 };
+    let close_r = RECT { left: PV_W - 32, top: 18, right: PV_W - 10, bottom: PV_H - 18 };
+    let folder_r = RECT { left: close_r.left - 74, top: 15, right: close_r.left - 6, bottom: PV_H - 15 };
+    let blur_r = RECT { left: folder_r.left - 66, top: 15, right: folder_r.left - 6, bottom: PV_H - 15 };
+    let copy_r = RECT { left: blur_r.left - 68, top: 15, right: blur_r.left - 6, bottom: PV_H - 15 };
+    (close_r, img_r, copy_r, blur_r, folder_r)
 }
 
 fn pt_in(r: &RECT, x: i32, y: i32) -> bool {
@@ -313,28 +314,74 @@ fn pt_in(r: &RECT, x: i32, y: i32) -> bool {
 }
 
 fn pv_hit(x: i32, y: i32) -> i32 {
-    let (close_r, img_r, copy_r, open_r, folder_r) = pv_rects();
+    let (close_r, img_r, copy_r, blur_r, folder_r) = pv_rects();
     if pt_in(&close_r, x, y) { PV_HIT_CLOSE }
     else if pt_in(&copy_r, x, y) { PV_HIT_COPY }
-    else if pt_in(&open_r, x, y) { PV_HIT_OPEN }
+    else if pt_in(&blur_r, x, y) { PV_HIT_BLUR }
     else if pt_in(&folder_r, x, y) { PV_HIT_FOLDER }
-    else if pt_in(&img_r, x, y) { 5 } // Thumbnail drag handle
+    else if pt_in(&img_r, x, y) { PV_HIT_THUMB }
     else { PV_HIT_NONE }
 }
 
-unsafe fn pv_round_fill(dc: HDC, r: &RECT, rad: i32, fill: u32, border: Option<u32>) {
-    let br = CreateSolidBrush(fill);
-    let pen = match border {
-        Some(c) => CreatePen(PS_SOLID, 1, c),
-        None => GetStockObject(NULL_PEN) as HPEN,
-    };
-    let ob = SelectObject(dc, br as HGDIOBJ);
-    let op = SelectObject(dc, pen as HGDIOBJ);
-    RoundRect(dc, r.left, r.top, r.right + 1, r.bottom + 1, rad * 2, rad * 2);
-    SelectObject(dc, op);
-    SelectObject(dc, ob);
-    DeleteObject(br as HGDIOBJ);
-    if border.is_some() { DeleteObject(pen as HGDIOBJ); }
+unsafe fn blur_bitmap_inplace(bmp: HBITMAP, w: i32, h: i32) {
+    if bmp.is_null() || w < 4 || h < 4 {
+        return;
+    }
+    let hdc = GetDC(null_mut());
+    let mut bi: BITMAPINFO = std::mem::zeroed();
+    bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    if GetDIBits(hdc, bmp, 0, h as u32, pixels.as_mut_ptr() as *mut _, &mut bi, DIB_RGB_COLORS) != 0 {
+        let mut tmp = pixels.clone();
+        let rad = 5i32;
+        let uw = w as usize;
+        let uh = h as usize;
+        for _ in 0..2 {
+            for y in 0..uh {
+                for x in 0..uw {
+                    let (mut rb, mut rg, mut rr, mut cnt) = (0u32, 0u32, 0u32, 0u32);
+                    let x0 = (x as i32 - rad).max(0) as usize;
+                    let x1 = (x as i32 + rad).min(w - 1) as usize;
+                    for nx in x0..=x1 {
+                        let i = (y * uw + nx) * 4;
+                        rb += pixels[i] as u32;
+                        rg += pixels[i + 1] as u32;
+                        rr += pixels[i + 2] as u32;
+                        cnt += 1;
+                    }
+                    let o = (y * uw + x) * 4;
+                    tmp[o] = (rb / cnt) as u8;
+                    tmp[o + 1] = (rg / cnt) as u8;
+                    tmp[o + 2] = (rr / cnt) as u8;
+                }
+            }
+            for y in 0..uh {
+                for x in 0..uw {
+                    let (mut rb, mut rg, mut rr, mut cnt) = (0u32, 0u32, 0u32, 0u32);
+                    let y0 = (y as i32 - rad).max(0) as usize;
+                    let y1 = (y as i32 + rad).min(h - 1) as usize;
+                    for ny in y0..=y1 {
+                        let i = (ny * uw + x) * 4;
+                        rb += tmp[i] as u32;
+                        rg += tmp[i + 1] as u32;
+                        rr += tmp[i + 2] as u32;
+                        cnt += 1;
+                    }
+                    let o = (y * uw + x) * 4;
+                    pixels[o] = (rb / cnt) as u8;
+                    pixels[o + 1] = (rg / cnt) as u8;
+                    pixels[o + 2] = (rr / cnt) as u8;
+                }
+            }
+        }
+        SetDIBits(hdc, bmp, 0, h as u32, pixels.as_ptr() as *const _, &bi, DIB_RGB_COLORS);
+    }
+    ReleaseDC(null_mut(), hdc);
 }
 
 unsafe fn pv_draw_txt(dc: HDC, s: &str, r: &RECT, f: HFONT, col: u32, flags: u32) {
@@ -357,6 +404,7 @@ unsafe fn close_snip_preview() {
         p.path = None;
         p.hover = PV_HIT_NONE;
         p.copied_flash = false;
+        p.blurred = false;
         let h = p.hwnd;
         p.hwnd = null_mut();
         h
@@ -372,27 +420,32 @@ unsafe fn pv_paint(hwnd: HWND) {
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
     let hdc = BeginPaint(hwnd, &mut ps);
     if hdc.is_null() { return; }
-    let mem = CreateCompatibleDC(hdc);
-    let back = CreateCompatibleBitmap(hdc, PV_W, PV_H);
-    let old_b = SelectObject(mem, back as HGDIOBJ);
+    let Some(mut canvas) = crate::canvas::Canvas::new(PV_W, PV_H) else {
+        EndPaint(hwnd, &ps);
+        return;
+    };
+    let dc = canvas.dc;
+    let full = RECT { left: 0, top: 0, right: PV_W, bottom: PV_H };
 
-    let th = crate::theme::current();
-    let rim = crate::theme::rim_colors();
-    let bg = if th.light { 0x00F6F5F2 } else { 0x001F1A18 };
-    let card = if th.light { 0x00EAE7E2 } else { 0x002B2421 };
-    let bg_br = CreateSolidBrush(bg);
-    FillRect(mem, &RECT { left: 0, top: 0, right: PV_W, bottom: PV_H }, bg_br);
-    DeleteObject(bg_br as HGDIOBJ);
+    let bg = crate::util::rgb(24, 30, 44);
+    let btn_bg = crate::util::rgb(33, 42, 60);
+    let btn_hov = crate::util::rgb(44, 56, 80);
+    let accent = crate::util::rgb(96, 165, 250);
+    let text_pri = crate::util::rgb(248, 250, 252);
+    let text_sec = crate::util::rgb(164, 178, 202);
+    let border_col = crate::util::rgb(148, 172, 208);
+
+    canvas.blend_round_rect(&full, 8, bg, 1.0);
 
     let f_title = CreateFontW(
-        -13, 0, 0, 0, 600, 0, 0, 0,
-        DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32,
-        6, DEFAULT_PITCH as u32, wide("Segoe UI Variable Text").as_ptr(),
-    );
-    let f_btn = CreateFontW(
         -12, 0, 0, 0, 600, 0, 0, 0,
         DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32,
         6, DEFAULT_PITCH as u32, wide("Segoe UI Variable Text").as_ptr(),
+    );
+    let f_sub = CreateFontW(
+        -11, 0, 0, 0, 400, 0, 0, 0,
+        DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32,
+        6, DEFAULT_PITCH as u32, wide("Segoe UI Variable Small").as_ptr(),
     );
     let f_ic = CreateFontW(
         -12, 0, 0, 0, 400, 0, 0, 0,
@@ -400,82 +453,107 @@ unsafe fn pv_paint(hwnd: HWND) {
         6, DEFAULT_PITCH as u32, wide("Segoe Fluent Icons").as_ptr(),
     );
 
-    let (close_r, img_r, copy_r, open_r, folder_r) = pv_rects();
+    let (close_r, img_r, copy_r, blur_r, folder_r) = pv_rects();
 
     PREVIEW.with(|p| {
         let p = p.borrow();
-        pv_draw_txt(
-            mem,
-            &format!("Screenshot  ·  {} × {}", p.w, p.h),
-            &RECT { left: 14, top: 8, right: PV_W - 44, bottom: 32 },
-            f_title,
-            th.text,
-            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
-        );
-        if p.hover == PV_HIT_CLOSE {
-            pv_round_fill(mem, &close_r, 6, 0x004842E8, None);
-        }
-        pv_draw_txt(
-            mem,
-            "\u{E711}",
-            &close_r,
-            f_ic,
-            if p.hover == PV_HIT_CLOSE { 0x00FFFFFF } else { th.text_secondary },
-            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
-        );
 
-        // Thumbnail frame + aspect-fit live screenshot preview
-        pv_round_fill(mem, &img_r, 8, card, Some(rim.rim));
+        // Thumbnail preview well
+        canvas.blend_round_rect(&img_r, 6, crate::util::rgb(14, 18, 28), 1.0);
         if !p.bmp.is_null() && p.w > 0 && p.h > 0 {
-            let max_w = (img_r.right - img_r.left - 8).max(1);
-            let max_h = (img_r.bottom - img_r.top - 8).max(1);
+            let max_w = (img_r.right - img_r.left - 4).max(1);
+            let max_h = (img_r.bottom - img_r.top - 4).max(1);
             let scale = (max_w as f32 / p.w as f32).min(max_h as f32 / p.h as f32);
             let dw = (p.w as f32 * scale).round().max(1.0) as i32;
             let dh = (p.h as f32 * scale).round().max(1.0) as i32;
             let dx = img_r.left + (img_r.right - img_r.left - dw) / 2;
             let dy = img_r.top + (img_r.bottom - img_r.top - dh) / 2;
-            let sdc = CreateCompatibleDC(mem);
+            let sdc = CreateCompatibleDC(dc);
             let os = SelectObject(sdc, p.bmp as HGDIOBJ);
-            SetStretchBltMode(mem, HALFTONE as i32);
-            StretchBlt(mem, dx, dy, dw, dh, sdc, 0, 0, p.w, p.h, SRCCOPY);
+            SetStretchBltMode(dc, HALFTONE as i32);
+            StretchBlt(dc, dx, dy, dw, dh, sdc, 0, 0, p.w, p.h, SRCCOPY);
             SelectObject(sdc, os);
             DeleteDC(sdc);
         }
+        canvas.stroke_round_rect_aa(&img_r, 6, accent, 0.45);
 
-        // Action buttons: Copy (accent), Open, Folder
-        let copy_bg = if p.copied_flash {
-            0x00589E36
-        } else if p.hover == PV_HIT_COPY {
-            rim.rim_hover
-        } else {
-            rim.rim
-        };
-        pv_round_fill(mem, &copy_r, 6, copy_bg, None);
+        // Camera icon + Screenshot Captured · Drag to stash
         pv_draw_txt(
-            mem,
-            if p.copied_flash { "✓  Copied!" } else { "Copy image" },
-            &copy_r,
-            f_btn,
-            0x00FFFFFF,
+            dc,
+            "\u{E722}",
+            &RECT { left: img_r.right + 10, top: 12, right: img_r.right + 28, bottom: 32 },
+            f_ic,
+            accent,
             DT_SINGLELINE | DT_VCENTER | DT_CENTER,
         );
+        let title_str = if p.copied_flash {
+            "Copied to Clipboard!"
+        } else if p.blurred {
+            "Blurred & Copied"
+        } else {
+            "Screenshot Captured"
+        };
+        pv_draw_txt(
+            dc,
+            title_str,
+            &RECT { left: img_r.right + 32, top: 12, right: copy_r.left - 8, bottom: 32 },
+            f_title,
+            text_pri,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+        );
+        pv_draw_txt(
+            dc,
+            &format!("Drag to stash  ·  {}×{}", p.w, p.h),
+            &RECT { left: img_r.right + 10, top: 32, right: copy_r.left - 8, bottom: 52 },
+            f_sub,
+            text_sec,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+        );
 
-        let btn_fill = |id: i32| if p.hover == id { th.panel_hover } else { card };
-        pv_round_fill(mem, &open_r, 6, btn_fill(PV_HIT_OPEN), Some(th.divider));
-        pv_draw_txt(mem, "Open", &open_r, f_btn, th.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        // Copy pill
+        let copy_bg = if p.copied_flash {
+            crate::util::rgb(42, 132, 78)
+        } else if p.hover == PV_HIT_COPY {
+            btn_hov
+        } else {
+            btn_bg
+        };
+        canvas.blend_round_rect(&copy_r, 7, copy_bg, 1.0);
+        canvas.stroke_round_rect_aa(&copy_r, 7, border_col, 0.28);
+        pv_draw_txt(dc, if p.copied_flash { "Copied" } else { "Copy" }, &copy_r, f_title, text_pri, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 
-        pv_round_fill(mem, &folder_r, 6, btn_fill(PV_HIT_FOLDER), Some(th.divider));
-        pv_draw_txt(mem, "Folder", &folder_r, f_btn, th.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        // Blur pill
+        let blur_bg = if p.blurred {
+            crate::util::rgb(36, 68, 114)
+        } else if p.hover == PV_HIT_BLUR {
+            btn_hov
+        } else {
+            btn_bg
+        };
+        canvas.blend_round_rect(&blur_r, 7, blur_bg, 1.0);
+        canvas.stroke_round_rect_aa(&blur_r, 7, if p.blurred { accent } else { border_col }, 0.34);
+        pv_draw_txt(dc, "Blur", &blur_r, f_title, text_pri, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+
+        // Folder / Stash pill
+        canvas.blend_round_rect(&folder_r, 7, if p.hover == PV_HIT_FOLDER { btn_hov } else { btn_bg }, 1.0);
+        canvas.stroke_round_rect_aa(&folder_r, 7, border_col, 0.28);
+        pv_draw_txt(dc, "Folder", &folder_r, f_title, text_pri, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+
+        // Close button
+        if p.hover == PV_HIT_CLOSE {
+            canvas.blend_round_rect(&close_r, 5, crate::util::rgb(224, 68, 72), 0.90);
+        }
+        pv_draw_txt(dc, "\u{E711}", &close_r, f_ic, if p.hover == PV_HIT_CLOSE { text_pri } else { text_sec }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     });
 
+    // Crisp glowing sky-blue outer rim aligned to DWM 8px corners
+    canvas.stroke_round_rect_aa(&full, 8, accent, 0.65);
+
     DeleteObject(f_title as HGDIOBJ);
-    DeleteObject(f_btn as HGDIOBJ);
+    DeleteObject(f_sub as HGDIOBJ);
     DeleteObject(f_ic as HGDIOBJ);
 
-    BitBlt(hdc, 0, 0, PV_W, PV_H, mem, 0, 0, SRCCOPY);
-    SelectObject(mem, old_b);
-    DeleteObject(back as HGDIOBJ);
-    DeleteDC(mem);
+    BitBlt(hdc, 0, 0, PV_W, PV_H, dc, 0, 0, SRCCOPY);
     EndPaint(hwnd, &ps);
 }
 
@@ -527,19 +605,21 @@ unsafe extern "system" fn pv_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                         }
                     }
                 }
-                PV_HIT_OPEN => {
-                    let path = PREVIEW.with(|p| p.borrow().path.clone());
-                    if let Some(fp) = path {
-                        let viewer = std::env::current_exe()
-                            .ok()
-                            .and_then(|e| e.parent().map(|d| d.join("winrust-viewer.exe")));
-                        if let Some(exe) = viewer.filter(|e| e.exists()) {
-                            let _ = std::process::Command::new(exe).arg(&fp).spawn();
-                        } else {
-                            crate::util::launch(&fp.to_string_lossy());
-                        }
+                PV_HIT_BLUR => {
+                    let info = PREVIEW.with(|p| {
+                        let p = p.borrow();
+                        if !p.bmp.is_null() { Some((p.bmp, p.w, p.h)) } else { None }
+                    });
+                    if let Some((b, w, h)) = info {
+                        blur_bitmap_inplace(b, w, h);
+                        let _ = copy_hbm_to_clipboard(hwnd, b, w, h);
+                        PREVIEW.with(|p| {
+                            let mut p = p.borrow_mut();
+                            p.blurred = true;
+                            p.copied_flash = false;
+                        });
+                        InvalidateRect(hwnd, null_mut(), FALSE);
                     }
-                    close_snip_preview();
                 }
                 PV_HIT_FOLDER => {
                     let dir = std::env::var("USERPROFILE")
@@ -555,7 +635,7 @@ unsafe extern "system" fn pv_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                     }
                     close_snip_preview();
                 }
-                5 => {
+                PV_HIT_THUMB => {
                     // Drag the captured screenshot PNG straight into any Windows app!
                     let path = PREVIEW.with(|p| p.borrow().path.clone());
                     if let Some(fp) = path {
@@ -614,8 +694,9 @@ unsafe fn show_snip_preview(bmp: HBITMAP, w: i32, h: i32, path: Option<std::path
 
     let mut work: RECT = std::mem::zeroed();
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut RECT as *mut core::ffi::c_void, 0);
-    let px = work.right - PV_W - 16;
-    let py = work.bottom - PV_H - 16;
+    // Centered floating toast pill right above the center taskbar dock
+    let px = work.left + ((work.right - work.left) - PV_W) / 2;
+    let py = work.bottom - PV_H - 14;
 
     let hwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
