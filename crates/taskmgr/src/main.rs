@@ -1084,6 +1084,132 @@ unsafe fn round_grad_h(dc: HDC, r: &RECT, rad: i32, left: u32, right: u32, borde
     }
 }
 
+thread_local! {
+    static PAINT_BUF: std::cell::Cell<(*mut u32, i32, i32)> = std::cell::Cell::new((null_mut(), 0, 0));
+}
+
+fn px_to_col(p: u32) -> u32 {
+    ((p & 0xFF) << 16) | (p & 0xFF00) | ((p >> 16) & 0xFF)
+}
+
+fn buf_get(x: i32, y: i32) -> Option<u32> {
+    PAINT_BUF.with(|b| {
+        let (ptr, w, h) = b.get();
+        if ptr.is_null() || x < 0 || y < 0 || x >= w || y >= h {
+            None
+        } else {
+            Some(unsafe { px_to_col(*ptr.add((y * w + x) as usize)) })
+        }
+    })
+}
+
+fn buf_set(x: i32, y: i32, col: u32) {
+    PAINT_BUF.with(|b| {
+        let (ptr, w, h) = b.get();
+        if !ptr.is_null() && x >= 0 && y >= 0 && x < w && y < h {
+            unsafe { *ptr.add((y * w + x) as usize) = px_to_col(col); }
+        }
+    });
+}
+
+fn round_cov(x: i32, y: i32, l: f32, t: f32, rr: f32, b: f32, rad: f32) -> u32 {
+    const N: i32 = 8;
+    let mut inside = 0u32;
+    for sy in 0..N {
+        let fy = y as f32 + (sy as f32 + 0.5) / N as f32;
+        if fy < t || fy > b { continue; }
+        let dy = if fy < t + rad { t + rad - fy } else if fy > b - rad { fy - (b - rad) } else { 0.0 };
+        for sx in 0..N {
+            let fx = x as f32 + (sx as f32 + 0.5) / N as f32;
+            if fx < l || fx > rr { continue; }
+            let dx = if fx < l + rad { l + rad - fx } else if fx > rr - rad { fx - (rr - rad) } else { 0.0 };
+            if dx * dx + dy * dy <= rad * rad { inside += 1; }
+        }
+    }
+    inside
+}
+
+unsafe fn aa_round_corners<D: FnOnce(), C: Fn(i32, i32) -> u32>(
+    r: &RECT,
+    rad: i32,
+    border: Option<u32>,
+    draw_base: D,
+    color_at: C,
+) {
+    let box_sz = rad + 2;
+    let lf = r.left as f32;
+    let tf = r.top as f32;
+    let rr = (r.right + 1) as f32;
+    let bf = (r.bottom + 1) as f32;
+    let rf = rad as f32;
+    let corners = [
+        (r.left - 1, r.top - 1),
+        (r.right - rad, r.top - 1),
+        (r.left - 1, r.bottom - rad),
+        (r.right - rad, r.bottom - rad),
+    ];
+    let active = PAINT_BUF.with(|bb| !bb.get().0.is_null());
+    if !active || rad <= 0 {
+        draw_base();
+        return;
+    }
+    let n = (box_sz * box_sz) as usize;
+    let mut saved: Vec<Vec<u32>> = Vec::with_capacity(4);
+    for &(bx, by) in &corners {
+        let mut v = vec![0u32; n];
+        for yy in 0..box_sz {
+            for xx in 0..box_sz {
+                if let Some(c) = buf_get(bx + xx, by + yy) {
+                    v[(yy * box_sz + xx) as usize] = c;
+                }
+            }
+        }
+        saved.push(v);
+    }
+    draw_base();
+    for (ci, &(bx, by)) in corners.iter().enumerate() {
+        for yy in 0..box_sz {
+            for xx in 0..box_sz {
+                let x = bx + xx;
+                let y = by + yy;
+                let cov_out = round_cov(x, y, lf, tf, rr, bf, rf) as f32 / 64.0;
+                let bgc = saved[ci][(yy * box_sz + xx) as usize];
+                let fill_c = color_at(x, y);
+                let col = if let Some(bc) = border {
+                    let cov_in = round_cov(x, y, lf + 1.0, tf + 1.0, rr - 1.0, bf - 1.0, (rf - 1.0).max(0.0)) as f32 / 64.0;
+                    let with_border = blend(bc, bgc, cov_out);
+                    blend(fill_c, with_border, cov_in)
+                } else {
+                    blend(fill_c, bgc, cov_out)
+                };
+                buf_set(x, y, col);
+            }
+        }
+    }
+}
+
+unsafe fn aa_fill(dc: HDC, r: &RECT, rad: i32, fill: u32) {
+    aa_round_corners(r, rad, None, || round_rect_fill(dc, r, rad, fill, None), |_x, _y| fill);
+}
+
+unsafe fn aa_grad_v(dc: HDC, r: &RECT, rad: i32, top: u32, bot: u32, border: Option<u32>) {
+    let span = (r.bottom - r.top).max(1) as f32;
+    let top_y = r.top;
+    aa_round_corners(r, rad, border, || round_grad_v(dc, r, rad, top, bot, border), |_x, y| {
+        let t = ((y - top_y) as f32 / span).clamp(0.0, 1.0);
+        blend(bot, top, t)
+    });
+}
+
+unsafe fn aa_grad_h(dc: HDC, r: &RECT, rad: i32, left: u32, right: u32, border: Option<u32>) {
+    let span = (r.right - r.left).max(1) as f32;
+    let left_x = r.left;
+    aa_round_corners(r, rad, border, || round_grad_h(dc, r, rad, left, right, border), |x, _y| {
+        let t = ((x - left_x) as f32 / span).clamp(0.0, 1.0);
+        blend(right, left, t)
+    });
+}
+
 unsafe fn ferrum_btn(dc: HDC, r: &RECT, label: &str, font: HFONT, pal: Palette, hovered: bool, active: bool) {
     let (top_c, bot_c, bd_c, fg) = if active {
         (blend(pal.accent, pal.card, 0.62), blend(pal.accent, pal.card, 0.42), pal.accent, rgb(255, 255, 255))
@@ -1096,9 +1222,9 @@ unsafe fn ferrum_btn(dc: HDC, r: &RECT, label: &str, font: HFONT, pal: Palette, 
     };
     if pal.dark && (active || hovered) {
         let halo = RECT { left: r.left - 1, top: r.top - 1, right: r.right + 1, bottom: r.bottom + 1 };
-        round_rect_fill(dc, &halo, 10, blend(pal.accent, pal.bg, 0.18), None);
+        aa_fill(dc, &halo, 10, blend(pal.accent, pal.bg, 0.18));
     }
-    round_grad_v(dc, r, 9, top_c, bot_c, Some(bd_c));
+    aa_grad_v(dc, r, 9, top_c, bot_c, Some(bd_c));
     draw_text(dc, label, r, font, fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 }
 
@@ -1199,7 +1325,21 @@ unsafe fn paint(hwnd: HWND) {
     if w <= 0 || h <= 0 { EndPaint(hwnd, &ps); return; }
 
     let mem = CreateCompatibleDC(hdc);
-    let bmp = CreateCompatibleBitmap(hdc, w, h);
+    let mut bmi: BITMAPINFO = std::mem::zeroed();
+    bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    let mut bits: *mut core::ffi::c_void = null_mut();
+    let mut bmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+    if bmp.is_null() {
+        bmp = CreateCompatibleBitmap(hdc, w, h);
+        bits = null_mut();
+    }
+    let (bw, bh) = if bits.is_null() { (0, 0) } else { (w, h) };
+    PAINT_BUF.with(|b| b.set((bits as *mut u32, bw, bh)));
     let old_bmp = SelectObject(mem, bmp as HGDIOBJ);
 
     let f_title = make_font(12, 600, "Segoe UI Variable Text");
@@ -1289,7 +1429,7 @@ unsafe fn paint(hwnd: HWND) {
                 let panel_border = if pal.dark { rgb(55, 73, 96) } else { pal.border };
                 round_grad_v(mem, &panel, 12, panel_top, pal.card, Some(panel_border));
                 let back_r = back_btn_rect();
-                round_rect_fill(mem, &back_r, 6, if d.hover == HIT_BACK { pal.row_sel } else { pal.row_hov }, None);
+                aa_fill(mem, &back_r, 6, if d.hover == HIT_BACK { pal.row_sel } else { pal.row_hov });
                 draw_text(mem, "← Processes", &back_r, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 
                 let (hist, max_v, col, main_val, sub_label, stats): (&VecDeque<f64>, f64, u32, String, String, Vec<(&str, String)>) = match kind {
@@ -1502,7 +1642,7 @@ unsafe fn paint(hwnd: HWND) {
                 let boost_lbl = if boost_ok { d.boost_msg.as_str() } else { "Boost RAM" };
                 if pal.dark {
                     let glow = RECT { left: r_boost.left - 2, top: r_boost.top - 2, right: r_boost.right + 2, bottom: r_boost.bottom + 2 };
-                    round_rect_fill(mem, &glow, 11, blend(rgb(96, 165, 250), pal.bg, if d.hover == HIT_BOOST { 0.42 } else { 0.24 }), None);
+                    aa_fill(mem, &glow, 11, blend(rgb(96, 165, 250), pal.bg, if d.hover == HIT_BOOST { 0.42 } else { 0.24 }));
                     let (lc, rc) = if boost_ok {
                         (rgb(52, 211, 153), rgb(56, 189, 248))
                     } else if d.hover == HIT_BOOST {
@@ -1510,7 +1650,7 @@ unsafe fn paint(hwnd: HWND) {
                     } else {
                         (rgb(103, 232, 249), rgb(129, 140, 248))
                     };
-                    round_grad_h(mem, &r_boost, 10, lc, rc, None);
+                    aa_grad_h(mem, &r_boost, 9, lc, rc, None);
                     draw_text(mem, boost_lbl, &r_boost, f_semi, rgb(10, 22, 40), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
                 } else {
                     let boost_bg = if boost_ok { blend(pal.ok, pal.card, 0.22) } else if d.hover == HIT_BOOST { pal.row_hov } else { pal.card };
@@ -1521,7 +1661,7 @@ unsafe fn paint(hwnd: HWND) {
 
                 let filter_fill = if pal.dark { rgb(24, 38, 52) } else { pal.card };
                 let filter_border = if d.filter_focused { pal.accent } else if pal.dark { rgb(56, 74, 98) } else { pal.border };
-                round_grad_v(mem, &r_filter, 9, filter_fill, filter_fill, Some(filter_border));
+                aa_grad_v(mem, &r_filter, 9, filter_fill, filter_fill, Some(filter_border));
                 let f_owned;
                 let f_txt = if d.filter.is_empty() {
                     if d.filter_focused { "|" } else { "Filter processes…" }
@@ -1538,10 +1678,10 @@ unsafe fn paint(hwnd: HWND) {
                         } else {
                             (rgb(74, 40, 52), rgb(58, 30, 40), rgb(122, 58, 70), rgb(244, 156, 166))
                         };
-                        round_grad_v(mem, &r_end, 9, tc, bc, Some(bd));
+                        aa_grad_v(mem, &r_end, 9, tc, bc, Some(bd));
                         draw_text(mem, "End task", &r_end, f_semi, fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
                     } else {
-                        round_grad_v(mem, &r_end, 9, rgb(28, 39, 56), rgb(22, 31, 46), Some(rgb(46, 62, 86)));
+                        aa_grad_v(mem, &r_end, 9, rgb(28, 39, 56), rgb(22, 31, 46), Some(rgb(46, 62, 86)));
                         draw_text(mem, "End task", &r_end, f_semi, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
                     }
                 } else {
@@ -1553,6 +1693,7 @@ unsafe fn paint(hwnd: HWND) {
     });
 
     BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+    PAINT_BUF.with(|b| b.set((null_mut(), 0, 0)));
     for f in [f_title, f_big, f_huge, f_body, f_semi, f_mono, f_icon] { DeleteObject(f as HGDIOBJ); }
     SelectObject(mem, old_bmp);
     DeleteObject(bmp as HGDIOBJ);
