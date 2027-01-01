@@ -590,18 +590,18 @@ unsafe fn reload_all(hwnd: HWND, reload_wp: bool) {
     InvalidateRect(hwnd, null_mut(), FALSE);
 }
 
-static DESK_TAB: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-static DESK_PAGE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-static DESK_HOVER_TAB: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
-static DESK_HOVER_TILE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
-static DESK_HOVER_DOCK: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+static DESK_SCROLL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static DESK_HOVER_ITEM: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 
-const LAUNCHER_X: i32 = 20;
-const LAUNCHER_Y: i32 = 20;
-const LAUNCHER_W: i32 = 396;
-const LAUNCHER_H: i32 = 384;
+const COL_X: i32 = 20;
+const COL_Y: i32 = 20;
+const COL_W: i32 = 76;
+const ROW_H: i32 = 80;
+const COLS: i32 = 3;
+const HDR_W: i32 = COL_W * COLS - 6;
+const HDR_H: i32 = 24;
 
-fn classify_desktop_item(it: &DesktopItem) -> usize {
+fn is_game_or_media(it: &DesktopItem) -> bool {
     let n = it.name.to_ascii_lowercase();
     let ext = it
         .path
@@ -610,7 +610,6 @@ fn classify_desktop_item(it: &DesktopItem) -> usize {
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
 
-    // Steam / Epic / Ubisoft / Battle.net desktop shortcuts are .url files
     if ext == "url" {
         if let Ok(body) = std::fs::read_to_string(&it.path) {
             let b = body.to_ascii_lowercase();
@@ -620,12 +619,12 @@ fn classify_desktop_item(it: &DesktopItem) -> usize {
                 || b.contains("battlenet://")
                 || b.contains("rungameid")
             {
-                return 1; // Games
+                return true;
             }
         }
     }
 
-    if n.contains("steam")
+    n.contains("steam")
         || n.contains("dota")
         || n.contains("game")
         || n.contains("epic")
@@ -647,10 +646,7 @@ fn classify_desktop_item(it: &DesktopItem) -> usize {
         || n.contains("fifa")
         || n.contains("elden")
         || n.contains("cyberpunk")
-    {
-        return 1; // Games
-    }
-    if n.contains("vlc")
+        || n.contains("vlc")
         || n.contains("spotify")
         || n.contains("music")
         || n.contains("video")
@@ -669,114 +665,87 @@ fn classify_desktop_item(it: &DesktopItem) -> usize {
         || n.contains("youtube")
         || n.contains("discord")
         || n.contains("telegram")
-    {
-        return 2; // Media
+}
+
+fn split_groups(items: &[DesktopItem]) -> (Vec<usize>, Vec<usize>) {
+    let mut sys_dev = Vec::new();
+    let mut games_media = Vec::new();
+    for (i, it) in items.iter().enumerate() {
+        if is_game_or_media(it) {
+            games_media.push(i);
+        } else {
+            sys_dev.push(i);
+        }
     }
-    0 // Dev & System
+    (sys_dev, games_media)
 }
 
-fn tab_all_items(items: &[DesktopItem], tab: usize) -> Vec<usize> {
-    items
-        .iter()
-        .enumerate()
-        .filter(|(_, it)| classify_desktop_item(it) == tab)
-        .map(|(i, _)| i)
-        .collect()
-}
+/// Returns `(sys_header_rect, games_header_rect, Vec<(item_idx, cell_rect)>)`.
+fn compute_open_layout(items: &[DesktopItem]) -> (RECT, RECT, Vec<(usize, RECT)>) {
+    let scroll = DESK_SCROLL.load(std::sync::atomic::Ordering::Relaxed);
+    let (sys_dev, games_media) = split_groups(items);
+    let mut cells = Vec::with_capacity(items.len());
 
-fn tab_items(items: &[DesktopItem], tab: usize) -> Vec<usize> {
-    let all = tab_all_items(items, tab);
-    let pages = (all.len() + 11) / 12;
-    let page = if pages == 0 {
-        0
-    } else {
-        DESK_PAGE
-            .load(std::sync::atomic::Ordering::Relaxed)
-            .min(pages - 1)
+    let y0 = COL_Y - scroll;
+    let sys_hdr = RECT {
+        left: COL_X,
+        top: y0,
+        right: COL_X + HDR_W,
+        bottom: y0 + HDR_H,
     };
-    all.into_iter().skip(page * 12).take(12).collect()
+    let sys_top = sys_hdr.bottom + 10;
+    // Cap visible rows before Games & Media if System & Dev is huge, or lay them out cleanly
+    let sys_cap = sys_dev.len().min(15);
+    for (slot, &idx) in sys_dev.iter().take(sys_cap).enumerate() {
+        let c = (slot as i32) % COLS;
+        let r = (slot as i32) / COLS;
+        let left = COL_X + c * COL_W;
+        let top = sys_top + r * ROW_H;
+        cells.push((
+            idx,
+            RECT {
+                left,
+                top,
+                right: left + COL_W - 6,
+                bottom: top + ROW_H - 4,
+            },
+        ));
+    }
+    let sys_rows = ((sys_cap as i32) + COLS - 1) / COLS;
+    let gm_y = sys_top + sys_rows.max(1) * ROW_H + 14;
+    let gm_hdr = RECT {
+        left: COL_X,
+        top: gm_y,
+        right: COL_X + HDR_W,
+        bottom: gm_y + HDR_H,
+    };
+    let gm_top = gm_hdr.bottom + 10;
+    for (slot, &idx) in games_media.iter().enumerate() {
+        let c = (slot as i32) % COLS;
+        let r = (slot as i32) / COLS;
+        let left = COL_X + c * COL_W;
+        let top = gm_top + r * ROW_H;
+        cells.push((
+            idx,
+            RECT {
+                left,
+                top,
+                right: left + COL_W - 6,
+                bottom: top + ROW_H - 4,
+            },
+        ));
+    }
+
+    (sys_hdr, gm_hdr, cells)
 }
 
 fn short_tile_label(name: &str) -> String {
     let trimmed = name.trim();
-    if trimmed.chars().count() <= 22 {
+    if trimmed.chars().count() <= 20 {
         trimmed.to_string()
     } else {
-        let s: String = trimmed.chars().take(20).collect();
+        let s: String = trimmed.chars().take(18).collect();
         format!("{}…", s.trim_end())
-    }
-}
-
-fn dock_items(items: &[DesktopItem]) -> Vec<usize> {
-    let mut out: Vec<usize> = items
-        .iter()
-        .enumerate()
-        .filter(|(_, it)| classify_desktop_item(it) != 0)
-        .map(|(i, _)| i)
-        .take(6)
-        .collect();
-    if out.len() < 6 {
-        for (i, _) in items.iter().enumerate() {
-            if !out.contains(&i) {
-                out.push(i);
-                if out.len() >= 6 {
-                    break;
-                }
-            }
-        }
-    }
-    out
-}
-
-fn launcher_tab_rect(idx: usize) -> RECT {
-    let pad = 14;
-    let bar_l = LAUNCHER_X + pad + 4;
-    let bar_w = LAUNCHER_W - pad * 2 - 8;
-    let tw = bar_w / 3;
-    RECT {
-        left: bar_l + idx as i32 * tw,
-        top: LAUNCHER_Y + 14,
-        right: bar_l + (idx as i32 + 1) * tw,
-        bottom: LAUNCHER_Y + 42,
-    }
-}
-
-fn launcher_tile_rect(slot: usize) -> RECT {
-    let col = (slot % 4) as i32;
-    let row = (slot / 4) as i32;
-    let pad = 14;
-    let gap = 10;
-    let tw = (LAUNCHER_W - pad * 2 - gap * 3) / 4;
-    let th = 92;
-    let left = LAUNCHER_X + pad + col * (tw + gap);
-    let top = LAUNCHER_Y + 56 + row * (th + gap);
-    RECT {
-        left,
-        top,
-        right: left + tw,
-        bottom: top + th,
-    }
-}
-
-fn right_dock_rect(w: i32, h: i32, count: usize) -> RECT {
-    let n = count.max(1).min(6) as i32;
-    let dw = 50;
-    let dh = n * 44 + 16;
-    let top = ((h - 60 - dh) / 2).max(160);
-    RECT {
-        left: w - dw - 20,
-        top,
-        right: w - 20,
-        bottom: top + dh,
-    }
-}
-
-fn right_dock_slot_rect(dock: &RECT, slot: usize) -> RECT {
-    RECT {
-        left: dock.left + 6,
-        top: dock.top + 8 + slot as i32 * 44,
-        right: dock.right - 6,
-        bottom: dock.top + 8 + slot as i32 * 44 + 38,
     }
 }
 
@@ -797,11 +766,10 @@ unsafe fn paint_obsidian_islands(
     items: &[DesktopItem],
 ) {
     use crate::canvas::Canvas;
-    use crate::util::{mix, rgb};
+    use crate::util::rgb;
 
     let c_bg = rgb(24, 27, 34);      // Smoked Obsidian #181B22
     let c_slate = rgb(43, 46, 54);   // Frosted Slate #2B2E36
-    let c_track = rgb(17, 20, 27);
     let c_cyan = rgb(104, 232, 250); // Electric Cyan #68E8FA
     let c_peri = rgb(106, 168, 255); // Periwinkle Blue #6AA8FF
     let c_viol = rgb(158, 123, 255); // Prism Violet #9E7BFF
@@ -809,10 +777,10 @@ unsafe fn paint_obsidian_islands(
     let c_txt = rgb(248, 250, 252);
     let c_dim = rgb(164, 174, 192);
 
-    let f_tab = CreateFontW(-12, 0, 0, 0, 500, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, 4, DEFAULT_PITCH as u32, wide("Segoe UI Variable Text").as_ptr());
+    let f_hdr = CreateFontW(-11, 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, 4, DEFAULT_PITCH as u32, wide("Cascadia Mono").as_ptr());
     let f_lbl = CreateFontW(-11, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, 4, DEFAULT_PITCH as u32, wide("Segoe UI Variable Small").as_ptr());
-    let f_clk = CreateFontW(-28, 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, 4, DEFAULT_PITCH as u32, wide("Segoe UI Variable Display").as_ptr());
-    let f_semi = CreateFontW(-12, 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, 4, DEFAULT_PITCH as u32, wide("Segoe UI Variable Text").as_ptr());
+    let f_clk = CreateFontW(-26, 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, 4, DEFAULT_PITCH as u32, wide("Segoe UI Variable Display").as_ptr());
+    let f_semi = CreateFontW(-11, 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, 4, DEFAULT_PITCH as u32, wide("Segoe UI Variable Text").as_ptr());
 
     let draw_t = |dc: HDC, s: &str, r: &RECT, f: HFONT, col: u32, flags: u32| {
         let mut rr = *r;
@@ -824,126 +792,115 @@ unsafe fn paint_obsidian_islands(
         SelectObject(dc, of);
     };
 
-    // 1. Top-Left Categorized App Launcher Card
-    if let Some(mut cv) = Canvas::new(LAUNCHER_W, LAUNCHER_H) {
-        BitBlt(cv.dc, 0, 0, LAUNCHER_W, LAUNCHER_H, mem, LAUNCHER_X, LAUNCHER_Y, SRCCOPY);
-        let full = RECT { left: 0, top: 0, right: LAUNCHER_W, bottom: LAUNCHER_H };
-        cv.blend_round_rect(&full, 14, c_bg, 0.94);
+    // 1. Open-Wallpaper Grouped Icons on the Left (// SYSTEM & DEV + // GAMES & MEDIA)
+    let (sys_hdr, gm_hdr, cells) = compute_open_layout(items);
+    let hov_item = DESK_HOVER_ITEM.load(std::sync::atomic::Ordering::Relaxed);
+    let max_vis_y = h - 64;
 
-        // Segmented tab track
-        let track = RECT { left: 14, top: 12, right: LAUNCHER_W - 14, bottom: 44 };
-        cv.blend_round_rect(&track, 14, c_track, 1.0);
-        cv.stroke_round_rect_aa(&track, 14, rgb(255, 255, 255), 0.10);
-
-        let cur_tab = DESK_TAB.load(std::sync::atomic::Ordering::Relaxed);
-        let hov_tab = DESK_HOVER_TAB.load(std::sync::atomic::Ordering::Relaxed);
-        let labels = ["Dev & System", "Games", "Media"];
-        for (ti, lbl) in labels.iter().enumerate() {
-            let mut tr = launcher_tab_rect(ti);
-            tr.left -= LAUNCHER_X;
-            tr.right -= LAUNCHER_X;
-            tr.top -= LAUNCHER_Y;
-            tr.bottom -= LAUNCHER_Y;
-            if ti == cur_tab {
-                let tw = (tr.right - tr.left).max(1);
-                let r_cap = ((tr.bottom - tr.top) / 2).max(1) as f32;
-                let cy_f = (tr.top + tr.bottom) as f32 * 0.5;
-                for x in tr.left..tr.right {
-                    let t = (x - tr.left) as f32 / tw as f32;
-                    let col = if t < 0.5 {
-                        mix(c_cyan, c_peri, t * 2.0)
-                    } else {
-                        mix(c_peri, c_viol, (t - 0.5) * 2.0)
-                    };
-                    let dx_l = (tr.left as f32 + r_cap) - (x as f32 + 0.5);
-                    let dx_r = (x as f32 + 0.5) - (tr.right as f32 - r_cap);
-                    let dx = dx_l.max(dx_r).max(0.0);
-                    let max_dy = (r_cap * r_cap - dx * dx).max(0.0).sqrt();
-                    let y0 = (cy_f - max_dy).round() as i32;
-                    let y1 = (cy_f + max_dy).round() as i32;
-                    if y1 > y0 {
-                        cv.blend_vline(x, y0, y1, col, 1.0);
-                    }
-                }
-                draw_t(cv.dc, lbl, &tr, f_semi, rgb(18, 22, 30), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-            } else {
-                if hov_tab == ti as i32 {
-                    cv.blend_round_rect(&tr, 12, c_slate, 0.85);
-                }
-                draw_t(cv.dc, lbl, &tr, f_tab, if hov_tab == ti as i32 { c_txt } else { c_dim }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+    for (hdr_r, label) in [(sys_hdr, "// SYSTEM & DEV"), (gm_hdr, "// GAMES & MEDIA")] {
+        if hdr_r.bottom > 0 && hdr_r.top < max_vis_y {
+            let hw = hdr_r.right - hdr_r.left;
+            let hh = hdr_r.bottom - hdr_r.top;
+            if let Some(mut cv) = Canvas::new(hw, hh) {
+                BitBlt(cv.dc, 0, 0, hw, hh, mem, hdr_r.left, hdr_r.top, SRCCOPY);
+                let full = RECT { left: 0, top: 0, right: hw, bottom: hh };
+                cv.blend_round_rect(&full, 7, c_bg, 0.88);
+                cv.stroke_round_rect_aa(&full, 7, rgb(255, 255, 255), 0.16);
+                draw_t(cv.dc, label, &RECT { left: 10, top: 0, right: hw - 8, bottom: hh }, f_hdr, c_dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                BitBlt(mem, hdr_r.left, hdr_r.top, hw, hh, cv.dc, 0, 0, SRCCOPY);
             }
         }
-
-        let all_idxs = tab_all_items(items, cur_tab);
-        let total_pages = ((all_idxs.len() + 11) / 12).max(1);
-        let cur_page = DESK_PAGE
-            .load(std::sync::atomic::Ordering::Relaxed)
-            .min(total_pages - 1);
-        let idxs = tab_items(items, cur_tab);
-        let hov_tile = DESK_HOVER_TILE.load(std::sync::atomic::Ordering::Relaxed);
-        if idxs.is_empty() {
-            draw_t(
-                cv.dc,
-                "No items in this category yet.\nRight-click desktop to refresh.",
-                &RECT { left: 20, top: 150, right: LAUNCHER_W - 20, bottom: 220 },
-                f_tab,
-                c_dim,
-                DT_CENTER | DT_WORDBREAK,
-            );
-        } else {
-            for (slot, &item_idx) in idxs.iter().enumerate() {
-                let it = &items[item_idx];
-                let mut tr = launcher_tile_rect(slot);
-                tr.left -= LAUNCHER_X;
-                tr.right -= LAUNCHER_X;
-                tr.top -= LAUNCHER_Y;
-                tr.bottom -= LAUNCHER_Y;
-                let hov = hov_tile == slot as i32;
-                cv.blend_round_rect(&tr, 10, if hov { rgb(54, 58, 70) } else { c_slate }, 0.92);
-                cv.stroke_round_rect_aa(&tr, 10, if hov { c_cyan } else { rgb(255, 255, 255) }, if hov { 0.82 } else { 0.14 });
-                if let Some(ref ic) = it.icon {
-                    let isz = 34;
-                    let ix = (tr.left + tr.right - isz) / 2;
-                    let iy = tr.top + 11;
-                    draw_app_icon(cv.dc, ix, iy, isz, ic);
-                }
-                let lbl = short_tile_label(&it.name);
-                draw_t(
-                    cv.dc,
-                    &lbl,
-                    &RECT { left: tr.left + 4, top: tr.top + 50, right: tr.right - 4, bottom: tr.bottom - 6 },
-                    f_lbl,
-                    c_txt,
-                    DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS | DT_EDITCONTROL,
-                );
-            }
-        }
-
-        if total_pages > 1 {
-            let ptxt = format!("Page {} / {}  ·  Scroll to view all", cur_page + 1, total_pages);
-            draw_t(
-                cv.dc,
-                &ptxt,
-                &RECT { left: 14, top: LAUNCHER_H - 22, right: LAUNCHER_W - 14, bottom: LAUNCHER_H - 4 },
-                f_lbl,
-                c_dim,
-                DT_SINGLELINE | DT_VCENTER | DT_CENTER,
-            );
-        }
-
-        cv.stroke_round_rect_aa(&full, 14, rgb(255, 255, 255), 0.22);
-        BitBlt(mem, LAUNCHER_X, LAUNCHER_Y, LAUNCHER_W, LAUNCHER_H, cv.dc, 0, 0, SRCCOPY);
     }
 
-    // 2. Top-Right Compact Telemetry & Clock Island
-    let tel_w = 348;
-    let tel_h = 114;
-    let tel_x = (w - tel_w - 20).max(LAUNCHER_X + LAUNCHER_W + 20);
-    let tel_y = 20;
+    for (idx, cell) in &cells {
+        if cell.bottom < 0 || cell.top > max_vis_y {
+            continue;
+        }
+        let it = &items[*idx];
+        let hov = hov_item == *idx as i32;
+        let sq_sz = 46;
+        let sq_x = (cell.left + cell.right - sq_sz) / 2;
+        let sq_y = cell.top + 2;
+        if let Some(mut cv) = Canvas::new(sq_sz, sq_sz) {
+            BitBlt(cv.dc, 0, 0, sq_sz, sq_sz, mem, sq_x, sq_y, SRCCOPY);
+            let sq = RECT { left: 0, top: 0, right: sq_sz, bottom: sq_sz };
+            cv.blend_round_rect(&sq, 10, if hov { c_slate } else { c_bg }, if hov { 0.94 } else { 0.82 });
+            cv.stroke_round_rect_aa(&sq, 10, if hov { c_cyan } else { rgb(255, 255, 255) }, if hov { 0.85 } else { 0.18 });
+            if let Some(ref ic) = it.icon {
+                let isz = 30;
+                draw_app_icon(cv.dc, (sq_sz - isz) / 2, (sq_sz - isz) / 2, isz, ic);
+            }
+            BitBlt(mem, sq_x, sq_y, sq_sz, sq_sz, cv.dc, 0, 0, SRCCOPY);
+        }
+        let lbl = short_tile_label(&it.name);
+        let sh_r = RECT { left: cell.left + 1, top: sq_y + sq_sz + 4, right: cell.right + 1, bottom: cell.bottom + 1 };
+        let tx_r = RECT { left: cell.left, top: sq_y + sq_sz + 3, right: cell.right, bottom: cell.bottom };
+        draw_t(mem, &lbl, &sh_r, f_lbl, rgb(0, 0, 0), DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS | DT_EDITCONTROL);
+        draw_t(mem, &lbl, &tx_r, f_lbl, if hov { c_cyan } else { c_txt }, DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS | DT_EDITCONTROL);
+    }
+
+    // 2. Top-Center Compact System Telemetry Pill (FERRUM · v0.8.2 | Watchdog | CPU | RAM)
+    let ram = ram_percent();
+    let cpu_pct = crate::state::try_with_state(|st| st.widgets.cpu).unwrap_or(14);
+    let pill_w = 510;
+    let pill_h = 34;
+    let pill_x = ((w - pill_w) / 2).max(COL_X + HDR_W + 20);
+    let pill_y = 16;
+    if pill_x + pill_w < w - 344 {
+        if let Some(mut cv) = Canvas::new(pill_w, pill_h) {
+            BitBlt(cv.dc, 0, 0, pill_w, pill_h, mem, pill_x, pill_y, SRCCOPY);
+            let full = RECT { left: 0, top: 0, right: pill_w, bottom: pill_h };
+            cv.blend_round_rect(&full, 10, c_bg, 0.92);
+
+            // Tiny cyan diamond dot
+            cv.blend_round_rect(&RECT { left: 13, top: 13, right: 21, bottom: 21 }, 4, c_cyan, 0.95);
+            draw_t(cv.dc, "FERRUM", &RECT { left: 26, top: 0, right: 86, bottom: pill_h }, f_semi, c_txt, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+            draw_t(cv.dc, "v0.8.2", &RECT { left: 82, top: 0, right: 126, bottom: pill_h }, f_lbl, c_dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+            cv.blend_vline(130, 8, pill_h - 8, rgb(255, 255, 255), 0.14);
+
+            draw_t(cv.dc, "Watchdog: 0.8ms ·", &RECT { left: 140, top: 0, right: 242, bottom: pill_h }, f_lbl, c_dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+            draw_t(cv.dc, "Active", &RECT { left: 238, top: 0, right: 280, bottom: pill_h }, f_semi, c_em, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+            cv.blend_vline(284, 8, pill_h - 8, rgb(255, 255, 255), 0.14);
+
+            draw_t(cv.dc, &format!("CPU: {}%", cpu_pct), &RECT { left: 294, top: 0, right: 354, bottom: pill_h }, f_lbl, c_txt, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+            let cpu_pts: [f32; 6] = [0.3, 0.55, 0.4, 0.7, 0.45, (cpu_pct as f32 / 100.0).clamp(0.15, 0.95)];
+            let pen_c = CreatePen(PS_SOLID, 2, c_cyan);
+            let oc = SelectObject(cv.dc, pen_c as HGDIOBJ);
+            for (pi, &v) in cpu_pts.iter().enumerate() {
+                let px_x = 352 + (pi as i32 * 36) / (cpu_pts.len() as i32 - 1);
+                let px_y = 24 - (14.0 * v).round() as i32;
+                if pi == 0 { MoveToEx(cv.dc, px_x, px_y, null_mut()); } else { LineTo(cv.dc, px_x, px_y); }
+            }
+            SelectObject(cv.dc, oc);
+            DeleteObject(pen_c as HGDIOBJ);
+
+            cv.blend_vline(398, 8, pill_h - 8, rgb(255, 255, 255), 0.14);
+            draw_t(cv.dc, &format!("RAM: {}%", ram), &RECT { left: 408, top: 0, right: 466, bottom: pill_h }, f_lbl, c_txt, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+            let ram_pts: [f32; 6] = [0.35, 0.42, 0.38, 0.60, 0.55, (ram as f32 / 100.0).clamp(0.2, 0.95)];
+            let pen_r = CreatePen(PS_SOLID, 2, c_viol);
+            let orp = SelectObject(cv.dc, pen_r as HGDIOBJ);
+            for (pi, &v) in ram_pts.iter().enumerate() {
+                let px_x = 464 + (pi as i32 * 34) / (ram_pts.len() as i32 - 1);
+                let px_y = 24 - (14.0 * v).round() as i32;
+                if pi == 0 { MoveToEx(cv.dc, px_x, px_y, null_mut()); } else { LineTo(cv.dc, px_x, px_y); }
+            }
+            SelectObject(cv.dc, orp);
+            DeleteObject(pen_r as HGDIOBJ);
+
+            cv.stroke_round_rect_aa(&full, 10, rgb(255, 255, 255), 0.20);
+            BitBlt(mem, pill_x, pill_y, pill_w, pill_h, cv.dc, 0, 0, SRCCOPY);
+        }
+    }
+
+    // 3. Top-Right Compact Clock & Telemetry Island
+    let tel_w = 324;
+    let tel_h = 84;
+    let tel_x = (w - tel_w - 20).max(COL_X + HDR_W + 20);
+    let tel_y = 16;
     if let Some(mut cv) = Canvas::new(tel_w, tel_h) {
         BitBlt(cv.dc, 0, 0, tel_w, tel_h, mem, tel_x, tel_y, SRCCOPY);
         let full = RECT { left: 0, top: 0, right: tel_w, bottom: tel_h };
-        cv.blend_round_rect(&full, 14, c_bg, 0.94);
+        cv.blend_round_rect(&full, 12, c_bg, 0.92);
 
         let mut st_t: windows_sys::Win32::Foundation::SYSTEMTIME = std::mem::zeroed();
         windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut st_t);
@@ -957,84 +914,42 @@ unsafe fn paint_obsidian_islands(
         let city_lbl = if city == "Local" { "Cebu City".to_string() } else { city };
         let date_str = format!("{}, {} {} · {} {}", dow, mon, st_t.wDay, temp_lbl, city_lbl);
 
-        draw_t(cv.dc, &time_str, &RECT { left: 18, top: 14, right: 178, bottom: 52 }, f_clk, c_txt, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-        draw_t(cv.dc, &date_str, &RECT { left: 18, top: 52, right: 182, bottom: 72 }, f_lbl, c_dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+        draw_t(cv.dc, &time_str, &RECT { left: 16, top: 12, right: 170, bottom: 48 }, f_clk, c_txt, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        draw_t(cv.dc, &date_str, &RECT { left: 16, top: 50, right: 174, bottom: 70 }, f_lbl, c_dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
 
-        cv.blend_vline(186, 14, 78, rgb(255, 255, 255), 0.12);
+        cv.blend_vline(178, 12, tel_h - 12, rgb(255, 255, 255), 0.12);
 
-        // RAM + sparkline
-        let ram = ram_percent();
-        draw_t(cv.dc, "RAM", &RECT { left: 198, top: 12, right: 248, bottom: 26 }, f_lbl, c_dim, DT_SINGLELINE | DT_LEFT);
-        draw_t(cv.dc, &format!("{}%", ram), &RECT { left: 198, top: 26, right: 248, bottom: 42 }, f_semi, c_txt, DT_SINGLELINE | DT_LEFT);
-        let ram_pts: [f32; 8] = [0.30, 0.45, 0.35, 0.55, 0.48, 0.72, 0.62, (ram as f32 / 100.0).clamp(0.2, 0.95)];
+        draw_t(cv.dc, "RAM", &RECT { left: 190, top: 10, right: 238, bottom: 24 }, f_lbl, c_dim, DT_SINGLELINE | DT_LEFT);
+        draw_t(cv.dc, &format!("{}%", ram), &RECT { left: 190, top: 24, right: 238, bottom: 40 }, f_semi, c_txt, DT_SINGLELINE | DT_LEFT);
+        let ram_pts: [f32; 7] = [0.30, 0.48, 0.36, 0.58, 0.50, 0.72, (ram as f32 / 100.0).clamp(0.2, 0.95)];
         let pen_r = CreatePen(PS_SOLID, 2, c_peri);
         let op = SelectObject(cv.dc, pen_r as HGDIOBJ);
         for (pi, &v) in ram_pts.iter().enumerate() {
-            let px_x = 248 + (pi as i32 * 84) / (ram_pts.len() as i32 - 1);
-            let px_y = 40 - (24.0 * v).round() as i32;
+            let px_x = 240 + (pi as i32 * 70) / (ram_pts.len() as i32 - 1);
+            let px_y = 36 - (20.0 * v).round() as i32;
             if pi == 0 { MoveToEx(cv.dc, px_x, px_y, null_mut()); } else { LineTo(cv.dc, px_x, px_y); }
         }
         SelectObject(cv.dc, op);
         DeleteObject(pen_r as HGDIOBJ);
 
-        // Watchdog + sparkline
-        draw_t(cv.dc, "Watchdog", &RECT { left: 198, top: 48, right: 256, bottom: 62 }, f_lbl, c_dim, DT_SINGLELINE | DT_LEFT);
-        draw_t(cv.dc, "0.8ms", &RECT { left: 198, top: 62, right: 256, bottom: 78 }, f_semi, c_em, DT_SINGLELINE | DT_LEFT);
-        let wd_pts: [f32; 8] = [0.22, 0.40, 0.28, 0.65, 0.32, 0.80, 0.42, 0.55];
-        let pen_w = CreatePen(PS_SOLID, 2, c_em);
+        draw_t(cv.dc, "Watchdog", &RECT { left: 190, top: 44, right: 246, bottom: 58 }, f_lbl, c_dim, DT_SINGLELINE | DT_LEFT);
+        draw_t(cv.dc, "0.8ms", &RECT { left: 190, top: 58, right: 246, bottom: 74 }, f_semi, c_em, DT_SINGLELINE | DT_LEFT);
+        let wd_pts: [f32; 7] = [0.22, 0.40, 0.30, 0.68, 0.38, 0.78, 0.50];
+        let pen_w = CreatePen(PS_SOLID, 2, c_viol);
         let op2 = SelectObject(cv.dc, pen_w as HGDIOBJ);
         for (pi, &v) in wd_pts.iter().enumerate() {
-            let px_x = 248 + (pi as i32 * 84) / (wd_pts.len() as i32 - 1);
-            let px_y = 76 - (24.0 * v).round() as i32;
+            let px_x = 240 + (pi as i32 * 70) / (wd_pts.len() as i32 - 1);
+            let px_y = 70 - (20.0 * v).round() as i32;
             if pi == 0 { MoveToEx(cv.dc, px_x, px_y, null_mut()); } else { LineTo(cv.dc, px_x, px_y); }
         }
         SelectObject(cv.dc, op2);
         DeleteObject(pen_w as HGDIOBJ);
 
-        // Bottom footer strip: Lumina Shell · Active
-        cv.blend_hline(14, tel_w - 14, tel_h - 26, rgb(255, 255, 255), 0.12);
-        draw_t(cv.dc, "Lumina Shell  ·", &RECT { left: 14, top: tel_h - 24, right: tel_w / 2 + 12, bottom: tel_h - 4 }, f_lbl, c_dim, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-        draw_t(cv.dc, "Active", &RECT { left: tel_w / 2 + 16, top: tel_h - 24, right: tel_w - 14, bottom: tel_h - 4 }, f_lbl, c_em, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-
-        cv.stroke_round_rect_aa(&full, 14, rgb(255, 255, 255), 0.22);
+        cv.stroke_round_rect_aa(&full, 12, rgb(255, 255, 255), 0.22);
         BitBlt(mem, tel_x, tel_y, tel_w, tel_h, cv.dc, 0, 0, SRCCOPY);
     }
 
-    // 3. Right-Edge Vertical Quick-Launch Pill
-    let d_idxs = dock_items(items);
-    if !d_idxs.is_empty() {
-        let dr = right_dock_rect(w, h, d_idxs.len());
-        let dw = dr.right - dr.left;
-        let dh = dr.bottom - dr.top;
-        if let Some(mut cv) = Canvas::new(dw, dh) {
-            BitBlt(cv.dc, 0, 0, dw, dh, mem, dr.left, dr.top, SRCCOPY);
-            let full = RECT { left: 0, top: 0, right: dw, bottom: dh };
-            cv.blend_round_rect(&full, 14, c_bg, 0.94);
-            let hov_dock = DESK_HOVER_DOCK.load(std::sync::atomic::Ordering::Relaxed);
-            for (slot, &item_idx) in d_idxs.iter().enumerate() {
-                let it = &items[item_idx];
-                let mut sr = right_dock_slot_rect(&dr, slot);
-                sr.left -= dr.left;
-                sr.right -= dr.left;
-                sr.top -= dr.top;
-                sr.bottom -= dr.top;
-                if hov_dock == slot as i32 {
-                    cv.blend_round_rect(&sr, 9, c_slate, 1.0);
-                    cv.stroke_round_rect_aa(&sr, 9, c_cyan, 0.78);
-                }
-                if let Some(ref ic) = it.icon {
-                    let isz = 28;
-                    let ix = (sr.left + sr.right - isz) / 2;
-                    let iy = (sr.top + sr.bottom - isz) / 2;
-                    draw_app_icon(cv.dc, ix, iy, isz, ic);
-                }
-            }
-            cv.stroke_round_rect_aa(&full, 14, rgb(255, 255, 255), 0.22);
-            BitBlt(mem, dr.left, dr.top, dw, dh, cv.dc, 0, 0, SRCCOPY);
-        }
-    }
-
-    for f in [f_tab, f_lbl, f_clk, f_semi] {
+    for f in [f_hdr, f_lbl, f_clk, f_semi] {
         DeleteObject(f as HGDIOBJ);
     }
 }
@@ -1625,47 +1540,17 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_MOUSEMOVE => {
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-            let mut rc: RECT = std::mem::zeroed();
-            GetClientRect(hwnd, &mut rc);
-            let w = rc.right - rc.left;
-            let h = rc.bottom - rc.top;
-            let mut ht = -1i32;
-            for ti in 0..3 {
-                let r = launcher_tab_rect(ti);
-                if x >= r.left && x < r.right && y >= r.top && y < r.bottom {
-                    ht = ti as i32;
-                    break;
-                }
-            }
-            let (cur_tab, n_tiles, n_dock) = DESK.with(|d| {
+            let hit = DESK.with(|d| {
                 let d = d.borrow();
-                let ct = DESK_TAB.load(std::sync::atomic::Ordering::Relaxed);
-                (ct, tab_items(&d.items, ct).len(), dock_items(&d.items).len())
-            });
-            let _ = cur_tab;
-            let mut htile = -1i32;
-            for s in 0..n_tiles {
-                let r = launcher_tile_rect(s);
-                if x >= r.left && x < r.right && y >= r.top && y < r.bottom {
-                    htile = s as i32;
-                    break;
-                }
-            }
-            let mut hdock = -1i32;
-            if n_dock > 0 {
-                let dr = right_dock_rect(w, h, n_dock);
-                for s in 0..n_dock {
-                    let r = right_dock_slot_rect(&dr, s);
+                let (_, _, cells) = compute_open_layout(&d.items);
+                for (idx, r) in cells {
                     if x >= r.left && x < r.right && y >= r.top && y < r.bottom {
-                        hdock = s as i32;
-                        break;
+                        return idx as i32;
                     }
                 }
-            }
-            let changed = DESK_HOVER_TAB.swap(ht, std::sync::atomic::Ordering::Relaxed) != ht
-                || DESK_HOVER_TILE.swap(htile, std::sync::atomic::Ordering::Relaxed) != htile
-                || DESK_HOVER_DOCK.swap(hdock, std::sync::atomic::Ordering::Relaxed) != hdock;
-            if changed {
+                -1
+            });
+            if DESK_HOVER_ITEM.swap(hit, std::sync::atomic::Ordering::Relaxed) != hit {
                 InvalidateRect(hwnd, null_mut(), FALSE);
             }
             0
@@ -1673,38 +1558,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_LBUTTONDOWN => {
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-            let mut rc: RECT = std::mem::zeroed();
-            GetClientRect(hwnd, &mut rc);
-            let w = rc.right - rc.left;
-            let h = rc.bottom - rc.top;
-            for ti in 0..3 {
-                let r = launcher_tab_rect(ti);
-                if x >= r.left && x < r.right && y >= r.top && y < r.bottom {
-                    DESK_TAB.store(ti, std::sync::atomic::Ordering::Relaxed);
-                    DESK_PAGE.store(0, std::sync::atomic::Ordering::Relaxed);
-                    DESK_HOVER_TILE.store(-1, std::sync::atomic::Ordering::Relaxed);
-                    InvalidateRect(hwnd, null_mut(), FALSE);
-                    return 0;
-                }
-            }
             let launch_idx = DESK.with(|d| {
                 let d = d.borrow();
-                let ct = DESK_TAB.load(std::sync::atomic::Ordering::Relaxed);
-                let ti = tab_items(&d.items, ct);
-                for (slot, &idx) in ti.iter().enumerate() {
-                    let r = launcher_tile_rect(slot);
+                let (_, _, cells) = compute_open_layout(&d.items);
+                for (idx, r) in cells {
                     if x >= r.left && x < r.right && y >= r.top && y < r.bottom {
                         return Some(idx);
-                    }
-                }
-                let di = dock_items(&d.items);
-                if !di.is_empty() {
-                    let dr = right_dock_rect(w, h, di.len());
-                    for (slot, &idx) in di.iter().enumerate() {
-                        let r = right_dock_slot_rect(&dr, slot);
-                        if x >= r.left && x < r.right && y >= r.top && y < r.bottom {
-                            return Some(idx);
-                        }
                     }
                 }
                 None
@@ -1716,22 +1575,25 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16 as i32;
-            let total_pages = DESK.with(|d| {
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+            let h = (rc.bottom - rc.top).max(400);
+            let max_scroll = DESK.with(|d| {
                 let d = d.borrow();
-                let ct = DESK_TAB.load(std::sync::atomic::Ordering::Relaxed);
-                ((tab_all_items(&d.items, ct).len() + 11) / 12).max(1)
+                let (_, gm_hdr, cells) = compute_open_layout(&d.items);
+                let scroll = DESK_SCROLL.load(std::sync::atomic::Ordering::Relaxed);
+                let max_bot = cells
+                    .iter()
+                    .map(|(_, r)| r.bottom + scroll)
+                    .max()
+                    .unwrap_or(gm_hdr.bottom + scroll);
+                (max_bot - (h - 72)).max(0)
             });
-            if total_pages > 1 {
-                let cur = DESK_PAGE.load(std::sync::atomic::Ordering::Relaxed);
-                let next = if delta < 0 {
-                    (cur + 1).min(total_pages - 1)
-                } else {
-                    cur.saturating_sub(1)
-                };
-                if next != cur {
-                    DESK_PAGE.store(next, std::sync::atomic::Ordering::Relaxed);
-                    InvalidateRect(hwnd, null_mut(), FALSE);
-                }
+            let cur = DESK_SCROLL.load(std::sync::atomic::Ordering::Relaxed);
+            let next = (cur + if delta < 0 { 64 } else { -64 }).clamp(0, max_scroll);
+            if next != cur {
+                DESK_SCROLL.store(next, std::sync::atomic::Ordering::Relaxed);
+                InvalidateRect(hwnd, null_mut(), FALSE);
             }
             0
         }
