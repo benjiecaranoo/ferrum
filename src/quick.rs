@@ -419,9 +419,9 @@ fn empty_rect() -> RECT {
 
 fn panel_height(scale: f64, show_bright: bool, show_volume: bool) -> i32 {
     let px = |v: i32| -> i32 { (v as f64 * scale).round() as i32 };
-    // Top pad + 2 rows of (48 tile + 34 two-line caption) + row gap + sliders
+    // Header (34) + top pad (20) + 2 rows of (48 tile + 34 two-line caption) + row gap + sliders
     // + footer.
-    let mut h = 20 + 82 + 12 + 82 + 16;
+    let mut h = 54 + 82 + 12 + 82 + 16;
     if show_bright {
         h += 40 + 10;
     }
@@ -462,7 +462,7 @@ fn compute_layout(width: i32, scale: f64, show_bright: bool, show_volume: bool) 
         let col = (i % 3) as i32;
         let row = (i / 3) as i32;
         let left = margin + col * (tile_w + col_gap);
-        let top = px(20) + row * (tile_h + label_h + row_gap);
+        let top = px(54) + row * (tile_h + label_h + row_gap);
         tiles[i] = RECT {
             left,
             top,
@@ -483,7 +483,7 @@ fn compute_layout(width: i32, scale: f64, show_bright: bool, show_volume: bool) 
         };
     }
 
-    let mut y = px(20) + (tile_h + label_h) * 2 + row_gap + px(16);
+    let mut y = px(54) + (tile_h + label_h) * 2 + row_gap + px(16);
     let row_h = px(40);
 
     let mut bright = empty_rect();
@@ -1889,46 +1889,62 @@ unsafe fn draw_slider(
     } else {
         *track
     };
-    let track_rad = if aether { px(7) } else { px(2) };
+    let track_rad = if aether { px(7) } else { px(4) };
+    let track_h = px(6).max(4);
+    let track_r = RECT {
+        left: track_r.left,
+        top: cy - track_h / 2,
+        right: track_r.right,
+        bottom: cy + track_h / 2,
+    };
     canvas.blend_round_rect(
         &track_r,
         track_rad,
-        if th.light { rgb(120, 120, 120) } else { rgb(255, 255, 255) },
-        if th.light { 0.30 } else if aether { 0.14 } else { 0.24 },
+        if th.light { rgb(120, 120, 120) } else { rgb(43, 46, 54) },
+        if th.light { 0.30 } else { 1.0 },
     );
     let knob_x = track_r.left as f32 + value.clamp(0.0, 1.0) * (track_r.right - track_r.left) as f32;
     if value > 0.005 {
-        let fill_rect = RECT {
-            left: track_r.left,
-            top: track_r.top,
-            right: (knob_x.round() as i32).max(track_r.left + px(4)),
-            bottom: track_r.bottom,
-        };
-        canvas.blend_round_rect(&fill_rect, track_rad, eff_accent, 1.0);
+        let fill_r = (knob_x.round() as i32).max(track_r.left + px(4));
+        let fw = (fill_r - track_r.left).max(1);
+        // Smooth Periwinkle Blue (#6AA8FF) -> Prism Violet (#9E7BFF) gradient track
+        let steps = 16i32;
+        for s in 0..steps {
+            let x0 = track_r.left + (fw * s) / steps;
+            let x1 = track_r.left + (fw * (s + 1)) / steps + 1;
+            let t = s as f32 / (steps - 1).max(1) as f32;
+            let col = mix(rgb(106, 168, 255), rgb(158, 123, 255), t);
+            let seg = RECT {
+                left: x0,
+                top: track_r.top,
+                right: x1.min(fill_r),
+                bottom: track_r.bottom,
+            };
+            if seg.right > seg.left {
+                canvas.blend_round_rect(&seg, if s == 0 || s == steps - 1 { track_rad } else { 0 }, col, 1.0);
+            }
+        }
     }
 
-    // Crisp anti-aliased slider thumb (pure white in AetherOS mode)
-    let r = if aether { px(9) } else { px(10) };
+    // Crisp pure-white circular thumb with soft Prism Violet halo
+    let r = px(9);
     let kx = knob_x.round() as i32;
+    let halo = RECT {
+        left: kx - r - px(3),
+        top: cy - r - px(3),
+        right: kx + r + px(3),
+        bottom: cy + r + px(3),
+    };
+    canvas.blend_round_rect(&halo, r + px(3), rgb(158, 123, 255), 0.34);
     let outer = RECT {
         left: kx - r,
         top: cy - r,
         right: kx + r,
         bottom: cy + r,
     };
-    let thumb_bg = if aether || th.light { rgb(255, 255, 255) } else { rgb(69, 69, 69) };
-    canvas.blend_round_rect(&outer, r, thumb_bg, 1.0);
-    canvas.stroke_round_rect_aa(&outer, r, rgb(0, 0, 0), if aether { 0.22 } else if th.light { 0.14 } else { 0.35 });
-    if !aether {
-        let ir = if hover == slider_hover { px(6) } else { px(5) };
-        let inner = RECT {
-            left: kx - ir,
-            top: cy - ir,
-            right: kx + ir,
-            bottom: cy + ir,
-        };
-        canvas.blend_round_rect(&inner, ir, eff_accent, 1.0);
-    }
+    canvas.blend_round_rect(&outer, r, rgb(255, 255, 255), 1.0);
+    canvas.stroke_round_rect_aa(&outer, r, rgb(158, 123, 255), 0.45);
+    let _ = (hover, slider_hover, eff_accent);
 }
 
 unsafe fn draw_drag_badge(
@@ -1995,13 +2011,14 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let th = crate::theme::current();
     let accent = th.accent;
 
-    let label_font = make_font(9, dpi, 400, "Segoe UI");
-    let title_font = make_font(11, dpi, 600, "Segoe UI");
+    let label_font = make_font(9, dpi, 400, "Segoe UI Variable Text");
+    let semi_font = make_font(9, dpi, 600, "Segoe UI Variable Text");
+    let title_font = make_font(10, dpi, 600, "Segoe UI Variable Display");
 
     let is_lumina = st.island_mode;
     if is_lumina {
-        canvas.paint_acrylic_panel(hwnd, &client, px(8), 0.56, 0.68);
-        canvas.blend_round_rect(&client, 0, rgb(22, 28, 42), 0.24);
+        // Obsidian Frosted Glass UI: Smoked Obsidian (#181B22) solid panel
+        canvas.blend_round_rect(&client, px(8), rgb(24, 27, 34), 1.0);
     } else {
         canvas.paint_mica_panel(&client, px(8));
     }
@@ -2018,12 +2035,77 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             title_font,
             label_font,
         );
+        if is_lumina {
+            canvas.stroke_round_rect_aa(&client, px(8), rgb(255, 255, 255), 0.22);
+        }
         BitBlt(hdc, 0, 0, width, height, canvas.dc, 0, 0, SRCCOPY);
         drop(canvas);
         DeleteObject(title_font as HGDIOBJ);
+        DeleteObject(semi_font as HGDIOBJ);
         DeleteObject(label_font as HGDIOBJ);
         EndPaint(hwnd, &ps);
         return;
+    }
+
+    // Header strip: 4-diamond accent mark + "QUICK SETTINGS" + right battery pill
+    {
+        let hy = px(26);
+        let hx = px(24);
+        // 4 tiny diamond facets in Electric Cyan + Prism Violet
+        for (dx, dy, col) in [
+            (0, -4, rgb(104, 232, 250)),
+            (4, 0, rgb(106, 168, 255)),
+            (0, 4, rgb(158, 123, 255)),
+            (-4, 0, rgb(106, 168, 255)),
+        ] {
+            let dr = RECT {
+                left: hx + px(dx) - px(2),
+                top: hy + px(dy) - px(2),
+                right: hx + px(dx) + px(2),
+                bottom: hy + px(dy) + px(2),
+            };
+            canvas.blend_round_rect(&dr, px(1), col, 0.95);
+        }
+        let mut htr = RECT {
+            left: px(38),
+            top: px(12),
+            right: width - px(124),
+            bottom: px(40),
+        };
+        draw_text_flags(
+            dc,
+            "QUICK SETTINGS",
+            &mut htr,
+            title_font,
+            rgb(218, 224, 236),
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+        );
+        let bat_txt = if st.quick.battery_percent >= 0 {
+            if st.quick.battery_charging {
+                format!("{}% · Charging", st.quick.battery_percent)
+            } else {
+                format!("{}% · Battery", st.quick.battery_percent)
+            }
+        } else {
+            "AC Power".to_string()
+        };
+        let pill_r = RECT {
+            left: width - px(124),
+            top: px(14),
+            right: width - px(20),
+            bottom: px(38),
+        };
+        canvas.blend_round_rect(&pill_r, px(7), rgb(43, 46, 54), 1.0);
+        canvas.stroke_round_rect_aa(&pill_r, px(7), rgb(255, 255, 255), 0.14);
+        let mut btr = pill_r;
+        draw_text_flags(
+            dc,
+            &bat_txt,
+            &mut btr,
+            label_font,
+            rgb(208, 214, 226),
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+        );
     }
     DeleteObject(title_font as HGDIOBJ);
 
@@ -2120,9 +2202,11 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         let any_hovered = left_hovered || right_hovered;
         let pill_rad = if is_lumina { px(10) } else { px(6) };
         let active_col = if is_lumina && i == 0 {
-            rgb(103, 232, 249) // #67E8F9 Lumina 11 glowing cyan Wi-Fi pill
+            rgb(104, 232, 250) // #68E8FA Electric Cyan Glow
         } else if is_lumina && i == 1 {
-            rgb(96, 165, 250)  // #60A5FA Lumina 11 sky-blue Bluetooth pill
+            rgb(106, 168, 255) // #6AA8FF Periwinkle Blue
+        } else if is_lumina {
+            rgb(158, 123, 255) // #9E7BFF Prism Violet
         } else {
             accent
         };
@@ -2143,23 +2227,27 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                     canvas.blend_round_rect(&rr, pill_rad, rgb(255, 255, 255), 0.12);
                 }
             }
-            canvas.stroke_round_rect_aa(&rect, pill_rad, rgb(255, 255, 255), 0.16);
+            canvas.stroke_round_rect_aa(&rect, pill_rad, rgb(255, 255, 255), 0.24);
         } else {
-            let fill_alpha = if !enabled {
-                0.03
-            } else if any_hovered && !is_split {
-                if th.light { 0.82 } else { 0.12 }
-            } else if th.light {
-                0.55
+            let slate = if any_hovered && !is_split {
+                rgb(54, 58, 68)
             } else {
-                0.07
+                rgb(43, 46, 54) // #2B2E36 Frosted Slate
             };
-            canvas.blend_round_rect(
-                &rect,
-                pill_rad,
-                rgb(255, 255, 255),
-                fill_alpha,
-            );
+            if is_lumina {
+                canvas.blend_round_rect(&rect, pill_rad, slate, 1.0);
+            } else {
+                let fill_alpha = if !enabled {
+                    0.03
+                } else if any_hovered && !is_split {
+                    if th.light { 0.82 } else { 0.12 }
+                } else if th.light {
+                    0.55
+                } else {
+                    0.07
+                };
+                canvas.blend_round_rect(&rect, pill_rad, rgb(255, 255, 255), fill_alpha);
+            }
             if is_split {
                 let mid = (rect.left + rect.right) / 2;
                 if left_hovered {
@@ -2174,7 +2262,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 &rect,
                 pill_rad,
                 rgb(255, 255, 255),
-                if th.light { 0.55 } else { 0.12 },
+                if th.light { 0.55 } else { 0.14 },
             );
         }
         let fg = if !enabled {
@@ -2206,17 +2294,22 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             dc,
             label,
             &mut lr,
-            label_font,
+            semi_font,
             th.text,
             DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS,
         );
+        let sub_col = if is_lumina && active {
+            active_col
+        } else {
+            th.text_dim
+        };
         let mut sr = lay.tile_sub[i];
         draw_text_flags(
             dc,
             &sub_caption,
             &mut sr,
             label_font,
-            th.text_dim,
+            sub_col,
             DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS,
         );
     }
@@ -2274,17 +2367,11 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         if th.light { 0.14 } else { 0.07 },
     );
 
-    // Footer: battery readout (or live network status) and Settings gear.
-    let status = if st.quick.battery_percent >= 0 {
-        if st.quick.battery_charging {
-            format!("{}% · Charging", st.quick.battery_percent)
-        } else {
-            format!("{}%", st.quick.battery_percent)
-        }
-    } else if st.wifi {
-        "Wi-Fi".to_string()
+    // Footer: live network status on left + Frosted Slate "All settings [gear]" pill on right.
+    let status = if st.wifi {
+        "Wi-Fi  ·  Connected".to_string()
     } else {
-        "Ethernet".to_string()
+        "Ethernet  ·  Connected".to_string()
     };
     let mut tr = lay.footer_text;
     draw_text_flags(
@@ -2292,44 +2379,49 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         &status,
         &mut tr,
         label_font,
-        th.text_secondary,
+        rgb(196, 204, 218),
         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
     );
     let gear_hover = st.quick.hover == HOVER_SETTINGS;
-    if gear_hover {
-        canvas.blend_round_rect(
-            &lay.settings,
-            px(4),
-            rgb(255, 255, 255),
-            if th.light { 0.55 } else { 0.085 },
-        );
-    }
+    let pill_all = RECT {
+        left: lay.settings_label.left - px(8),
+        top: lay.settings.top - px(4),
+        right: lay.settings.right + px(4),
+        bottom: lay.settings.bottom + px(4),
+    };
+    canvas.blend_round_rect(
+        &pill_all,
+        px(8),
+        if gear_hover { rgb(56, 60, 72) } else { rgb(43, 46, 54) },
+        1.0,
+    );
+    canvas.stroke_round_rect_aa(&pill_all, px(8), rgb(255, 255, 255), if gear_hover { 0.28 } else { 0.16 });
     glyphs::paint(
         &mut canvas,
         glyphs::GEAR,
         (lay.settings.left + lay.settings.right) / 2,
         (lay.settings.top + lay.settings.bottom) / 2,
         px(16),
-        if gear_hover { th.text } else { th.text_secondary },
+        rgb(240, 244, 252),
     );
-    // Windows 11 labels the gear "All settings".
     let mut sr = lay.settings_label;
     draw_text_flags(
         dc,
         "All settings",
         &mut sr,
         label_font,
-        if gear_hover { th.text } else { th.text_secondary },
+        rgb(240, 244, 252),
         DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS,
     );
 
     if is_lumina {
-        canvas.stroke_round_rect_aa(&client, px(8), rgb(255, 255, 255), 0.20);
+        canvas.stroke_round_rect_aa(&client, px(8), rgb(255, 255, 255), 0.22);
     }
 
     BitBlt(hdc, 0, 0, width, height, dc, 0, 0, SRCCOPY);
     drop(canvas);
 
+    DeleteObject(semi_font as HGDIOBJ);
     DeleteObject(label_font as HGDIOBJ);
     EndPaint(hwnd, &ps);
 }
