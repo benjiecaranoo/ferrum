@@ -15,6 +15,52 @@ pub struct Canvas {
     pub stride: i32,
 }
 
+/// Tint a BGRA backdrop with an RGB colour wash and subtle acrylic grain.
+/// Returns a fresh BGRA buffer with the same dimensions (alpha untouched).
+pub fn tint_grain(src: &[u8], width: i32, height: i32, tint: (u8, u8, u8), strength: f32) -> Vec<u8> {
+    let pixels = (width.max(0) as usize) * (height.max(0) as usize);
+    let mut dst = vec![0u8; pixels * 4];
+    if src.len() >= pixels * 4 && pixels > 0 {
+        tint_grain_into(src, &mut dst, width, height, tint, strength);
+    }
+    dst
+}
+
+fn tint_grain_into(
+    src: &[u8],
+    dst: &mut [u8],
+    width: i32,
+    height: i32,
+    tint: (u8, u8, u8),
+    strength: f32,
+) {
+    let pixels = (width.max(0) as usize) * (height.max(0) as usize);
+    if src.len() < pixels * 4 || dst.len() < pixels * 4 || pixels == 0 {
+        return;
+    }
+    let strength = strength.clamp(0.0, 1.0);
+    let inv = 1.0 - strength;
+    let (tr, tg, tb) = (tint.0 as f32, tint.1 as f32, tint.2 as f32);
+    let w = width as usize;
+    for p in 0..pixels {
+        let i = p * 4;
+        let x = (p % w) as u32;
+        let y = (p / w) as u32;
+        // Fast deterministic integer hash for silky acrylic grain (-1..=+1).
+        let mut h = x.wrapping_mul(374761393).wrapping_add(y.wrapping_mul(668265263));
+        h = (h ^ (h >> 13)).wrapping_mul(1274126177);
+        h = h ^ (h >> 16);
+        let grain = ((h & 0x3) as i32) - 1;
+
+        let b = (src[i] as f32 * inv + tb * strength) as i32 + grain;
+        let g = (src[i + 1] as f32 * inv + tg * strength) as i32 + grain;
+        let r = (src[i + 2] as f32 * inv + tr * strength) as i32 + grain;
+        dst[i] = b.clamp(0, 255) as u8;
+        dst[i + 1] = g.clamp(0, 255) as u8;
+        dst[i + 2] = r.clamp(0, 255) as u8;
+    }
+}
+
 impl Canvas {
     pub unsafe fn new(width: i32, height: i32) -> Option<Canvas> {
         if width <= 0 || height <= 0 {
@@ -69,28 +115,8 @@ impl Canvas {
         if src.len() < pixels * 4 {
             return;
         }
-        let strength = strength.clamp(0.0, 1.0);
-        let inv = 1.0 - strength;
-        let (tr, tg, tb) = (tint.0 as f32, tint.1 as f32, tint.2 as f32);
         let dst = std::slice::from_raw_parts_mut(self.bits, pixels * 4);
-        let w = self.width as usize;
-        for p in 0..pixels {
-            let i = p * 4;
-            let x = (p % w) as u32;
-            let y = (p / w) as u32;
-            // Fast deterministic integer hash for silky acrylic grain (-1..=+1).
-            let mut h = x.wrapping_mul(374761393).wrapping_add(y.wrapping_mul(668265263));
-            h = (h ^ (h >> 13)).wrapping_mul(1274126177);
-            h = h ^ (h >> 16);
-            let grain = ((h & 0x3) as i32) - 1;
-
-            let b = (src[i] as f32 * inv + tb * strength) as i32 + grain;
-            let g = (src[i + 1] as f32 * inv + tg * strength) as i32 + grain;
-            let r = (src[i + 2] as f32 * inv + tr * strength) as i32 + grain;
-            dst[i] = b.clamp(0, 255) as u8;
-            dst[i + 1] = g.clamp(0, 255) as u8;
-            dst[i + 2] = r.clamp(0, 255) as u8;
-        }
+        tint_grain_into(src, dst, self.width, self.height, tint, strength);
     }
 
     /// Blend a single pixel in 0x00BBGGRR format with coverage `a` (0..=1).
@@ -599,7 +625,15 @@ pub unsafe fn capture_blurred(
 
     let stride = width * 4;
     let mut pixels = std::slice::from_raw_parts(bits as *const u8, (stride * height) as usize).to_vec();
-    blur_bgra(&mut pixels, width, height, stride, radius);
+    // Full-screen frosted backdrops (e.g. Task View) blur at a quarter of the
+    // pixel count and upsample; small strips (taskbar) keep the exact path.
+    let area = (width as i64) * (height as i64);
+    if area >= 300_000 && radius >= 4 {
+        let factor = if area >= 1_200_000 { 4 } else { 2 };
+        blur_bgra_fast(&mut pixels, width, height, stride, radius, factor);
+    } else {
+        blur_bgra(&mut pixels, width, height, stride, radius);
+    }
 
     DeleteDC(mem);
     DeleteObject(bitmap as HGDIOBJ);
@@ -638,6 +672,99 @@ pub unsafe fn capture_smeared(
         out[dst_start..dst_start + stride].copy_from_slice(&strip[src_start..src_start + stride]);
     }
     Some(out)
+}
+
+/// Fast large-surface blur: box-downsample by `factor`, blur the small
+/// image, then bilinearly upsample. Visually identical for heavy frosted
+/// glass but ~10x faster than blurring every full-resolution pixel.
+fn blur_bgra_fast(pixels: &mut [u8], width: i32, height: i32, stride: i32, radius: i32, factor: i32) {
+    let f = factor.max(2) as usize;
+    let w = width as usize;
+    let h = height as usize;
+    let stride = stride as usize;
+    if w == 0 || h == 0 || stride < w * 4 || pixels.len() < stride * h {
+        return;
+    }
+    let sw = (w + f - 1) / f;
+    let sh = (h + f - 1) / f;
+    if sw == 0 || sh == 0 {
+        return;
+    }
+    // 1) Box downsample (RGB average per block).
+    let mut small = vec![0u8; sw * sh * 4];
+    for sy in 0..sh {
+        let y0 = sy * f;
+        let y1 = (y0 + f).min(h);
+        for sx in 0..sw {
+            let x0 = sx * f;
+            let x1 = (x0 + f).min(w);
+            let (mut sb, mut sg, mut sr) = (0u32, 0u32, 0u32);
+            let mut n = 0u32;
+            for y in y0..y1 {
+                let row = y * stride;
+                for x in x0..x1 {
+                    let i = row + x * 4;
+                    sb += pixels[i] as u32;
+                    sg += pixels[i + 1] as u32;
+                    sr += pixels[i + 2] as u32;
+                    n += 1;
+                }
+            }
+            let o = (sy * sw + sx) * 4;
+            let n = n.max(1);
+            small[o] = (sb / n) as u8;
+            small[o + 1] = (sg / n) as u8;
+            small[o + 2] = (sr / n) as u8;
+            small[o + 3] = 255;
+        }
+    }
+    // 2) Blur the small image with the scaled radius.
+    blur_bgra(
+        &mut small,
+        sw as i32,
+        sh as i32,
+        (sw * 4) as i32,
+        (radius / f as i32).max(1),
+    );
+    // 3) Bilinear upsample back to full resolution (fixed-point 8-bit weights).
+    let mut xs: Vec<(usize, usize, u32)> = Vec::with_capacity(w);
+    for x in 0..w {
+        let fx = ((x as f32 + 0.5) / f as f32 - 0.5).clamp(0.0, (sw - 1) as f32);
+        let x0 = fx.floor() as usize;
+        let x1 = (x0 + 1).min(sw - 1);
+        let wx = ((fx - x0 as f32) * 256.0) as u32;
+        xs.push((x0, x1, wx));
+    }
+    for y in 0..h {
+        let fy = ((y as f32 + 0.5) / f as f32 - 0.5).clamp(0.0, (sh - 1) as f32);
+        let y0 = fy.floor() as usize;
+        let y1 = (y0 + 1).min(sh - 1);
+        let wy = ((fy - y0 as f32) * 256.0) as u32;
+        let row0 = y0 * sw;
+        let row1 = y1 * sw;
+        let dst_row = y * stride;
+        for x in 0..w {
+            let (x0, x1, wx) = xs[x];
+            let i00 = (row0 + x0) * 4;
+            let i10 = (row0 + x1) * 4;
+            let i01 = (row1 + x0) * 4;
+            let i11 = (row1 + x1) * 4;
+            let w00 = (256 - wx) * (256 - wy);
+            let w10 = wx * (256 - wy);
+            let w01 = (256 - wx) * wy;
+            let w11 = wx * wy;
+            let d = dst_row + x * 4;
+            for c in 0..3 {
+                let v = (small[i00 + c] as u32 * w00
+                    + small[i10 + c] as u32 * w10
+                    + small[i01 + c] as u32 * w01
+                    + small[i11 + c] as u32 * w11
+                    + 32768)
+                    >> 16;
+                pixels[d + c] = v.min(255) as u8;
+            }
+        }
+    }
 }
 
 /// Two-pass separable box blur over a BGRA buffer, approximating a smooth

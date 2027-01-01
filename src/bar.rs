@@ -1574,15 +1574,42 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 height,
                 if island_mode || dock_mode { 22 } else { 10 },
             );
+            st.bars[index].backdrop_tinted = None;
             st.bars[index].backdrop_age = 0;
         }
-        if let Some(pixels) = st.bars[index].backdrop.clone() {
-            let glass_alpha = if island_mode || dock_mode {
-                if th.light { 0.18 } else { 0.22 }
+        let glass_alpha = if island_mode || dock_mode {
+            if th.light { 0.18 } else { 0.22 }
+        } else {
+            th.bar_alpha
+        };
+        // Cache the tinted/grain backdrop so hover redraws just copy pixels.
+        let expected_len = (canvas.width * canvas.height * 4) as usize;
+        let sig = ((th.bar_tint.0 as u32) << 24)
+            | ((th.bar_tint.1 as u32) << 16)
+            | ((th.bar_tint.2 as u32) << 8)
+            | (((glass_alpha.clamp(0.0, 1.0) * 255.0) as u32) & 0xFF);
+        let needs_rebuild = match &st.bars[index].backdrop_tinted {
+            Some((old_sig, buf)) => *old_sig != sig || buf.len() != expected_len,
+            None => true,
+        };
+        if needs_rebuild {
+            if let Some(pixels) = st.bars[index].backdrop.as_ref() {
+                let tinted = crate::canvas::tint_grain(
+                    pixels,
+                    canvas.width,
+                    canvas.height,
+                    th.bar_tint,
+                    glass_alpha,
+                );
+                st.bars[index].backdrop_tinted = Some((sig, tinted));
             } else {
-                th.bar_alpha
-            };
-            canvas.blit_tinted(&pixels, th.bar_tint, glass_alpha);
+                st.bars[index].backdrop_tinted = None;
+            }
+        }
+        if let Some((_, base)) = st.bars[index].backdrop_tinted.as_ref() {
+            if base.len() == expected_len {
+                std::ptr::copy_nonoverlapping(base.as_ptr(), canvas.bits, expected_len);
+            }
         } else {
             let brush = CreateSolidBrush(th.bar_fallback);
             let old = SelectObject(dc, brush as HGDIOBJ);
@@ -2946,13 +2973,17 @@ pub unsafe fn on_left_down(hwnd: HWND, st: &mut AppState, bar_index: usize, x: i
     }
 }
 
-/// Mouse move: hover tracking plus live drag reordering.
-pub unsafe fn on_mouse_move(st: &mut AppState, bar_index: usize, x: i32, y: i32) {
+/// Mouse move: hover tracking plus live drag reordering. Returns true only
+/// when the hover target or the entry order actually changed, so the caller
+/// can skip the expensive layered-window repaint on every pointer sample.
+pub unsafe fn on_mouse_move(st: &mut AppState, bar_index: usize, x: i32, y: i32) -> bool {
     let target = hit_test(&st.bars[bar_index], x, y);
+    let mut changed = false;
 
     if st.bars[bar_index].hover != target {
         st.bars[bar_index].hover = target;
         preview::hover_changed(st, bar_index, target);
+        changed = true;
     }
 
     if let Some(drag) = st.bars[bar_index].drag {
@@ -2962,9 +2993,11 @@ pub unsafe fn on_mouse_move(st: &mut AppState, bar_index: usize, x: i32, y: i32)
                 if let Some(d) = st.bars[bar_index].drag.as_mut() {
                     d.to = slot;
                 }
+                changed = true;
             }
         }
     }
+    changed
 }
 
 /// Open files dropped onto a taskbar app button using that app's executable.

@@ -106,6 +106,9 @@ pub struct Bar {
     pub hide_at: u64,
     /// Cached frosted-glass backdrop, refreshed every few hundred ms.
     pub backdrop: Option<Vec<u8>>,
+    /// Pre-tinted copy of `backdrop` (+ tint signature) so redraws copy pixels
+    /// instead of re-running the per-pixel tint/grain pass.
+    pub backdrop_tinted: Option<(u32, Vec<u8>)>,
     pub backdrop_age: u32,
 }
 

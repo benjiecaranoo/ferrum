@@ -145,6 +145,11 @@ struct DeskState {
     wallpaper: HBITMAP,
     wp_w: i32,
     wp_h: i32,
+    /// Cover-fitted wallpaper cached at screen size so repaints are a plain
+    /// BitBlt instead of a full-screen HALFTONE StretchBlt on every paint.
+    wp_scaled: HBITMAP,
+    wp_scaled_w: i32,
+    wp_scaled_h: i32,
     items: Vec<DesktopItem>,
     layout: HashMap<String, (i32, i32)>,
     selected: HashSet<usize>,
@@ -176,6 +181,9 @@ thread_local! {
         wallpaper: null_mut(),
         wp_w: 0,
         wp_h: 0,
+        wp_scaled: null_mut(),
+        wp_scaled_w: 0,
+        wp_scaled_h: 0,
         items: Vec::new(),
         layout: HashMap::new(),
         selected: HashSet::new(),
@@ -577,6 +585,10 @@ unsafe fn reload_all(hwnd: HWND, reload_wp: bool) {
         let mut d = d.borrow_mut();
         if let Some((wp, w, h)) = wp_opt {
             if !d.wallpaper.is_null() { DeleteObject(d.wallpaper as HGDIOBJ); }
+            if !d.wp_scaled.is_null() { DeleteObject(d.wp_scaled as HGDIOBJ); }
+            d.wp_scaled = null_mut();
+            d.wp_scaled_w = 0;
+            d.wp_scaled_h = 0;
             d.wallpaper = wp;
             d.wp_w = w;
             d.wp_h = h;
@@ -1028,9 +1040,30 @@ unsafe fn paint(hwnd: HWND) {
     let old_bmp = SelectObject(mem, bmp as HGDIOBJ);
     let font = CreateFontW(-12, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, 6, DEFAULT_PITCH as u32, wide("Segoe UI Variable Text").as_ptr());
 
-    DESK.with(|d| {
-        let d = d.borrow();
-        if !d.wallpaper.is_null() && d.wp_w > 0 && d.wp_h > 0 {
+    // Cache the cover-fitted wallpaper at screen size once per wallpaper/size
+    // so repaints are a single fast BitBlt instead of a HALFTONE StretchBlt.
+    let scaled = DESK.with(|d| {
+        let mut d = d.borrow_mut();
+        if d.wallpaper.is_null() || d.wp_w <= 0 || d.wp_h <= 0 {
+            if !d.wp_scaled.is_null() {
+                DeleteObject(d.wp_scaled as HGDIOBJ);
+                d.wp_scaled = null_mut();
+                d.wp_scaled_w = 0;
+                d.wp_scaled_h = 0;
+            }
+            return null_mut();
+        }
+        if !d.wp_scaled.is_null() && d.wp_scaled_w == w && d.wp_scaled_h == h {
+            return d.wp_scaled;
+        }
+        if !d.wp_scaled.is_null() {
+            DeleteObject(d.wp_scaled as HGDIOBJ);
+            d.wp_scaled = null_mut();
+        }
+        let scaled = CreateCompatibleBitmap(mem, w, h);
+        if !scaled.is_null() {
+            let dst_dc = CreateCompatibleDC(mem);
+            let old_dst = SelectObject(dst_dc, scaled as HGDIOBJ);
             let src_dc = CreateCompatibleDC(mem);
             let old_s = SelectObject(src_dc, d.wallpaper as HGDIOBJ);
             let scale = (w as f64 / d.wp_w as f64).max(h as f64 / d.wp_h as f64);
@@ -1038,16 +1071,32 @@ unsafe fn paint(hwnd: HWND) {
             let crop_h = (h as f64 / scale).round() as i32;
             let sx = ((d.wp_w - crop_w) / 2).max(0);
             let sy = ((d.wp_h - crop_h) / 2).max(0);
-            SetStretchBltMode(mem, HALFTONE as i32);
-            StretchBlt(mem, 0, 0, w, h, src_dc, sx, sy, crop_w, crop_h, SRCCOPY);
+            SetStretchBltMode(dst_dc, HALFTONE as i32);
+            StretchBlt(dst_dc, 0, 0, w, h, src_dc, sx, sy, crop_w, crop_h, SRCCOPY);
             SelectObject(src_dc, old_s);
             DeleteDC(src_dc);
-        } else {
-            let bg = CreateSolidBrush(0x00241810);
-            FillRect(mem, &rc, bg);
-            DeleteObject(bg as HGDIOBJ);
+            SelectObject(dst_dc, old_dst);
+            DeleteDC(dst_dc);
+            d.wp_scaled = scaled;
+            d.wp_scaled_w = w;
+            d.wp_scaled_h = h;
+            return scaled;
         }
-
+        null_mut()
+    });
+    if !scaled.is_null() {
+        let src_dc = CreateCompatibleDC(mem);
+        let old_s = SelectObject(src_dc, scaled as HGDIOBJ);
+        BitBlt(mem, 0, 0, w, h, src_dc, 0, 0, SRCCOPY);
+        SelectObject(src_dc, old_s);
+        DeleteDC(src_dc);
+    } else {
+        let bg = CreateSolidBrush(0x00241810);
+        FillRect(mem, &rc, bg);
+        DeleteObject(bg as HGDIOBJ);
+    }
+    DESK.with(|d| {
+        let d = d.borrow();
         if d.show_icons {
             paint_obsidian_islands(mem, w, h, &d.items);
         }
@@ -1858,6 +1907,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             DESK.with(|d| {
                 let mut d = d.borrow_mut();
                 if !d.wallpaper.is_null() { DeleteObject(d.wallpaper as HGDIOBJ); d.wallpaper = null_mut(); }
+                if !d.wp_scaled.is_null() { DeleteObject(d.wp_scaled as HGDIOBJ); d.wp_scaled = null_mut(); }
+                d.wp_scaled_w = 0;
+                d.wp_scaled_h = 0;
                 d.items.clear();
                 d.hwnd = null_mut();
             });

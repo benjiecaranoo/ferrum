@@ -336,22 +336,36 @@ unsafe extern "system" fn bar_wnd_proc(
     match msg {
         WM_MOUSEMOVE => {
             let (x, y) = point(lparam);
-            with_state(|st| {
-                if let Some(i) = st.bar_index_of(hwnd) {
-                    bar::on_mouse_move(st, i, x, y);
-                }
+            // Hover changes drive the 33 ms animation timer; a plain pointer
+            // move inside the same hit target needs no repaint at all.
+            let changed = with_state(|st| {
+                st.bar_index_of(hwnd)
+                    .map(|i| bar::on_mouse_move(st, i, x, y))
+                    .unwrap_or(false)
             });
-            render_bars();
+            if changed {
+                render_bars();
+            }
             request_mouse_leave(hwnd);
             0
         }
         WM_MOUSELEAVE => {
-            with_state(|st| {
-                if let Some(i) = st.bar_index_of(hwnd) {
-                    st.bars[i].hover = Hover::None;
-                }
+            let changed = with_state(|st| {
+                st.bar_index_of(hwnd)
+                    .map(|i| {
+                        if st.bars[i].hover != Hover::None {
+                            st.bars[i].hover = Hover::None;
+                            preview::hover_changed(st, i, Hover::None);
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false)
             });
-            render_bars();
+            if changed {
+                render_bars();
+            }
             0
         }
         WM_MOUSEACTIVATE => {
@@ -1466,6 +1480,7 @@ fn main() {
                     desktop_rect: std::mem::zeroed(),
                     entry_rects: Vec::new(),
                     backdrop: None,
+                    backdrop_tinted: None,
                     backdrop_age: 0,
                 });
             });
@@ -1572,15 +1587,13 @@ fn main() {
         let _ = tray::refresh_inline();
         render_bars();
 
-        // Quietly stop idle Windows XAML hosts on startup and every 30 s so
-        // ~400 MB of RAM stays reclaimed even if Windows respawns them.
+        // Reclaim idle Windows XAML hosts once shortly after startup so the
+        // memory stays free. Do not kill them on a repeating timer: constant
+        // process churn delays Start/Search and causes periodic stalls.
         std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_millis(2000));
-            loop {
-                if HIDE_SHELL.load(Ordering::Relaxed) {
-                    reclaim_xaml_hosts();
-                }
-                std::thread::sleep(std::time::Duration::from_secs(30));
+            if HIDE_SHELL.load(Ordering::Relaxed) {
+                reclaim_xaml_hosts();
             }
         });
 
