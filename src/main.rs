@@ -834,6 +834,7 @@ unsafe extern "system" fn controller_wnd_proc(
             // WM_APP + 0x72: live reload settings triggered by Ferrum Settings.
             let ran = state::try_with_state(|st| {
                 st.reload_settings();
+                st.rebuild_entries();
             });
             if ran.is_some() {
                 render_bars();

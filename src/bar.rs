@@ -1285,6 +1285,7 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
                 st.menubar_mode = false;
                 crate::menubar::set_visible(st, false);
                 sync_work_area(st);
+                st.rebuild_entries();
                 st.save_settings();
             });
             true
@@ -1296,6 +1297,7 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
                 st.menubar_mode = false;
                 crate::menubar::set_visible(st, false);
                 sync_work_area(st);
+                st.rebuild_entries();
                 st.save_settings();
             });
             true
@@ -1307,6 +1309,7 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
                 st.menubar_mode = false;
                 crate::menubar::set_visible(st, false);
                 sync_work_area(st);
+                st.rebuild_entries();
                 st.save_settings();
             });
             true
@@ -1318,6 +1321,7 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
                 st.menubar_mode = true;
                 crate::menubar::set_visible(st, true);
                 sync_work_area(st);
+                st.rebuild_entries();
                 st.save_settings();
             });
             true
@@ -1387,6 +1391,7 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
         MENU_SHOW_WIDGETS => {
             crate::state::with_state(|st| {
                 st.show_widgets = !st.show_widgets;
+                st.rebuild_entries();
                 st.save_settings();
             });
             true
