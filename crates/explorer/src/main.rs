@@ -2380,24 +2380,25 @@ fn seg_dist(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
 /// rendered as thin, malformed specks. Stroking the shape directly keeps
 /// them crisp at every DPI and lets us control the exact geometry.
 unsafe fn draw_chevron(dc: HDC, cx: i32, cy: i32, size: i32, color: u32, down: bool) {
-    let s = size.max(4) as f32;
-    let hx = s * 0.30;
-    let hy = s * 0.42;
-    let stroke = (s * 0.11).max(1.0);
+    // True 90-degree (45-degree arms) Windows 11 Fluent chevron:
+    //   down ('v'):  2*arm wide x arm tall  (e.g. ~8px x 4px at size=8)
+    //   right ('>'): arm wide x 2*arm tall  (e.g. ~4px x 8px at size=8)
+    let arm = (size.max(6) as f32) * 0.44;
+    let half_depth = arm * 0.5;
+    let stroke = 1.55f32;
     let half = stroke * 0.5;
 
-    // The polyline: two segments meeting at the tip.
     let (p0, p1, p2) = if down {
         (
-            (cx as f32 - hx, cy as f32 - hy),
-            (cx as f32, cy as f32 + hy),
-            (cx as f32 + hx, cy as f32 - hy),
+            (cx as f32 - arm, cy as f32 - half_depth),
+            (cx as f32, cy as f32 + half_depth),
+            (cx as f32 + arm, cy as f32 - half_depth),
         )
     } else {
         (
-            (cx as f32 - hx, cy as f32 - hy),
-            (cx as f32 + hx, cy as f32),
-            (cx as f32 - hx, cy as f32 + hy),
+            (cx as f32 - half_depth, cy as f32 - arm),
+            (cx as f32 + half_depth, cy as f32),
+            (cx as f32 - half_depth, cy as f32 + arm),
         )
     };
 
@@ -3172,12 +3173,12 @@ unsafe fn paint(hwnd: HWND) {
             // their chevron in the narrow gutter to the left of it, so the
             // arrow never overlaps the icon it belongs to.
             let expandable = label == "This PC" || is_drive || label == "Network" || label == "Linux";
-            let chevron_cx = sr.left + indent + 6;
-            let icon_x = sr.left + indent + 12;
+            let chevron_cx = sr.left + indent + 10;
+            let icon_x = sr.left + indent + 22;
             if label == "This PC" {
-                draw_chevron(mem, chevron_cx, (sr.top + sr.bottom) / 2, 11, pal.dim, true);
+                draw_chevron(mem, chevron_cx, (sr.top + sr.bottom) / 2, 8, pal.dim, true);
             } else if expandable {
-                draw_chevron(mem, chevron_cx, (sr.top + sr.bottom) / 2, 11, pal.dim, false);
+                draw_chevron(mem, chevron_cx, (sr.top + sr.bottom) / 2, 8, pal.dim, false);
             }
 
             let custom_ic = match loc {
