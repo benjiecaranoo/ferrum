@@ -15,7 +15,7 @@
 
 use std::cell::RefCell;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::{
@@ -26,7 +26,7 @@ use windows_sys::Win32::Graphics::Dwm::{
 };
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SetFocus, VK_ESCAPE, VK_LBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::canvas::Canvas;
@@ -101,6 +101,12 @@ static REGISTERED: AtomicUsize = AtomicUsize::new(0);
 static HOVER_TARGET: AtomicUsize = AtomicUsize::new(0);
 static HOVER_TICKS: AtomicUsize = AtomicUsize::new(0);
 static LEAVE_TICKS: AtomicUsize = AtomicUsize::new(0);
+// Drag-to-top Snap Bar state (Windows 11 style drop-at-top-edge layouts)
+static DRAG_OPENED: AtomicBool = AtomicBool::new(false);
+static DRAG_MOVING: AtomicBool = AtomicBool::new(false);
+static DRAG_HWND: AtomicUsize = AtomicUsize::new(0);
+static DRAG_START_X: AtomicI32 = AtomicI32::new(0);
+static DRAG_START_Y: AtomicI32 = AtomicI32::new(0);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SnapDir {
@@ -563,6 +569,7 @@ unsafe fn hide_popup() {
         return;
     }
     HOVER_OPENED.store(false, Ordering::Relaxed);
+    DRAG_OPENED.store(false, Ordering::Relaxed);
     LEAVE_TICKS.store(0, Ordering::Relaxed);
     let hwnd = SNAP.with(|s| {
         let mut s = s.borrow_mut();
@@ -749,9 +756,114 @@ unsafe fn is_over_max_button(hwnd: HWND, pt: POINT) -> bool {
     ok != 0 && hit == HTMAXBUTTON as usize
 }
 
+/// Polled on the fast timer & main timer: detects when the user drags any
+/// window to the top edge of the monitor and surfaces the centered Obsidian
+/// Snap Layouts bar so releasing the mouse drops the window into that zone.
+pub unsafe fn tick_drag() {
+    let ldown = (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0;
+    let mut pt: POINT = std::mem::zeroed();
+    if GetCursorPos(&mut pt) == 0 {
+        return;
+    }
+
+    if !ldown {
+        if DRAG_OPENED.swap(false, Ordering::Relaxed) {
+            let (target, hov) = SNAP.with(|s| {
+                let s = s.borrow();
+                (s.target, s.hover)
+            });
+            hide_popup();
+            if let Some((li, zi)) = hov {
+                if !target.is_null() && IsWindow(target) != 0 {
+                    let work = monitor_work(target);
+                    apply_snap_rect(target, zone_to_rect(&work, LAYOUTS[li][zi]));
+                    let rem: Vec<usize> = (0..LAYOUTS[li].len()).filter(|&i| i != zi).collect();
+                    if !rem.is_empty() {
+                        show_assist(li, rem, vec![target], work);
+                    }
+                }
+            }
+        }
+        DRAG_HWND.store(0, Ordering::Relaxed);
+        DRAG_MOVING.store(false, Ordering::Relaxed);
+        return;
+    }
+
+    let fg = GetForegroundWindow();
+    if !is_snappable(fg) {
+        return;
+    }
+    let vr = visual_rect(fg);
+    let prev = DRAG_HWND.load(Ordering::Relaxed);
+    if prev != fg as usize {
+        DRAG_HWND.store(fg as usize, Ordering::Relaxed);
+        DRAG_START_X.store(vr.left, Ordering::Relaxed);
+        DRAG_START_Y.store(vr.top, Ordering::Relaxed);
+        DRAG_MOVING.store(false, Ordering::Relaxed);
+        return;
+    }
+
+    if !DRAG_MOVING.load(Ordering::Relaxed) {
+        let dx = (vr.left - DRAG_START_X.load(Ordering::Relaxed)).abs();
+        let dy = (vr.top - DRAG_START_Y.load(Ordering::Relaxed)).abs();
+        if dx > 8 || dy > 8 {
+            DRAG_MOVING.store(true, Ordering::Relaxed);
+        } else {
+            return;
+        }
+    }
+
+    // Monitor under cursor
+    let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    let mut mi: MONITORINFO = std::mem::zeroed();
+    mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    let work = if GetMonitorInfoW(mon, &mut mi) != 0 {
+        mi.rcWork
+    } else {
+        monitor_work(fg)
+    };
+
+    if DRAG_OPENED.load(Ordering::Relaxed) {
+        let popup_hwnd = SNAP.with(|s| s.borrow().hwnd);
+        if !popup_hwnd.is_null() {
+            let mut pr: RECT = std::mem::zeroed();
+            if GetWindowRect(popup_hwnd, &mut pr) != 0 {
+                if pt.y > pr.bottom + 84 {
+                    hide_popup();
+                    return;
+                }
+                let lx = pt.x - pr.left;
+                let ly = pt.y - pr.top;
+                let h = hit_test(pr.right - pr.left, pr.bottom - pr.top, lx, ly);
+                let changed = SNAP.with(|s| {
+                    let mut s = s.borrow_mut();
+                    if s.hover != h {
+                        s.hover = h;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if changed {
+                    InvalidateRect(popup_hwnd, null_mut(), FALSE);
+                }
+            }
+        }
+    } else if pt.y <= work.top + 36 && !VISIBLE.load(Ordering::Relaxed) {
+        let x = work.left + ((work.right - work.left) - POPUP_W) / 2;
+        let y = work.top + 8;
+        DRAG_OPENED.store(true, Ordering::Relaxed);
+        show_at(fg, x, y, false, false);
+    }
+}
+
 /// Polled every ~150 ms from the controller timer to open Snap Layouts when
 /// the pointer dwells on any window's maximize/restore button.
 pub unsafe fn tick() {
+    tick_drag();
+    if DRAG_OPENED.load(Ordering::Relaxed) || DRAG_MOVING.load(Ordering::Relaxed) {
+        return;
+    }
     let mut pt: POINT = std::mem::zeroed();
     if GetCursorPos(&mut pt) == 0 {
         return;

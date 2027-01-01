@@ -637,6 +637,7 @@ unsafe extern "system" fn controller_wnd_proc(
                             || st.bars.iter().any(|b| !matches!(b.hover, Hover::None));
                     });
                     let snap_moved = snap::tick_group();
+                    snap::tick_drag();
                     let snap_fast = snap_moved || snap::has_active_group();
                     if ran.is_some() && redraw {
                         render_bars();
