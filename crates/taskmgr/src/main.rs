@@ -38,8 +38,11 @@ use windows_sys::Win32::System::SystemInformation::{
     GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
 use windows_sys::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, TerminateProcess,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+    GetPriorityClass, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, SetPriorityClass,
+    SetProcessInformation, TerminateProcess, ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS,
+    HIGH_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+    PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SET_QUOTA, PROCESS_TERMINATE, ProcessPowerThrottling, REALTIME_PRIORITY_CLASS,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_RETURN,
@@ -63,6 +66,10 @@ const CMD_RESUME: usize = 9;
 const CMD_NEW_TASK: usize = 10;
 const CMD_REFRESH_MENU: usize = 11;
 const CMD_BOOST_MENU: usize = 12;
+const CMD_COPY_PATH: usize = 13;
+const CMD_PRIORITY: usize = 14;
+const CMD_EFF_ON: usize = 15;
+const CMD_EFF_OFF: usize = 16;
 
 const HIT_NONE: i32 = -1;
 const HIT_SORT: i32 = -2;
@@ -78,6 +85,8 @@ const HIT_COL_BASE: i32 = -30;  // -30..-34 for Name, PID, CPU, Mem, Thr
 const HIT_PROMPT_OK: i32 = -40;
 const HIT_PROMPT_ADMIN: i32 = -41;
 const HIT_PROMPT_CANCEL: i32 = -42;
+const HIT_PRIO_BASE: i32 = -50; // -50..-55 priority rows
+const HIT_PRIO_CANCEL: i32 = -56;
 
 const ROW_H: i32 = 32;
 const HDR_H: i32 = 96;
@@ -450,6 +459,10 @@ struct AppData {
     prompt: Option<String>,
     prompt_err: String,
     suspended: HashSet<u32>,
+    efficiency: HashSet<u32>,
+    prio_pid: u32,
+    prio_name: String,
+    prio_current: u32,
 }
 
 thread_local! {
@@ -498,6 +511,10 @@ thread_local! {
         prompt: None,
         prompt_err: String::new(),
         suspended: HashSet::new(),
+        efficiency: HashSet::new(),
+        prio_pid: 0,
+        prio_name: String::new(),
+        prio_current: 0,
     });
 }
 
@@ -827,6 +844,7 @@ unsafe fn refresh_data(hwnd: HWND) {
         }
         let live: HashSet<u32> = d.procs.iter().map(|p| p.pid).collect();
         d.suspended.retain(|pid| live.contains(pid));
+        d.efficiency.retain(|pid| live.contains(pid));
         d.prev_times = new_times;
         d.prev_wall = now_wall;
         d.total_cpu = total_cpu;
@@ -1843,6 +1861,72 @@ unsafe fn paint(hwnd: HWND) {
             }
             draw_text(mem, "Enter to run  ·  Esc to cancel", &RECT { left: card.left + 22, top: card.top + 156, right: card.right - 22, bottom: card.top + 172 }, f_title, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
         }
+
+        if d.prio_pid != 0 {
+            let (ptr, bw, bh) = PAINT_BUF.with(|b| b.get());
+            if !ptr.is_null() {
+                let scrim = if pal.dark { rgb(6, 11, 20) } else { rgb(20, 24, 32) };
+                for y in 0..bh {
+                    for x in 0..bw {
+                        unsafe {
+                            let p = ptr.add((y * bw + x) as usize);
+                            let c = px_to_col(*p);
+                            *p = px_to_col(blend(scrim, c, 0.48));
+                        }
+                    }
+                }
+            }
+            let (card, rows, cancel) = priority_rects(w, h);
+            let halo = RECT { left: card.left - 8, top: card.top - 8, right: card.right + 8, bottom: card.bottom + 10 };
+            aa_fill(mem, &halo, 18, if pal.dark { rgb(8, 13, 23) } else { pal.bg });
+            let card_top = if pal.dark { rgb(29, 44, 62) } else { blend(pal.accent, pal.card, 0.05) };
+            let card_bot = if pal.dark { rgb(20, 32, 46) } else { pal.card };
+            let card_bd = if pal.dark { rgb(78, 102, 134) } else { pal.border };
+            aa_grad_v(mem, &card, 12, card_top, card_bot, Some(card_bd));
+            draw_text(mem, "Set priority", &RECT { left: card.left + 16, top: card.top + 8, right: card.right - 16, bottom: card.top + 32 }, f_big, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+            draw_text(mem, &format!("{}  ·  PID {}", d.prio_name, d.prio_pid), &RECT { left: card.left + 16, top: card.top + 31, right: card.right - 16, bottom: card.top + 46 }, f_title, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+            for (i, r) in rows.iter().enumerate() {
+                let (class, label) = PRIORITY_LEVELS[i];
+                let is_cur = d.prio_current == class;
+                let hov = d.hover == HIT_PRIO_BASE - i as i32;
+                let fill = if is_cur {
+                    blend(pal.accent, pal.card, if pal.dark { 0.26 } else { 0.18 })
+                } else if hov {
+                    pal.row_hov
+                } else if pal.dark {
+                    rgb(24, 37, 52)
+                } else {
+                    pal.card
+                };
+                let bd = if is_cur {
+                    blend(pal.accent, pal.card, 0.75)
+                } else if hov {
+                    blend(pal.accent, pal.card, 0.55)
+                } else if pal.dark {
+                    rgb(48, 64, 86)
+                } else {
+                    pal.border
+                };
+                aa_grad_v(mem, r, 8, fill, fill, Some(bd));
+                draw_text(mem, label, &RECT { left: r.left + 12, top: r.top, right: r.right - 34, bottom: r.bottom }, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                if is_cur {
+                    draw_text(mem, "\u{E73E}", &RECT { left: r.right - 34, top: r.top, right: r.right - 10, bottom: r.bottom }, f_icon, pal.accent, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                }
+            }
+            let hov_c = d.hover == HIT_PRIO_CANCEL;
+            if pal.dark {
+                let (tc, bc, bd) = if hov_c {
+                    (blend(pal.accent, pal.card, 0.30), blend(pal.accent, pal.card, 0.18), blend(pal.accent, pal.card, 0.70))
+                } else {
+                    (rgb(38, 52, 69), rgb(28, 40, 55), rgb(56, 74, 98))
+                };
+                aa_grad_v(mem, &cancel, 9, tc, bc, Some(bd));
+            } else {
+                aa_grad_v(mem, &cancel, 8, pal.card, pal.card, Some(if hov_c { pal.accent } else { pal.border }));
+            }
+            draw_text(mem, "Cancel", &cancel, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            draw_text(mem, "Esc to cancel", &RECT { left: card.left + 16, top: card.bottom - 42, right: cancel.left - 8, bottom: card.bottom - 14 }, f_title, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        }
     });
 
     BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
@@ -1955,6 +2039,91 @@ unsafe fn set_process_suspended(pid: u32, suspend: bool) -> bool {
     let status = f(h);
     CloseHandle(h);
     status == 0
+}
+
+const PROCESS_SET_INFORMATION: u32 = 0x0200;
+
+const PRIORITY_LEVELS: [(u32, &str); 6] = [
+    (IDLE_PRIORITY_CLASS, "Idle (low)"),
+    (BELOW_NORMAL_PRIORITY_CLASS, "Below normal"),
+    (NORMAL_PRIORITY_CLASS, "Normal"),
+    (ABOVE_NORMAL_PRIORITY_CLASS, "Above normal"),
+    (HIGH_PRIORITY_CLASS, "High"),
+    (REALTIME_PRIORITY_CLASS, "Realtime"),
+];
+
+unsafe fn get_process_priority(pid: u32) -> u32 {
+    let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if h.is_null() { return NORMAL_PRIORITY_CLASS; }
+    let c = GetPriorityClass(h);
+    CloseHandle(h);
+    if c == 0 { NORMAL_PRIORITY_CLASS } else { c }
+}
+
+unsafe fn set_process_efficiency(pid: u32, enable: bool) -> bool {
+    if pid == 0 || pid == 4 { return false; }
+    let h = OpenProcess(PROCESS_SET_INFORMATION, FALSE, pid);
+    if h.is_null() { return false; }
+    let st = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: if enable { PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 },
+    };
+    let ok = SetProcessInformation(
+        h,
+        ProcessPowerThrottling,
+        &st as *const PROCESS_POWER_THROTTLING_STATE as *const core::ffi::c_void,
+        std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+    ) != 0;
+    CloseHandle(h);
+    ok
+}
+
+fn priority_rects(w: i32, h: i32) -> (RECT, [RECT; 6], RECT) {
+    let cw = (w - 120).clamp(340, 420);
+    let ch = 48 + 6 * 36 + 46;
+    let left = (w - cw) / 2;
+    let top = (h - ch) / 2;
+    let card = RECT { left, top, right: left + cw, bottom: top + ch };
+    let mut rows: [RECT; 6] = [RECT { left: 0, top: 0, right: 0, bottom: 0 }; 6];
+    for (i, r) in rows.iter_mut().enumerate() {
+        let ry = top + 48 + i as i32 * 36;
+        *r = RECT { left: left + 16, top: ry, right: left + cw - 16, bottom: ry + 32 };
+    }
+    let cancel = RECT { left: left + cw - 16 - 88, top: top + ch - 44, right: left + cw - 16, bottom: top + ch - 12 };
+    (card, rows, cancel)
+}
+
+fn priority_hit(w: i32, h: i32, x: i32, y: i32) -> i32 {
+    let (_card, rows, cancel) = priority_rects(w, h);
+    for (i, r) in rows.iter().enumerate() {
+        if pt_in(r, x, y) { return HIT_PRIO_BASE - i as i32; }
+    }
+    if pt_in(&cancel, x, y) { HIT_PRIO_CANCEL } else { HIT_NONE }
+}
+
+unsafe fn open_priority_picker(hwnd: HWND, pid: u32, name: String) {
+    let cur = get_process_priority(pid);
+    DATA.with(|d| {
+        let mut d = d.borrow_mut();
+        d.prompt = None;
+        d.filter_focused = false;
+        d.prio_pid = pid;
+        d.prio_name = name;
+        d.prio_current = cur;
+    });
+    SetFocus(hwnd);
+    InvalidateRect(hwnd, null_mut(), FALSE);
+}
+
+unsafe fn apply_priority(hwnd: HWND, pid: u32, class: u32) {
+    let h = OpenProcess(PROCESS_SET_INFORMATION, FALSE, pid);
+    if !h.is_null() {
+        let _ = SetPriorityClass(h, class);
+        CloseHandle(h);
+    }
+    DATA.with(|d| { let mut d = d.borrow_mut(); d.prio_pid = 0; d.prio_name.clear(); });
+    InvalidateRect(hwnd, null_mut(), FALSE);
 }
 
 unsafe fn open_run_prompt(hwnd: HWND) {
@@ -2242,9 +2411,17 @@ unsafe fn show_process_menu(hwnd: HWND, pid: u32, name: String) {
     } else {
         AppendMenuW(menu, MF_STRING, CMD_SUSPEND, wide("Suspend process").as_ptr());
     }
+    AppendMenuW(menu, MF_STRING, CMD_PRIORITY, wide("Set priority…").as_ptr());
+    let eco_on = DATA.with(|d| d.borrow().efficiency.contains(&pid));
+    if eco_on {
+        AppendMenuW(menu, MF_STRING, CMD_EFF_OFF, wide("Disable efficiency mode").as_ptr());
+    } else {
+        AppendMenuW(menu, MF_STRING, CMD_EFF_ON, wide("Enable efficiency mode").as_ptr());
+    }
     AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
     AppendMenuW(menu, MF_STRING, CMD_OPEN_LOC, wide("Open file location").as_ptr());
     AppendMenuW(menu, MF_STRING, CMD_COPY_NAME, wide("Copy name").as_ptr());
+    AppendMenuW(menu, MF_STRING, CMD_COPY_PATH, wide("Copy full path").as_ptr());
     AppendMenuW(menu, MF_STRING, CMD_COPY_PID, wide("Copy PID").as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
     AppendMenuW(menu, MF_STRING, CMD_SEARCH, wide("Search online").as_ptr());
@@ -2271,6 +2448,24 @@ unsafe fn show_process_menu(hwnd: HWND, pid: u32, name: String) {
             InvalidateRect(hwnd, null_mut(), FALSE);
         }
         CMD_NEW_TASK => open_run_prompt(hwnd),
+        CMD_PRIORITY => open_priority_picker(hwnd, pid, name.clone()),
+        CMD_EFF_ON => {
+            if set_process_efficiency(pid, true) {
+                DATA.with(|d| { d.borrow_mut().efficiency.insert(pid); });
+            }
+            InvalidateRect(hwnd, null_mut(), FALSE);
+        }
+        CMD_EFF_OFF => {
+            if set_process_efficiency(pid, false) {
+                DATA.with(|d| { d.borrow_mut().efficiency.remove(&pid); });
+            }
+            InvalidateRect(hwnd, null_mut(), FALSE);
+        }
+        CMD_COPY_PATH => {
+            if let Some(exe) = proc_image_path(pid) {
+                copy_to_clipboard(&exe.to_string_lossy());
+            }
+        }
         CMD_RESTART => {
             if let Some(exe) = proc_image_path(pid) {
                 end_pid(hwnd, pid);
@@ -2332,8 +2527,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
-            let prompt_open = DATA.with(|d| d.borrow().prompt.is_some());
-            let h = if prompt_open { prompt_hit(rc.right, rc.bottom, x, y) } else { hit_test(rc.right, rc.bottom, x, y) };
+            let (prompt_open, prio_open) = DATA.with(|d| { let d = d.borrow(); (d.prompt.is_some(), d.prio_pid != 0) });
+            let h = if prompt_open {
+                prompt_hit(rc.right, rc.bottom, x, y)
+            } else if prio_open {
+                priority_hit(rc.right, rc.bottom, x, y)
+            } else {
+                hit_test(rc.right, rc.bottom, x, y)
+            };
             let changed = DATA.with(|d| { let mut d = d.borrow_mut(); if d.hover != h { d.hover = h; true } else { false } });
             if changed { InvalidateRect(hwnd, null_mut(), FALSE); }
             let mut tme: TRACKMOUSEEVENT = std::mem::zeroed();
@@ -2356,6 +2557,23 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     HIT_PROMPT_CANCEL => {
                         DATA.with(|d| { let mut d = d.borrow_mut(); d.prompt = None; d.prompt_err.clear(); d.hover = HIT_NONE; });
                         InvalidateRect(hwnd, null_mut(), FALSE);
+                    }
+                    _ => {}
+                }
+                return 0;
+            }
+            if DATA.with(|d| d.borrow().prio_pid != 0) {
+                let pid = DATA.with(|d| d.borrow().prio_pid);
+                match priority_hit(rc.right, rc.bottom, x, y) {
+                    HIT_PRIO_CANCEL => {
+                        DATA.with(|d| { let mut d = d.borrow_mut(); d.prio_pid = 0; d.prio_name.clear(); d.hover = HIT_NONE; });
+                        InvalidateRect(hwnd, null_mut(), FALSE);
+                    }
+                    h if h <= HIT_PRIO_BASE && h > HIT_PRIO_BASE - 6 => {
+                        let idx = (HIT_PRIO_BASE - h) as usize;
+                        if let Some(&(class, _)) = PRIORITY_LEVELS.get(idx) {
+                            apply_priority(hwnd, pid, class);
+                        }
                     }
                     _ => {}
                 }
@@ -2450,7 +2668,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_RBUTTONDOWN => {
-            if DATA.with(|d| d.borrow().prompt.is_some()) { return 0; }
+            if DATA.with(|d| { let d = d.borrow(); d.prompt.is_some() || d.prio_pid != 0 }) { return 0; }
             let view = DATA.with(|d| d.borrow().view);
             if view != ViewMode::Processes { return 0; }
             let x = (lparam & 0xFFFF) as i16 as i32;
@@ -2473,7 +2691,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_MOUSEWHEEL => {
-            if DATA.with(|d| d.borrow().prompt.is_some()) { return 0; }
+            if DATA.with(|d| { let d = d.borrow(); d.prompt.is_some() || d.prio_pid != 0 }) { return 0; }
             let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16 as i32;
             let step = if delta > 0 { -3 } else { 3 };
             DATA.with(|d| {
@@ -2503,6 +2721,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 InvalidateRect(hwnd, null_mut(), FALSE);
                 return 0;
             }
+            if DATA.with(|d| d.borrow().prio_pid != 0) { return 0; }
             let view = DATA.with(|d| d.borrow().view);
             if view != ViewMode::Processes { return 0; }
             let changed = DATA.with(|d| {
@@ -2526,6 +2745,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     InvalidateRect(hwnd, null_mut(), FALSE);
                 } else if vk == VK_RETURN {
                     run_new_task(hwnd, false);
+                }
+                return 0;
+            }
+            if DATA.with(|d| d.borrow().prio_pid != 0) {
+                if vk == VK_ESCAPE {
+                    DATA.with(|d| { let mut d = d.borrow_mut(); d.prio_pid = 0; d.prio_name.clear(); d.hover = HIT_NONE; });
+                    InvalidateRect(hwnd, null_mut(), FALSE);
                 }
                 return 0;
             }
