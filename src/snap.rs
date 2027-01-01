@@ -756,6 +756,10 @@ unsafe fn is_over_max_button(hwnd: HWND, pt: POINT) -> bool {
     ok != 0 && hit == HTMAXBUTTON as usize
 }
 
+pub fn is_dragging() -> bool {
+    DRAG_MOVING.load(Ordering::Relaxed) || DRAG_OPENED.load(Ordering::Relaxed)
+}
+
 /// Polled on the fast timer & main timer: detects when the user drags any
 /// window to the top edge of the monitor and surfaces the centered Obsidian
 /// Snap Layouts bar so releasing the mouse drops the window into that zone.
@@ -849,7 +853,7 @@ pub unsafe fn tick_drag() {
                 }
             }
         }
-    } else if pt.y <= work.top + 36 && !VISIBLE.load(Ordering::Relaxed) {
+    } else if pt.y <= work.top + 64 && !VISIBLE.load(Ordering::Relaxed) {
         let x = work.left + ((work.right - work.left) - POPUP_W) / 2;
         let y = work.top + 8;
         DRAG_OPENED.store(true, Ordering::Relaxed);

@@ -638,7 +638,7 @@ unsafe extern "system" fn controller_wnd_proc(
                     });
                     let snap_moved = snap::tick_group();
                     snap::tick_drag();
-                    let snap_fast = snap_moved || snap::has_active_group();
+                    let snap_fast = snap_moved || snap::has_active_group() || snap::is_dragging();
                     if ran.is_some() && redraw {
                         render_bars();
                     }
