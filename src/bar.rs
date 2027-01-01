@@ -2182,16 +2182,48 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             let total_w = count as i32 * slot_w + (count as i32 - 1).max(0) * gap_w;
             let mut x = wr.left + ((wr.right - wr.left) - total_w) / 2;
             let icon_sz = px(22);
-            for (_, ic_opt) in browsers.iter().take(3) {
+            let fg_hwnd = GetForegroundWindow();
+            for (bpath, ic_opt) in browsers.iter().take(3) {
+                let bname = std::path::Path::new(bpath)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_default();
+                let mut is_running = false;
+                let mut is_focused = false;
+                for t in &st.tasks {
+                    let tname = std::path::Path::new(&t.path)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .map(|s| s.to_ascii_lowercase())
+                        .unwrap_or_default();
+                    if !bname.is_empty() && tname == bname {
+                        is_running = true;
+                        if t.hwnd == fg_hwnd {
+                            is_focused = true;
+                        }
+                    }
+                }
                 let sr = RECT {
                     left: x,
                     top: cy - px(14),
                     right: x + slot_w,
                     bottom: cy + px(14),
                 };
+                if is_focused {
+                    canvas.blend_round_rect(&sr, px(6), rgb(43, 46, 54), 1.0);
+                    canvas.stroke_round_rect_aa(&sr, px(6), rgb(104, 232, 250), 0.55);
+                } else if is_running {
+                    canvas.blend_round_rect(&sr, px(6), rgb(43, 46, 54), 0.55);
+                }
                 if let Some(ic) = ic_opt {
                     let pixels = ic.bitmap(icon_sz);
                     canvas.blend_icon(&pixels, icon_sz, (sr.left + sr.right - icon_sz) / 2, cy - icon_sz / 2);
+                }
+                if is_running {
+                    let pill_w = if is_focused { px(16) } else { px(6) };
+                    let pill_col = if is_focused { rgb(104, 232, 250) } else { rgb(106, 168, 255) };
+                    paint_pill(&mut canvas, (sr.left + sr.right) / 2, pill_w, pill_col);
                 }
                 x += slot_w + gap_w;
             }
@@ -2795,7 +2827,36 @@ pub unsafe fn on_left_down(hwnd: HWND, st: &mut AppState, bar_index: usize, x: i
                 let rel = pt.x - x0;
                 if rel >= 0 && count > 0 {
                     let idx = ((rel / (slot_w + gap_w)) as usize).min(count - 1);
-                    launch(&browsers[idx].0);
+                    let bpath = &browsers[idx].0;
+                    let bname = std::path::Path::new(bpath)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .map(|s| s.to_ascii_lowercase())
+                        .unwrap_or_default();
+                    let found_hwnd = st.tasks.iter().find_map(|t| {
+                        let tname = std::path::Path::new(&t.path)
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .map(|s| s.to_ascii_lowercase())
+                            .unwrap_or_default();
+                        if !bname.is_empty() && tname == bname && IsWindow(t.hwnd) != 0 {
+                            Some(t.hwnd)
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(target) = found_hwnd {
+                        if target == GetForegroundWindow() && IsIconic(target) == 0 {
+                            ShowWindow(target, SW_MINIMIZE);
+                        } else {
+                            if IsIconic(target) != 0 {
+                                ShowWindow(target, SW_RESTORE);
+                            }
+                            SetForegroundWindow(target);
+                        }
+                    } else {
+                        launch(bpath);
+                    }
                 }
             } else if st.dock_mode && st.menubar_mode {
                 if let Ok(profile) = std::env::var("USERPROFILE") {
