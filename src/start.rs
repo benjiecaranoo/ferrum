@@ -1895,7 +1895,27 @@ unsafe fn make_font(pt: i32, dpi: i32, weight: i32, face: &str) -> HFONT {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        6, // CLEARTYPE_NATURAL_QUALITY
+        4, // ANTIALIASED_QUALITY — crisp grayscale AA with zero RGB fringing on dark obsidian
+        DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
+        face_w.as_ptr(),
+    )
+}
+
+unsafe fn make_icon_font(px_h: i32) -> HFONT {
+    let face_w = wide("Segoe Fluent Icons");
+    CreateFontW(
+        -px_h,
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET as u32,
+        OUT_DEFAULT_PRECIS as u32,
+        CLIP_DEFAULT_PRECIS as u32,
+        4, // ANTIALIASED_QUALITY
         DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
         face_w.as_ptr(),
     )
@@ -1931,66 +1951,90 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     let dc = canvas.dc;
     let th = crate::theme::current();
 
-    let font_body = make_font(9, dpi, 400, "Segoe UI Variable Text");
+    let font_body = make_font(9, dpi, 400, "Segoe UI Variable Small");
     let font_med = make_font(10, dpi, 400, "Segoe UI Variable Text");
     let font_semi = make_font(10, dpi, 600, "Segoe UI Variable Text");
     let font_head = make_font(12, dpi, 600, "Segoe UI Variable Display");
+    let font_icon = make_icon_font(px(15));
 
     let is_lumina = st.island_mode;
     // Match DWM DWMWCP_ROUND exact 8px hardware corner radius so no double corners ever appear.
     let panel_r = px(8);
 
-    // Frosted-glass backdrop: Lumina 11 refractive translucent glass (#181E2C).
+    // Obsidian Frosted Glass UI: Smoked Obsidian (#181B22) solid surface
     if is_lumina {
-        canvas.paint_acrylic_panel(hwnd, &client, panel_r, 0.56, 0.68);
-        canvas.blend_round_rect(&client, 0, rgb(22, 28, 42), 0.24);
+        canvas.blend_round_rect(&client, panel_r, rgb(24, 27, 34), 1.0);
     } else {
         canvas.paint_acrylic_panel(hwnd, &client, panel_r, 0.72, 0.80);
     }
 
-    // Top search pill: "Type here to search apps, files, settings..." (Lumina 11).
+    // Top search pill: Frosted Slate (#2B2E36) capsule with Electric Cyan (#68E8FA) rim + Ctrl+K badge
     {
         let pill_r = px(18);
         let hovered = st.start.hover == HOVER_SEARCH;
         let focused = SEARCH_FOCUSED.load(Ordering::Relaxed);
-        let fill_a = if th.light {
-            if focused { 0.98 } else if hovered { 0.95 } else { 0.90 }
-        } else {
-            if focused { 0.16 } else if hovered { 0.12 } else { 0.08 }
-        };
-        let pill_col = if th.light {
-            rgb(255, 255, 255)
-        } else if is_lumina {
-            rgb(255, 255, 255)
-        } else {
-            th.bar_hover
-        };
-        canvas.blend_round_rect(&lay.search, pill_r, pill_col, fill_a);
-        if focused {
+        if is_lumina {
+            canvas.blend_round_rect(
+                &lay.search,
+                pill_r,
+                if focused || hovered { rgb(48, 52, 62) } else { rgb(38, 42, 50) },
+                1.0,
+            );
             canvas.stroke_round_rect_aa(
                 &lay.search,
                 pill_r,
-                if is_lumina { rgb(96, 165, 250) } else { th.accent },
-                0.85,
+                rgb(104, 232, 250),
+                if focused { 0.85 } else if hovered { 0.65 } else { 0.45 },
             );
         } else {
+            let fill_a = if th.light {
+                if focused { 0.98 } else if hovered { 0.95 } else { 0.90 }
+            } else {
+                if focused { 0.16 } else if hovered { 0.12 } else { 0.08 }
+            };
+            let pill_col = if th.light { rgb(255, 255, 255) } else { th.bar_hover };
+            canvas.blend_round_rect(&lay.search, pill_r, pill_col, fill_a);
             canvas.stroke_round_rect_aa(
                 &lay.search,
                 pill_r,
-                if is_lumina { rgb(255, 255, 255) } else { th.bar_top_border },
-                if hovered { 0.22 } else { 0.14 },
+                if focused { th.accent } else { th.bar_top_border },
+                if focused { 0.85 } else if hovered { 0.22 } else { 0.14 },
             );
         }
-        let scx = lay.search.left + px(20);
-        let scy = (lay.search.top + lay.search.bottom) / 2;
-        glyphs::paint(
-            &mut canvas,
-            glyphs::MAGNIFY,
-            scx,
-            scy,
-            px(15),
-            if is_lumina { rgb(148, 163, 184) } else { th.accent },
+        let mut ic_r = RECT {
+            left: lay.search.left + px(12),
+            top: lay.search.top,
+            right: lay.search.left + px(34),
+            bottom: lay.search.bottom,
+        };
+        draw_text_flags(
+            dc,
+            "\u{E721}",
+            &mut ic_r,
+            font_icon,
+            if is_lumina { rgb(164, 174, 192) } else { th.accent },
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
         );
+        // Right-aligned Ctrl+K badge pill
+        let kbd_r = RECT {
+            left: lay.search.right - px(62),
+            top: lay.search.top + px(6),
+            right: lay.search.right - px(10),
+            bottom: lay.search.bottom - px(6),
+        };
+        if is_lumina {
+            canvas.blend_round_rect(&kbd_r, px(6), rgb(24, 27, 34), 1.0);
+            canvas.stroke_round_rect_aa(&kbd_r, px(6), rgb(255, 255, 255), 0.16);
+            let mut kr = kbd_r;
+            draw_text_flags(
+                dc,
+                "Ctrl+K",
+                &mut kr,
+                font_body,
+                rgb(176, 184, 200),
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+            );
+        }
         let placeholder = if is_lumina {
             "Type here to search apps, files, settings..."
         } else {
@@ -1999,7 +2043,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         let mut tr = RECT {
             left: lay.search.left + px(40),
             top: lay.search.top,
-            right: lay.search.right - px(16),
+            right: if is_lumina { kbd_r.left - px(8) } else { lay.search.right - px(16) },
             bottom: lay.search.bottom,
         };
         if st.start.query.is_empty() {
@@ -2082,19 +2126,22 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     if st.start.query.is_empty() && !st.start.all_apps {
         let r = lay.all_btn;
         let hov = st.start.hover == HOVER_ALL_APPS;
-        if hov {
+        if is_lumina {
+            canvas.blend_round_rect(&r, px(7), if hov { rgb(54, 58, 70) } else { rgb(43, 46, 54) }, 1.0);
+            canvas.stroke_round_rect_aa(&r, px(7), rgb(255, 255, 255), if hov { 0.28 } else { 0.16 });
+        } else if hov {
             canvas.blend_round_rect(&r, px(5), th.bar_hover, 0.12);
         }
-        let col = if hov { th.text } else { th.text_dim };
+        let col = if hov || is_lumina { rgb(224, 230, 240) } else { th.text_dim };
         let cy = (r.top + r.bottom) / 2;
         let mut br = RECT {
             left: r.left + px(4),
             top: r.top,
-            right: r.right - px(24),
+            right: r.right - px(22),
             bottom: r.bottom,
         };
         draw_text_flags(dc, "All apps", &mut br, font_body, col, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-        draw_inline_chevron(dc, r.right - px(13), cy, px(4), col, 1);
+        draw_inline_chevron(dc, r.right - px(12), cy, px(4), col, 1);
     }
 
     // Back chevron at the top-left of the All apps page.
@@ -2158,8 +2205,14 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                         let bottom = top + lay.cell_h - px(6);
                         if st.start.hover == pos as i32 {
                             let tr = RECT { left, top, right, bottom };
-                            canvas.blend_round_rect(&tr, px(6), th.bar_hover, 0.09);
-                            canvas.stroke_round_rect_aa(&tr, px(6), th.bar_top_border, 0.08);
+                            if is_lumina {
+                                canvas.blend_round_rect(&tr, px(8), rgb(43, 46, 54), 1.0);
+                                canvas.blend_round_rect(&tr, px(8), rgb(104, 232, 250), 0.10);
+                                canvas.stroke_round_rect_aa(&tr, px(8), rgb(104, 232, 250), 0.85);
+                            } else {
+                                canvas.blend_round_rect(&tr, px(6), th.bar_hover, 0.09);
+                                canvas.stroke_round_rect_aa(&tr, px(6), th.bar_top_border, 0.08);
+                            }
                         }
                         let icon_size = px(36);
                         let icon_x = (left + right) / 2 - icon_size / 2;
@@ -2458,10 +2511,13 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         );
         let mut r_more = lay.rec_more_btn;
         let hov = st.start.hover == HOVER_REC_MORE;
-        if hov {
+        if is_lumina {
+            canvas.blend_round_rect(&r_more, px(7), if hov { rgb(54, 58, 70) } else { rgb(43, 46, 54) }, 1.0);
+            canvas.stroke_round_rect_aa(&r_more, px(7), rgb(255, 255, 255), if hov { 0.28 } else { 0.16 });
+        } else if hov {
             canvas.blend_round_rect(&r_more, px(5), th.bar_hover, 0.12);
         }
-        let col = if hov { th.text } else { th.text_dim };
+        let col = if hov || is_lumina { rgb(224, 230, 240) } else { th.text_dim };
         let cy = (r_more.top + r_more.bottom) / 2;
         let expanded = REC_EXPANDED.load(Ordering::Relaxed);
         r_more.right -= px(24);
@@ -2521,8 +2577,15 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                     (aname, "Recently added", aicon, HOVER_REC_BASE + idx as i32)
                 }
             };
-            if st.start.hover == hover_id {
-                canvas.blend_round_rect(&cell, px(6), th.bar_hover, 0.09);
+            let rec_hov = st.start.hover == hover_id;
+            if rec_hov {
+                if is_lumina {
+                    canvas.blend_round_rect(&cell, px(8), rgb(43, 46, 54), 1.0);
+                    canvas.blend_round_rect(&cell, px(8), rgb(104, 232, 250), 0.09);
+                    canvas.stroke_round_rect_aa(&cell, px(8), rgb(104, 232, 250), 0.85);
+                } else {
+                    canvas.blend_round_rect(&cell, px(6), th.bar_hover, 0.09);
+                }
             }
             if let Some(icon) = icon_opt {
                 let pixels = icon.bitmap(icon_size);
@@ -2564,7 +2627,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 sub_text,
                 &mut tr_sub,
                 font_body,
-                th.text_dim,
+                if is_lumina && rec_hov { rgb(104, 232, 250) } else { th.text_dim },
                 DT_SINGLELINE | DT_TOP | DT_LEFT | DT_END_ELLIPSIS,
             );
         }
@@ -2615,9 +2678,15 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         canvas.stroke_round_rect_aa(&prof_r, px(6), th.bar_top_border, 0.10);
     }
     let av_rad = (lay.avatar.right - lay.avatar.left) / 2;
-    let av_bg = if th.light { rgb(210, 214, 222) } else { rgb(72, 74, 80) };
+    let av_bg = if is_lumina {
+        rgb(104, 232, 250) // Electric Cyan Glow (#68E8FA) avatar badge
+    } else if th.light {
+        rgb(210, 214, 222)
+    } else {
+        rgb(72, 74, 80)
+    };
     canvas.blend_round_rect(&lay.avatar, av_rad, av_bg, 1.0);
-    canvas.stroke_round_rect_aa(&lay.avatar, av_rad, th.bar_top_border, 0.18);
+    canvas.stroke_round_rect_aa(&lay.avatar, av_rad, rgb(255, 255, 255), 0.22);
     let initial = st
         .start
         .user
@@ -2632,7 +2701,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         &initial,
         &mut ar,
         font_semi,
-        th.text,
+        if is_lumina { rgb(18, 22, 30) } else { th.text },
         DT_SINGLELINE | DT_VCENTER | DT_CENTER,
     );
     let mut nr = lay.name_rect;
@@ -2650,35 +2719,39 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
     );
 
-    // Right footer controls: Power button and Settings gear button.
-    for (rect, hov, glyph) in [
-        (lay.power, st.start.hover == HOVER_POWER, glyphs::POWER),
-        (lay.settings, st.start.hover == HOVER_SETTINGS_BTN, glyphs::GEAR),
+    // Right footer controls: Frosted Slate (#2B2E36) rounded Power & Settings buttons with Segoe Fluent Icons.
+    for (rect, hov, fluent_ic) in [
+        (lay.power, st.start.hover == HOVER_POWER, "\u{E7E8}"),
+        (lay.settings, st.start.hover == HOVER_SETTINGS_BTN, "\u{E713}"),
     ] {
-        if hov {
-            let r = RECT {
-                left: rect.left + px(1),
-                top: rect.top + px(1),
-                right: rect.right - px(1),
-                bottom: rect.bottom - px(1),
-            };
+        let r = RECT {
+            left: rect.left + px(1),
+            top: rect.top + px(1),
+            right: rect.right - px(1),
+            bottom: rect.bottom - px(1),
+        };
+        if is_lumina {
+            canvas.blend_round_rect(&r, px(8), if hov { rgb(56, 60, 72) } else { rgb(43, 46, 54) }, 1.0);
+            canvas.stroke_round_rect_aa(&r, px(8), if hov { rgb(104, 232, 250) } else { rgb(255, 255, 255) }, if hov { 0.65 } else { 0.16 });
+        } else if hov {
             canvas.blend_round_rect(&r, px(8), th.bar_hover, 0.14);
             canvas.stroke_round_rect_aa(&r, px(8), rgb(255, 255, 255), 0.18);
         }
-        glyphs::paint(
-            &mut canvas,
-            glyph,
-            (rect.left + rect.right) / 2,
-            (rect.top + rect.bottom) / 2,
-            px(16),
-            if hov { th.text } else { th.text_secondary },
+        let mut ir = r;
+        draw_text_flags(
+            dc,
+            fluent_ic,
+            &mut ir,
+            font_icon,
+            if hov { rgb(248, 250, 252) } else { rgb(214, 222, 234) },
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
         );
     }
 
     // Final crisp 1px specular border aligned exactly to DWM's 8px rounded corners
     // (drawn last so the darker footer never overwrites the bottom corners).
     if is_lumina {
-        canvas.stroke_round_rect_aa(&client, panel_r, rgb(255, 255, 255), 0.20);
+        canvas.stroke_round_rect_aa(&client, panel_r, rgb(255, 255, 255), 0.22);
     }
 
     BitBlt(hdc, 0, 0, width, height, dc, 0, 0, SRCCOPY);
@@ -2688,5 +2761,6 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     DeleteObject(font_med as HGDIOBJ);
     DeleteObject(font_semi as HGDIOBJ);
     DeleteObject(font_head as HGDIOBJ);
+    DeleteObject(font_icon as HGDIOBJ);
     EndPaint(hwnd, &ps);
 }
