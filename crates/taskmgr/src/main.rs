@@ -13,7 +13,7 @@ mod menu;
 mod rim;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::ptr::null_mut;
 
@@ -21,7 +21,7 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Performance::{
     PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
     PdhGetFormattedCounterValue, PdhOpenQueryW, PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W,
@@ -42,7 +42,7 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
+    SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_RETURN,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -57,6 +57,12 @@ const CMD_OPEN_LOC: usize = 3;
 const CMD_COPY_PID: usize = 4;
 const CMD_COPY_NAME: usize = 5;
 const CMD_SEARCH: usize = 6;
+const CMD_END_TREE: usize = 7;
+const CMD_SUSPEND: usize = 8;
+const CMD_RESUME: usize = 9;
+const CMD_NEW_TASK: usize = 10;
+const CMD_REFRESH_MENU: usize = 11;
+const CMD_BOOST_MENU: usize = 12;
 
 const HIT_NONE: i32 = -1;
 const HIT_SORT: i32 = -2;
@@ -69,6 +75,9 @@ const HIT_PIN: i32 = -8;
 const HIT_BOOST: i32 = -9;
 const HIT_CARD_BASE: i32 = -20; // -20..-24 for CPU, MEM, DISK, NET, GPU
 const HIT_COL_BASE: i32 = -30;  // -30..-34 for Name, PID, CPU, Mem, Thr
+const HIT_PROMPT_OK: i32 = -40;
+const HIT_PROMPT_ADMIN: i32 = -41;
+const HIT_PROMPT_CANCEL: i32 = -42;
 
 const ROW_H: i32 = 32;
 const HDR_H: i32 = 96;
@@ -438,6 +447,9 @@ struct AppData {
     uptime_secs: u64,
     boost_msg: String,
     boost_ticks: u8,
+    prompt: Option<String>,
+    prompt_err: String,
+    suspended: HashSet<u32>,
 }
 
 thread_local! {
@@ -483,6 +495,9 @@ thread_local! {
         uptime_secs: 0,
         boost_msg: String::new(),
         boost_ticks: 0,
+        prompt: None,
+        prompt_err: String::new(),
+        suspended: HashSet::new(),
     });
 }
 
@@ -810,6 +825,8 @@ unsafe fn refresh_data(hwnd: HWND) {
         if d.selected_pid == 0 || !d.procs.iter().any(|p| p.pid == d.selected_pid) {
             d.selected_pid = d.procs.first().map(|p| p.pid).unwrap_or(0);
         }
+        let live: HashSet<u32> = d.procs.iter().map(|p| p.pid).collect();
+        d.suspended.retain(|pid| live.contains(pid));
         d.prev_times = new_times;
         d.prev_wall = now_wall;
         d.total_cpu = total_cpu;
@@ -1761,6 +1778,71 @@ unsafe fn paint(hwnd: HWND) {
                 }
             }
         }
+
+        if let Some(prompt_text) = d.prompt.as_ref() {
+            // Dim scrim over the whole client area.
+            let (ptr, bw, bh) = PAINT_BUF.with(|b| b.get());
+            if !ptr.is_null() {
+                let scrim = if pal.dark { rgb(6, 11, 20) } else { rgb(20, 24, 32) };
+                for y in 0..bh {
+                    for x in 0..bw {
+                        unsafe {
+                            let p = ptr.add((y * bw + x) as usize);
+                            let c = px_to_col(*p);
+                            *p = px_to_col(blend(scrim, c, 0.48));
+                        }
+                    }
+                }
+            }
+            let (card, input, ok, admin, cancel) = prompt_rects(w, h);
+            let halo = RECT { left: card.left - 8, top: card.top - 8, right: card.right + 8, bottom: card.bottom + 10 };
+            aa_fill(mem, &halo, 18, if pal.dark { rgb(8, 13, 23) } else { pal.bg });
+            let card_top = if pal.dark { rgb(29, 44, 62) } else { blend(pal.accent, pal.card, 0.05) };
+            let card_bot = if pal.dark { rgb(20, 32, 46) } else { pal.card };
+            let card_bd = if pal.dark { rgb(78, 102, 134) } else { pal.border };
+            aa_grad_v(mem, &card, 12, card_top, card_bot, Some(card_bd));
+            draw_text(mem, "Run new task", &RECT { left: card.left + 22, top: card.top + 12, right: card.right - 22, bottom: card.top + 38 }, f_big, pal.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+            draw_text(mem, "Type a program, folder, document, or command.", &RECT { left: card.left + 22, top: card.top + 40, right: card.right - 22, bottom: card.top + 58 }, f_title, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+            let input_fill = if pal.dark { rgb(15, 25, 38) } else { rgb(255, 255, 255) };
+            aa_grad_v(mem, &input, 8, input_fill, input_fill, Some(pal.accent));
+            let shown;
+            let input_txt = if prompt_text.is_empty() {
+                "e.g. notepad.exe"
+            } else {
+                shown = format!("{}|", prompt_text);
+                shown.as_str()
+            };
+            draw_text(mem, input_txt, &RECT { left: input.left + 10, top: input.top, right: input.right - 10, bottom: input.bottom }, f_body, if prompt_text.is_empty() { pal.dim } else { pal.text }, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+            if !d.prompt_err.is_empty() {
+                draw_text(mem, &d.prompt_err, &RECT { left: card.left + 22, top: input.bottom + 4, right: card.right - 22, bottom: card.top + 120 }, f_title, if pal.dark { rgb(248, 128, 140) } else { pal.danger }, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+            }
+            // Create button (primary gradient).
+            let ok_hov = d.hover == HIT_PROMPT_OK;
+            if pal.dark {
+                let (lc, rc) = if ok_hov { (rgb(125, 240, 252), rgb(129, 160, 255)) } else { (rgb(103, 232, 249), rgb(129, 140, 248)) };
+                aa_grad_h(mem, &ok, 9, lc, rc, None);
+                draw_text(mem, "Create", &ok, f_semi, rgb(10, 22, 40), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            } else {
+                aa_grad_v(mem, &ok, 8, pal.accent, pal.accent, None);
+                draw_text(mem, "Create", &ok, f_semi, rgb(255, 255, 255), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            }
+            for (rect, lbl, hit) in [(&admin, "Run as admin", HIT_PROMPT_ADMIN), (&cancel, "Cancel", HIT_PROMPT_CANCEL)] {
+                let hov = d.hover == hit;
+                if pal.dark {
+                    let (tc, bc, bd) = if hov {
+                        (blend(pal.accent, pal.card, 0.30), blend(pal.accent, pal.card, 0.18), blend(pal.accent, pal.card, 0.70))
+                    } else {
+                        (rgb(38, 52, 69), rgb(28, 40, 55), rgb(56, 74, 98))
+                    };
+                    aa_grad_v(mem, rect, 9, tc, bc, Some(bd));
+                    draw_text(mem, lbl, rect, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                } else {
+                    aa_grad_v(mem, rect, 8, pal.card, pal.card, Some(if hov { pal.accent } else { pal.border }));
+                    draw_text(mem, lbl, rect, f_semi, pal.text, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                }
+            }
+            draw_text(mem, "Enter to run  ·  Esc to cancel", &RECT { left: card.left + 22, top: card.top + 156, right: card.right - 22, bottom: card.top + 172 }, f_title, pal.dim, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        }
     });
 
     BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
@@ -1772,14 +1854,379 @@ unsafe fn paint(hwnd: HWND) {
     EndPaint(hwnd, &ps);
 }
 
+thread_local! {
+    static CLOSE_PID: std::cell::Cell<u32> = std::cell::Cell::new(0);
+}
+
+unsafe extern "system" fn close_windows_cb(hwnd: HWND, _lparam: LPARAM) -> i32 {
+    let target = CLOSE_PID.with(|c| c.get());
+    if target == 0 { return 1; }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid == target {
+        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+    }
+    1
+}
+
+unsafe fn close_windows_for_pid(pid: u32) {
+    CLOSE_PID.with(|c| c.set(pid));
+    EnumWindows(Some(close_windows_cb), 0);
+    CLOSE_PID.with(|c| c.set(0));
+}
+
 unsafe fn end_pid(hwnd: HWND, pid: u32) {
-    if pid == 0 { return; }
+    if pid == 0 || pid == 4 || pid == std::process::id() { return; }
+    // Ask top-level windows to close gracefully first, then terminate.
+    close_windows_for_pid(pid);
+    std::thread::sleep(std::time::Duration::from_millis(120));
     let h = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
     if !h.is_null() {
         let _ = TerminateProcess(h, 1);
         CloseHandle(h);
-        DATA.with(|d| { let mut d = d.borrow_mut(); if d.selected_pid == pid { d.selected_pid = 0; } });
-        refresh_data(hwnd);
+    }
+    DATA.with(|d| {
+        let mut d = d.borrow_mut();
+        if d.selected_pid == pid { d.selected_pid = 0; }
+        d.suspended.remove(&pid);
+    });
+    refresh_data(hwnd);
+}
+
+unsafe fn end_pid_tree(hwnd: HWND, root: u32) {
+    if root == 0 || root == 4 || root == std::process::id() { return; }
+    let mut pairs: Vec<(u32, u32)> = Vec::new();
+    let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if snap != INVALID_HANDLE_VALUE {
+        let mut pe: PROCESSENTRY32W = std::mem::zeroed();
+        pe.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        if Process32FirstW(snap, &mut pe) != 0 {
+            loop {
+                pairs.push((pe.th32ProcessID, pe.th32ParentProcessID));
+                if Process32NextW(snap, &mut pe) == 0 { break; }
+            }
+        }
+        CloseHandle(snap);
+    }
+    let mut order: Vec<(u32, usize)> = vec![(root, 0)];
+    let mut i = 0usize;
+    while i < order.len() {
+        let (cur, depth) = order[i];
+        i += 1;
+        let kids: Vec<u32> = pairs.iter()
+            .filter(|&&(pid, ppid)| ppid == cur && pid != cur && pid != 0 && pid != 4
+                && !order.iter().any(|&(p, _)| p == pid))
+            .map(|&(pid, _)| pid)
+            .collect();
+        for pid in kids { order.push((pid, depth + 1)); }
+    }
+    order.sort_by(|a, b| b.1.cmp(&a.1));
+    close_windows_for_pid(root);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let killed: Vec<u32> = order.iter().map(|&(p, _)| p).collect();
+    for pid in &killed {
+        if *pid == 0 || *pid == 4 || *pid == std::process::id() { continue; }
+        let h = OpenProcess(PROCESS_TERMINATE, FALSE, *pid);
+        if !h.is_null() {
+            let _ = TerminateProcess(h, 1);
+            CloseHandle(h);
+        }
+    }
+    DATA.with(|d| {
+        let mut d = d.borrow_mut();
+        if killed.contains(&d.selected_pid) { d.selected_pid = 0; }
+        for pid in killed { d.suspended.remove(&pid); }
+    });
+    refresh_data(hwnd);
+}
+
+const PROCESS_SUSPEND_RESUME: u32 = 0x0800;
+
+unsafe fn set_process_suspended(pid: u32, suspend: bool) -> bool {
+    if pid == 0 || pid == 4 { return false; }
+    let ntdll = GetModuleHandleW(wide("ntdll.dll").as_ptr());
+    if ntdll.is_null() { return false; }
+    let name: &[u8] = if suspend { b"NtSuspendProcess\0" } else { b"NtResumeProcess\0" };
+    let proc = GetProcAddress(ntdll, name.as_ptr());
+    if proc.is_none() { return false; }
+    let f: unsafe extern "system" fn(HANDLE) -> i32 = std::mem::transmute(proc.unwrap());
+    let h = OpenProcess(PROCESS_SUSPEND_RESUME, FALSE, pid);
+    if h.is_null() { return false; }
+    let status = f(h);
+    CloseHandle(h);
+    status == 0
+}
+
+unsafe fn open_run_prompt(hwnd: HWND) {
+    DATA.with(|d| {
+        let mut d = d.borrow_mut();
+        d.view = ViewMode::Processes;
+        d.filter_focused = false;
+        d.prompt = Some(String::new());
+        d.prompt_err.clear();
+    });
+    SetFocus(hwnd);
+    InvalidateRect(hwnd, null_mut(), FALSE);
+}
+
+unsafe fn run_new_task(hwnd: HWND, admin: bool) {
+    let cmd = DATA.with(|d| d.borrow().prompt.clone().unwrap_or_default().trim().to_string());
+    if cmd.is_empty() {
+        DATA.with(|d| d.borrow_mut().prompt_err = "Type a program, folder, document, or command.".to_string());
+        InvalidateRect(hwnd, null_mut(), FALSE);
+        return;
+    }
+    let verb = if admin { "runas" } else { "open" };
+    let r = ShellExecuteW(null_mut(), wide(verb).as_ptr(), wide(&cmd).as_ptr(), null_mut(), null_mut(), SW_SHOWNORMAL);
+    if (r as isize) > 32 {
+        DATA.with(|d| { let mut d = d.borrow_mut(); d.prompt = None; d.prompt_err.clear(); });
+    } else {
+        DATA.with(|d| d.borrow_mut().prompt_err = format!("Couldn't run \"{}\" (error {}).", cmd, r as isize));
+    }
+    InvalidateRect(hwnd, null_mut(), FALSE);
+}
+
+fn prompt_rects(w: i32, h: i32) -> (RECT, RECT, RECT, RECT, RECT) {
+    let cw = (w - 80).clamp(360, 600);
+    let ch = 178;
+    let left = (w - cw) / 2;
+    let top = (h - ch) / 2;
+    let card = RECT { left, top, right: left + cw, bottom: top + ch };
+    let input = RECT { left: left + 22, top: top + 68, right: left + cw - 22, bottom: top + 102 };
+    let by = top + 120;
+    let cancel = RECT { left: left + cw - 22 - 88, top: by, right: left + cw - 22, bottom: by + 34 };
+    let admin = RECT { left: cancel.left - 12 - 118, top: by, right: cancel.left - 12, bottom: by + 34 };
+    let ok = RECT { left: admin.left - 10 - 88, top: by, right: admin.left - 10, bottom: by + 34 };
+    (card, input, ok, admin, cancel)
+}
+
+fn prompt_hit(w: i32, h: i32, x: i32, y: i32) -> i32 {
+    let (_card, _input, ok, admin, cancel) = prompt_rects(w, h);
+    if pt_in(&ok, x, y) { HIT_PROMPT_OK }
+    else if pt_in(&admin, x, y) { HIT_PROMPT_ADMIN }
+    else if pt_in(&cancel, x, y) { HIT_PROMPT_CANCEL }
+    else { HIT_NONE }
+}
+
+unsafe fn nudge_selection(hwnd: HWND, vk: u16) {
+    let mut rc: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut rc);
+    let vis = ((rc.bottom - FOOTER_H - HDR_H - TBL_HDR_H) / ROW_H).max(1);
+    let changed = DATA.with(|d| {
+        let mut d = d.borrow_mut();
+        if d.view != ViewMode::Processes || d.procs.is_empty() { return false; }
+        let len = d.procs.len() as i32;
+        let cur = d.procs.iter().position(|p| p.pid == d.selected_pid).unwrap_or(0) as i32;
+        let next = match vk {
+            0x26 => (cur - 1).clamp(0, len - 1),
+            0x28 => (cur + 1).clamp(0, len - 1),
+            0x21 => (cur - vis).clamp(0, len - 1),
+            0x22 => (cur + vis).clamp(0, len - 1),
+            0x24 => 0,
+            0x23 => len - 1,
+            _ => cur,
+        };
+        if let Some(p) = d.procs.get(next as usize) { d.selected_pid = p.pid; }
+        if next < d.scroll { d.scroll = next; }
+        else if next >= d.scroll + vis { d.scroll = next - vis + 1; }
+        let max_s = (len - vis).max(0);
+        d.scroll = d.scroll.clamp(0, max_s);
+        true
+    });
+    if changed { InvalidateRect(hwnd, null_mut(), FALSE); }
+}
+
+#[derive(Clone, Copy)]
+struct Prefs {
+    rect: Option<(i32, i32, i32, i32)>,
+    maximized: bool,
+    top: bool,
+    sort_col: SortCol,
+    sort_desc: bool,
+}
+
+fn sort_col_from_key(s: &str) -> Option<SortCol> {
+    match s {
+        "name" => Some(SortCol::Name),
+        "pid" => Some(SortCol::Pid),
+        "cpu" => Some(SortCol::Cpu),
+        "ram" => Some(SortCol::Ram),
+        "threads" => Some(SortCol::Threads),
+        _ => None,
+    }
+}
+
+fn sort_col_key(c: SortCol) -> &'static str {
+    match c {
+        SortCol::Name => "name",
+        SortCol::Pid => "pid",
+        SortCol::Cpu => "cpu",
+        SortCol::Ram => "ram",
+        SortCol::Threads => "threads",
+    }
+}
+
+fn taskmgr_prefs_path() -> PathBuf {
+    let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
+    PathBuf::from(base).join("winrust-taskbar").join("taskmgr.txt")
+}
+
+fn load_prefs() -> Prefs {
+    let mut p = Prefs { rect: None, maximized: false, top: false, sort_col: SortCol::Ram, sort_desc: true };
+    let Ok(text) = std::fs::read_to_string(taskmgr_prefs_path()) else { return p; };
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once('=') else { continue; };
+        let v = v.trim();
+        match k.trim() {
+            "rect" => {
+                let nums: Vec<i32> = v.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                if nums.len() == 4 {
+                    let (x, y, w, h) = (nums[0], nums[1], nums[2], nums[3]);
+                    unsafe {
+                        let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+                        let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+                        let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+                        let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+                        if w >= 720 && h >= 460 && w <= 8000 && h <= 4000
+                            && x < vx + vw - 120 && x + w > vx + 120
+                            && y < vy + vh - 80 && y + 90 > vy + 20
+                        {
+                            p.rect = Some((x, y, w, h));
+                        }
+                    }
+                }
+            }
+            "maximized" => p.maximized = v == "1",
+            "top" => p.top = v == "1",
+            "sort" => if let Some(c) = sort_col_from_key(v) { p.sort_col = c; },
+            "desc" => p.sort_desc = v == "1",
+            _ => {}
+        }
+    }
+    p
+}
+
+unsafe fn save_prefs(hwnd: HWND) {
+    let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
+    wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+    if GetWindowPlacement(hwnd, &mut wp) == 0 { return; }
+    let r = wp.rcNormalPosition;
+    let maximized = wp.showCmd == SW_SHOWMAXIMIZED as u32;
+    let (top, sort, desc) = DATA.with(|d| { let d = d.borrow(); (d.always_on_top, sort_col_key(d.sort_col), d.sort_desc) });
+    let text = format!(
+        "rect={},{},{},{}\nmaximized={}\ntop={}\nsort={}\ndesc={}\n",
+        r.left, r.top, r.right - r.left, r.bottom - r.top,
+        if maximized { 1 } else { 0 }, if top { 1 } else { 0 }, sort, if desc { 1 } else { 0 },
+    );
+    let path = taskmgr_prefs_path();
+    if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
+    let _ = std::fs::write(path, text);
+}
+
+unsafe fn make_ferrum_icon(size: i32) -> HICON {
+    let mut bmi: BITMAPINFO = std::mem::zeroed();
+    bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+    bmi.bmiHeader.biWidth = size;
+    bmi.bmiHeader.biHeight = -size;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    let mut bits: *mut core::ffi::c_void = null_mut();
+    let bmp = CreateDIBSection(null_mut(), &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+    if bmp.is_null() || bits.is_null() { return null_mut(); }
+    let px = bits as *mut u32;
+    let s = size as f32;
+    let rad = s * 0.26;
+    let stroke_half = (s * 0.045).max(0.65);
+    let norm: [(f32, f32); 7] = [(0.14, 0.56), (0.33, 0.56), (0.42, 0.27), (0.53, 0.79), (0.62, 0.42), (0.70, 0.56), (0.86, 0.56)];
+    let pts: Vec<(f32, f32)> = norm.iter().map(|&(x, y)| (x * s, y * s)).collect();
+    const SS: i32 = 4;
+    let c0 = (56.0f32, 189.0f32, 248.0f32);
+    let c1 = (129.0f32, 140.0f32, 248.0f32);
+    for y in 0..size {
+        for x in 0..size {
+            let mut ar = 0.0f32;
+            let mut ag = 0.0f32;
+            let mut ab = 0.0f32;
+            let mut hits = 0u32;
+            for sy in 0..SS {
+                let fy = y as f32 + (sy as f32 + 0.5) / SS as f32;
+                for sx in 0..SS {
+                    let fx = x as f32 + (sx as f32 + 0.5) / SS as f32;
+                    let mut inside = fx >= 0.0 && fx <= s && fy >= 0.0 && fy <= s;
+                    if inside {
+                        let cx = if fx < rad { rad } else if fx > s - rad { s - rad } else { fx };
+                        let cy = if fy < rad { rad } else if fy > s - rad { s - rad } else { fy };
+                        let dx = fx - cx;
+                        let dy = fy - cy;
+                        if dx * dx + dy * dy > rad * rad { inside = false; }
+                    }
+                    if !inside { continue; }
+                    let t = ((fx + fy) / (2.0 * s)).clamp(0.0, 1.0);
+                    let mut r = c0.0 + (c1.0 - c0.0) * t;
+                    let mut g = c0.1 + (c1.1 - c0.1) * t;
+                    let mut b = c0.2 + (c1.2 - c0.2) * t;
+                    let mut dmin = f32::MAX;
+                    for w in pts.windows(2) {
+                        let (ax, ay) = w[0];
+                        let (bx, by) = w[1];
+                        let vx = bx - ax;
+                        let vy = by - ay;
+                        let wx = fx - ax;
+                        let wy = fy - ay;
+                        let tt = ((wx * vx + wy * vy) / (vx * vx + vy * vy).max(1e-6)).clamp(0.0, 1.0);
+                        let ddx = fx - (ax + vx * tt);
+                        let ddy = fy - (ay + vy * tt);
+                        let d = (ddx * ddx + ddy * ddy).sqrt();
+                        if d < dmin { dmin = d; }
+                    }
+                    let cov = (stroke_half + 0.5 - dmin).clamp(0.0, 1.0);
+                    if cov > 0.0 {
+                        r += (245.0 - r) * cov;
+                        g += (250.0 - g) * cov;
+                        b += (255.0 - b) * cov;
+                    }
+                    ar += r;
+                    ag += g;
+                    ab += b;
+                    hits += 1;
+                }
+            }
+            let val = if hits == 0 {
+                0u32
+            } else {
+                let r = (ar / hits as f32).clamp(0.0, 255.0) as u32;
+                let g = (ag / hits as f32).clamp(0.0, 255.0) as u32;
+                let b = (ab / hits as f32).clamp(0.0, 255.0) as u32;
+                let a = ((hits as f32 / (SS * SS) as f32) * 255.0).round() as u32;
+                b | (g << 8) | (r << 16) | (a << 24)
+            };
+            unsafe { *px.add((y * size + x) as usize) = val; }
+        }
+    }
+    let mask_bits = vec![0u8; (size as usize) * 4 + 8];
+    let mask = CreateBitmap(size, size, 1, 1, mask_bits.as_ptr() as *const core::ffi::c_void);
+    let ii = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: bmp };
+    let icon = CreateIconIndirect(&ii);
+    DeleteObject(bmp as HGDIOBJ);
+    DeleteObject(mask as HGDIOBJ);
+    icon
+}
+
+unsafe fn show_list_menu(hwnd: HWND) {
+    let menu = CreatePopupMenu();
+    if menu.is_null() { return; }
+    AppendMenuW(menu, MF_STRING, CMD_NEW_TASK, wide("Run new task…").as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+    AppendMenuW(menu, MF_STRING, CMD_REFRESH_MENU, wide("Refresh").as_ptr());
+    AppendMenuW(menu, MF_STRING, CMD_BOOST_MENU, wide("Boost RAM").as_ptr());
+    let mut pt = POINT { x: 0, y: 0 };
+    GetCursorPos(&mut pt);
+    match menu::track_popup_menu(hwnd, menu, pt.x, pt.y) {
+        CMD_NEW_TASK => open_run_prompt(hwnd),
+        CMD_REFRESH_MENU => refresh_data(hwnd),
+        CMD_BOOST_MENU => boost_ram(hwnd),
+        _ => {}
     }
 }
 
@@ -1787,13 +2234,22 @@ unsafe fn show_process_menu(hwnd: HWND, pid: u32, name: String) {
     let menu = CreatePopupMenu();
     if menu.is_null() { return; }
     AppendMenuW(menu, MF_STRING, CMD_END, wide("End task").as_ptr());
+    AppendMenuW(menu, MF_STRING, CMD_END_TREE, wide("End task tree").as_ptr());
     AppendMenuW(menu, MF_STRING, CMD_RESTART, wide("Restart process").as_ptr());
+    let is_susp = DATA.with(|d| d.borrow().suspended.contains(&pid));
+    if is_susp {
+        AppendMenuW(menu, MF_STRING, CMD_RESUME, wide("Resume process").as_ptr());
+    } else {
+        AppendMenuW(menu, MF_STRING, CMD_SUSPEND, wide("Suspend process").as_ptr());
+    }
     AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
     AppendMenuW(menu, MF_STRING, CMD_OPEN_LOC, wide("Open file location").as_ptr());
     AppendMenuW(menu, MF_STRING, CMD_COPY_NAME, wide("Copy name").as_ptr());
     AppendMenuW(menu, MF_STRING, CMD_COPY_PID, wide("Copy PID").as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
     AppendMenuW(menu, MF_STRING, CMD_SEARCH, wide("Search online").as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+    AppendMenuW(menu, MF_STRING, CMD_NEW_TASK, wide("Run new task…").as_ptr());
 
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
@@ -1801,6 +2257,20 @@ unsafe fn show_process_menu(hwnd: HWND, pid: u32, name: String) {
 
     match cmd {
         CMD_END => end_pid(hwnd, pid),
+        CMD_END_TREE => end_pid_tree(hwnd, pid),
+        CMD_SUSPEND => {
+            if set_process_suspended(pid, true) {
+                DATA.with(|d| { d.borrow_mut().suspended.insert(pid); });
+            }
+            InvalidateRect(hwnd, null_mut(), FALSE);
+        }
+        CMD_RESUME => {
+            if set_process_suspended(pid, false) {
+                DATA.with(|d| { d.borrow_mut().suspended.remove(&pid); });
+            }
+            InvalidateRect(hwnd, null_mut(), FALSE);
+        }
+        CMD_NEW_TASK => open_run_prompt(hwnd),
         CMD_RESTART => {
             if let Some(exe) = proc_image_path(pid) {
                 end_pid(hwnd, pid);
@@ -1839,7 +2309,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let cpu = read_cpu_name();
             let gpu = read_gpu_name();
             let st = load_startup_items();
-            DATA.with(|d| { let mut d = d.borrow_mut(); d.cpu_name = cpu; d.gpu_name = gpu; d.startup = st; });
+            let prefs = load_prefs();
+            DATA.with(|d| {
+                let mut d = d.borrow_mut();
+                d.cpu_name = cpu;
+                d.gpu_name = gpu;
+                d.startup = st;
+                d.sort_col = prefs.sort_col;
+                d.sort_desc = prefs.sort_desc;
+                d.always_on_top = prefs.top;
+            });
             init_pdh();
             refresh_data(hwnd);
             SetTimer(hwnd, TIMER_TICK, 1500, None);
@@ -1853,7 +2332,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
-            let h = hit_test(rc.right, rc.bottom, x, y);
+            let prompt_open = DATA.with(|d| d.borrow().prompt.is_some());
+            let h = if prompt_open { prompt_hit(rc.right, rc.bottom, x, y) } else { hit_test(rc.right, rc.bottom, x, y) };
             let changed = DATA.with(|d| { let mut d = d.borrow_mut(); if d.hover != h { d.hover = h; true } else { false } });
             if changed { InvalidateRect(hwnd, null_mut(), FALSE); }
             let mut tme: TRACKMOUSEEVENT = std::mem::zeroed();
@@ -1869,6 +2349,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
+            if DATA.with(|d| d.borrow().prompt.is_some()) {
+                match prompt_hit(rc.right, rc.bottom, x, y) {
+                    HIT_PROMPT_OK => run_new_task(hwnd, false),
+                    HIT_PROMPT_ADMIN => run_new_task(hwnd, true),
+                    HIT_PROMPT_CANCEL => {
+                        DATA.with(|d| { let mut d = d.borrow_mut(); d.prompt = None; d.prompt_err.clear(); d.hover = HIT_NONE; });
+                        InvalidateRect(hwnd, null_mut(), FALSE);
+                    }
+                    _ => {}
+                }
+                return 0;
+            }
             let h = hit_test(rc.right, rc.bottom, x, y);
             let view = DATA.with(|d| d.borrow().view);
             match h {
@@ -1877,6 +2369,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     let top = DATA.with(|d| { let mut d = d.borrow_mut(); d.always_on_top = !d.always_on_top; d.always_on_top });
                     let flag = if top { HWND_TOPMOST } else { HWND_NOTOPMOST };
                     SetWindowPos(hwnd, flag, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                    save_prefs(hwnd);
                     InvalidateRect(hwnd, null_mut(), FALSE);
                 }
                 HIT_STARTUP_BTN => {
@@ -1905,6 +2398,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         let (col, desc) = (d.sort_col, d.sort_desc);
                         sort_procs(&mut d.procs, col, desc);
                     });
+                    save_prefs(hwnd);
                     InvalidateRect(hwnd, null_mut(), FALSE);
                 }
                 HIT_REFRESH => {
@@ -1927,6 +2421,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                             sort_procs(&mut d.procs, col, desc);
                         });
                     }
+                    save_prefs(hwnd);
                     InvalidateRect(hwnd, null_mut(), FALSE);
                 }
                 HIT_END => { let pid = DATA.with(|d| d.borrow().selected_pid); end_pid(hwnd, pid); }
@@ -1955,6 +2450,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_RBUTTONDOWN => {
+            if DATA.with(|d| d.borrow().prompt.is_some()) { return 0; }
             let view = DATA.with(|d| d.borrow().view);
             if view != ViewMode::Processes { return 0; }
             let x = (lparam & 0xFFFF) as i16 as i32;
@@ -1962,7 +2458,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
             let h = hit_test(rc.right, rc.bottom, x, y);
-            if h >= 0 {
+            if h < 0 {
+                show_list_menu(hwnd);
+            } else if h >= 0 {
                 let picked = DATA.with(|d| {
                     let mut d = d.borrow_mut();
                     let found = d.procs.get(h as usize).map(|p| (p.pid, p.name.clone()));
@@ -1975,6 +2473,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_MOUSEWHEEL => {
+            if DATA.with(|d| d.borrow().prompt.is_some()) { return 0; }
             let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16 as i32;
             let step = if delta > 0 { -3 } else { 3 };
             DATA.with(|d| {
@@ -1988,9 +2487,24 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_CHAR => {
+            let ch = wparam as u32;
+            if DATA.with(|d| d.borrow().prompt.is_some()) {
+                DATA.with(|d| {
+                    let mut d = d.borrow_mut();
+                    if let Some(p) = d.prompt.as_mut() {
+                        if ch == 8 {
+                            p.pop();
+                        } else if ch >= 32 && ch != 127 && p.chars().count() < 260 {
+                            if let Some(c) = char::from_u32(ch) { p.push(c); }
+                        }
+                    }
+                    d.prompt_err.clear();
+                });
+                InvalidateRect(hwnd, null_mut(), FALSE);
+                return 0;
+            }
             let view = DATA.with(|d| d.borrow().view);
             if view != ViewMode::Processes { return 0; }
-            let ch = wparam as u32;
             let changed = DATA.with(|d| {
                 let mut d = d.borrow_mut();
                 if ch == 8 { d.filter_focused = true; d.filter.pop(); d.scroll = 0; true }
@@ -2006,6 +2520,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_KEYDOWN => {
             let vk = wparam as u16;
             let ctrl = (windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) as u16 & 0x8000) != 0;
+            if DATA.with(|d| d.borrow().prompt.is_some()) {
+                if vk == VK_ESCAPE {
+                    DATA.with(|d| { let mut d = d.borrow_mut(); d.prompt = None; d.prompt_err.clear(); d.hover = HIT_NONE; });
+                    InvalidateRect(hwnd, null_mut(), FALSE);
+                } else if vk == VK_RETURN {
+                    run_new_task(hwnd, false);
+                }
+                return 0;
+            }
             if vk == VK_ESCAPE {
                 DATA.with(|d| {
                     let mut d = d.borrow_mut();
@@ -2020,6 +2543,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     d.filter_focused = true;
                 });
                 InvalidateRect(hwnd, null_mut(), FALSE);
+            } else if ctrl && vk == b'R' as u16 {
+                open_run_prompt(hwnd);
             } else if vk == 0x74 /* VK_F5 */ {
                 refresh_data(hwnd);
             } else if vk == 0x2E /* VK_DELETE */ {
@@ -2028,11 +2553,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     let pid = DATA.with(|d| d.borrow().selected_pid);
                     end_pid(hwnd, pid);
                 }
+            } else if vk == 0x26 || vk == 0x28 || vk == 0x21 || vk == 0x22 || vk == 0x24 || vk == 0x23 {
+                let filtering = DATA.with(|d| d.borrow().filter_focused);
+                if !filtering { nudge_selection(hwnd, vk); }
             }
             0
         }
         WM_TIMER => { if wparam == TIMER_TICK { refresh_data(hwnd); } 0 }
-        WM_DESTROY => { KillTimer(hwnd, TIMER_TICK); close_pdh(); PostQuitMessage(0); 0 }
+        WM_DESTROY => { save_prefs(hwnd); KillTimer(hwnd, TIMER_TICK); close_pdh(); PostQuitMessage(0); 0 }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
@@ -2041,15 +2569,8 @@ fn main() {
     unsafe {
         let hinst = GetModuleHandleW(null_mut());
         let cls = wide("WinRustTaskMgr");
-        let mut h_lg: HICON = null_mut();
-        let mut h_sm: HICON = null_mut();
-        let _ = windows_sys::Win32::UI::Shell::ExtractIconExW(
-            wide("C:\\Windows\\System32\\Taskmgr.exe").as_ptr(),
-            0,
-            &mut h_lg,
-            &mut h_sm,
-            1,
-        );
+        let h_lg = make_ferrum_icon(32);
+        let h_sm = make_ferrum_icon(16);
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             style: CS_HREDRAW | CS_VREDRAW,
@@ -2072,6 +2593,16 @@ fn main() {
             null_mut(), null_mut(), hinst, null_mut(),
         );
         if hwnd.is_null() { return; }
+        let prefs = load_prefs();
+        if let Some((x, y, pw, ph)) = prefs.rect {
+            SetWindowPos(hwnd, null_mut(), x, y, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        if prefs.top {
+            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        if prefs.maximized {
+            ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+        }
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
