@@ -34,8 +34,8 @@ use crate::util::{mix, rgb, wide};
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const GAP: i32 = 4;
-const POPUP_W: i32 = 540;
-const POPUP_H: i32 = 216;
+const POPUP_W: i32 = 352;
+const POPUP_H: i32 = 192;
 /// Matches DWM's `DWMWCP_ROUND` hardware corner so the border never double-curves.
 const CORNER_R: i32 = 8;
 
@@ -309,11 +309,11 @@ fn zone_caption(li: usize, zi: usize) -> &'static str {
 
 /// Compute the 5 layout preview cards (3 on row 1, 2 on row 2) inside the popup.
 fn layout_cards(w: i32, h: i32) -> Vec<(RECT, usize)> {
-    let pad = 18;
-    let gap_x = 14;
-    let gap_y = 12;
-    let top = 46;
-    let footer = 30;
+    let pad = 14;
+    let gap_x = 10;
+    let gap_y = 10;
+    let top = 42;
+    let footer = 28;
     let card_w = (w - pad * 2 - gap_x * 2) / 3;
     let card_h = (h - top - footer - gap_y) / 2;
     let mut out = Vec::with_capacity(LAYOUTS.len());
@@ -350,7 +350,7 @@ fn layout_cards(w: i32, h: i32) -> Vec<(RECT, usize)> {
 }
 
 fn zone_preview_rect(card: &RECT, z: FracZone) -> RECT {
-    let inset = 7;
+    let inset = 5;
     let cw = ((card.right - card.left) - inset * 2) as f32;
     let ch = ((card.bottom - card.top) - inset * 2) as f32;
     let ox = card.left + inset;
@@ -396,34 +396,31 @@ unsafe fn paint(hwnd: HWND) {
         return;
     };
     let th = crate::theme::current();
-    let lumina = crate::theme::is_aether_active();
-    if lumina {
-        // Lumina 11 refractive glass: translucent acrylic + obsidian tint.
-        canvas.paint_acrylic_panel(hwnd, &rc, CORNER_R, 0.56, 0.68);
-        canvas.blend_round_rect(&rc, 0, rgb(22, 28, 42), 0.24);
-    } else {
-        canvas.paint_mica_panel(&rc, CORNER_R);
-    }
-    let c_text = if lumina { rgb(248, 250, 252) } else { th.text };
-    let c_dim = if lumina { rgb(148, 163, 184) } else { th.text_dim };
-    let c_acc = if lumina { rgb(96, 165, 250) } else { th.accent };
-    let c_acc_txt = if lumina { rgb(125, 211, 252) } else { th.accent };
+    // Obsidian Frosted Glass UI: Smoked Obsidian (#181B22) solid surface
+    canvas.blend_round_rect(&rc, CORNER_R, rgb(24, 27, 34), 1.0);
+    let c_text = rgb(248, 250, 252);
+    let c_dim = rgb(164, 174, 192);
+    let c_cyan = rgb(104, 232, 250);
+    let c_peri = rgb(106, 168, 255);
+    let c_violet = rgb(158, 123, 255);
+    let c_slate = rgb(43, 46, 54);
+    let _ = th;
 
     let font = CreateFontW(
         -13,
         0,
         0,
         0,
-        600,
+        500,
         0,
         0,
         0,
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        6,
+        4, // ANTIALIASED_QUALITY — crisp grayscale AA
         DEFAULT_PITCH as u32,
-        wide("Segoe UI Semibold").as_ptr(),
+        wide("Segoe UI Variable Text").as_ptr(),
     );
     let font_sm = CreateFontW(
         -11,
@@ -437,21 +434,28 @@ unsafe fn paint(hwnd: HWND) {
         DEFAULT_CHARSET as u32,
         OUT_DEFAULT_PRECIS as u32,
         CLIP_DEFAULT_PRECIS as u32,
-        6,
+        4,
         DEFAULT_PITCH as u32,
-        wide("Segoe UI").as_ptr(),
+        wide("Segoe UI Variable Small").as_ptr(),
     );
 
-    // Header row: title + subtle "Win + Z" keycap badge.
+    // Header row: Cyan/Periwinkle 4-pane Snap icon + "Snap layouts" + "Win + Z" pill.
+    let ic_l = 14;
+    let ic_t = 13;
+    let ic_r = RECT { left: ic_l, top: ic_t, right: ic_l + 15, bottom: ic_t + 15 };
+    canvas.stroke_round_rect_aa(&ic_r, 3, c_cyan, 0.90);
+    canvas.blend_vline(ic_l + 7, ic_t + 1, ic_t + 14, c_peri, 0.85);
+    canvas.blend_hline(ic_l + 1, ic_l + 14, ic_t + 7, c_peri, 0.85);
+
     let old_f = SelectObject(canvas.dc, font as HGDIOBJ);
     SetTextColor(canvas.dc, c_text);
     SetBkMode(canvas.dc, TRANSPARENT as i32);
     let title = wide("Snap layouts");
     let mut tr = RECT {
-        left: 20,
-        top: 12,
-        right: w - 96,
-        bottom: 36,
+        left: 36,
+        top: 10,
+        right: w - 84,
+        bottom: 32,
     };
     DrawTextW(
         canvas.dc,
@@ -462,13 +466,13 @@ unsafe fn paint(hwnd: HWND) {
     );
 
     let badge = RECT {
-        left: w - 82,
-        top: 14,
-        right: w - 18,
-        bottom: 34,
+        left: w - 74,
+        top: 11,
+        right: w - 14,
+        bottom: 31,
     };
-    canvas.blend_round_rect(&badge, 6, if lumina { rgb(255, 255, 255) } else { th.bar_hover }, if lumina { 0.07 } else if th.light { 0.10 } else { 0.09 });
-    canvas.stroke_round_rect_aa(&badge, 6, if lumina { rgb(255, 255, 255) } else { th.bar_top_border }, if lumina { 0.16 } else if th.light { 0.16 } else { 0.20 });
+    canvas.blend_round_rect(&badge, 6, c_slate, 1.0);
+    canvas.stroke_round_rect_aa(&badge, 6, rgb(255, 255, 255), 0.16);
     SelectObject(canvas.dc, font_sm as HGDIOBJ);
     SetTextColor(canvas.dc, c_dim);
     let mut br = badge;
@@ -482,114 +486,72 @@ unsafe fn paint(hwnd: HWND) {
     );
 
     let hover = SNAP.with(|s| s.borrow().hover);
-    let well_bg = if th.light {
-        mix(th.text, th.flyout_tile, 0.94)
-    } else {
-        mix(0x000000, th.flyout_tile, 0.55)
-    };
-    let idle_fill = if th.light {
-        mix(th.text, th.flyout_tile, 0.86)
-    } else {
-        mix(th.text, th.flyout_tile, 0.80)
-    };
 
     for (card, li) in layout_cards(w, h) {
         let layout_hovered = matches!(hover, Some((hli, _)) if hli == li);
-        if lumina {
-            // Frosted glass well per layout; glows sky-blue when that layout is hovered.
-            canvas.blend_round_rect(&card, 10, rgb(255, 255, 255), if layout_hovered { 0.09 } else { 0.05 });
-            canvas.stroke_round_rect_aa(
-                &card,
-                10,
-                if layout_hovered { c_acc } else { rgb(255, 255, 255) },
-                if layout_hovered { 0.55 } else { 0.12 },
-            );
-        } else {
-            canvas.blend_round_rect(&card, 7, well_bg, if layout_hovered { 0.85 } else { 0.55 });
-            canvas.stroke_round_rect_aa(
-                &card,
-                7,
-                if layout_hovered { th.accent } else { th.bar_top_border },
-                if layout_hovered { 0.42 } else { 0.14 },
-            );
-        }
+        canvas.blend_round_rect(&card, 8, rgb(30, 33, 42), 1.0);
+        canvas.stroke_round_rect_aa(
+            &card,
+            8,
+            if layout_hovered { c_cyan } else { rgb(255, 255, 255) },
+            if layout_hovered { 0.48 } else { 0.12 },
+        );
 
         for (zi, &z) in LAYOUTS[li].iter().enumerate() {
             let zr = zone_preview_rect(&card, z);
             let is_hov = hover == Some((li, zi));
-            if lumina {
-                if is_hov {
-                    // Soft outer glow ring, solid sky-blue zone, top sheen, crisp rim.
-                    let glow = RECT { left: zr.left - 2, top: zr.top - 2, right: zr.right + 2, bottom: zr.bottom + 2 };
-                    canvas.blend_round_rect(&glow, 7, c_acc, 0.26);
-                    canvas.blend_round_rect(&zr, 5, c_acc, 0.95);
-                    let sheen = RECT {
-                        left: zr.left + 2,
-                        top: zr.top + 1,
-                        right: zr.right - 2,
-                        bottom: zr.top + ((zr.bottom - zr.top) / 3).max(4),
-                    };
-                    canvas.blend_round_rect(&sheen, 4, 0xFFFFFF, 0.20);
-                    canvas.stroke_round_rect_aa(&zr, 5, 0xFFFFFF, 0.45);
-                } else {
-                    canvas.blend_round_rect(&zr, 5, rgb(255, 255, 255), if layout_hovered { 0.20 } else { 0.13 });
-                    canvas.stroke_round_rect_aa(&zr, 5, rgb(255, 255, 255), if layout_hovered { 0.34 } else { 0.20 });
-                }
-                continue;
-            }
             if is_hov {
-                canvas.blend_round_rect(&zr, 4, th.accent, 0.94);
-                // Crisp top inner highlight sheen.
-                let sheen = RECT {
-                    left: zr.left + 2,
-                    top: zr.top + 1,
-                    right: zr.right - 2,
-                    bottom: zr.top + ((zr.bottom - zr.top) / 3).max(4),
-                };
-                canvas.blend_round_rect(&sheen, 3, 0xFFFFFF, 0.18);
-                canvas.stroke_round_rect_aa(&zr, 4, 0xFFFFFF, 0.35);
-            } else if layout_hovered {
-                canvas.blend_round_rect(&zr, 4, idle_fill, 0.92);
-                canvas.stroke_round_rect_aa(&zr, 4, th.bar_top_border, 0.42);
+                // Soft cyan-violet halo + smooth Cyan (#68E8FA) -> Violet (#9E7BFF) gradient zone
+                let glow = RECT { left: zr.left - 2, top: zr.top - 2, right: zr.right + 2, bottom: zr.bottom + 2 };
+                canvas.blend_round_rect(&glow, 6, c_cyan, 0.24);
+                let zw = (zr.right - zr.left).max(1);
+                for x in zr.left..zr.right {
+                    let t = (x - zr.left) as f32 / zw as f32;
+                    let col = if t < 0.5 {
+                        mix(c_cyan, c_peri, t * 2.0)
+                    } else {
+                        mix(c_peri, c_violet, (t - 0.5) * 2.0)
+                    };
+                    let inset_y = if x <= zr.left + 1 || x >= zr.right - 2 { 1 } else { 0 };
+                    canvas.blend_vline(x, zr.top + inset_y, zr.bottom - inset_y, col, 1.0);
+                }
+                canvas.stroke_round_rect_aa(&zr, 4, rgb(255, 255, 255), 0.55);
             } else {
-                canvas.blend_round_rect(&zr, 4, idle_fill, 0.72);
-                canvas.stroke_round_rect_aa(&zr, 4, th.bar_top_border, 0.24);
+                canvas.blend_round_rect(&zr, 4, if layout_hovered { rgb(52, 56, 68) } else { c_slate }, 1.0);
+                canvas.stroke_round_rect_aa(&zr, 4, rgb(255, 255, 255), if layout_hovered { 0.30 } else { 0.18 });
             }
         }
     }
 
-    // Subtle footer caption showing exact zone info on hover.
-    let caption = match hover {
-        Some((li, zi)) => zone_caption(li, zi),
-        None => "Click a zone to snap window  ·  Esc to close",
-    };
-    SetTextColor(
-        canvas.dc,
-        if hover.is_some() { c_acc_txt } else { c_dim },
-    );
-    let mut fr = RECT {
-        left: 16,
-        top: h - 27,
-        right: w - 16,
-        bottom: h - 7,
-    };
-    let cw = wide(caption);
-    DrawTextW(
-        canvas.dc,
-        cw.as_ptr(),
-        cw.len() as i32 - 1,
-        &mut fr,
-        DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
-    );
+    // Compact footer: live zone caption on hover, or "Click a zone to snap · [Esc] to close"
+    if let Some((li, zi)) = hover {
+        SetTextColor(canvas.dc, c_cyan);
+        let mut fr = RECT { left: 14, top: h - 25, right: w - 14, bottom: h - 6 };
+        let cw = wide(zone_caption(li, zi));
+        DrawTextW(canvas.dc, cw.as_ptr(), cw.len() as i32 - 1, &mut fr, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+    } else {
+        SetTextColor(canvas.dc, c_dim);
+        let mut fr_l = RECT { left: 14, top: h - 25, right: w / 2 + 20, bottom: h - 6 };
+        let wl = wide("Click a zone to snap  ·");
+        DrawTextW(canvas.dc, wl.as_ptr(), wl.len() as i32 - 1, &mut fr_l, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
 
+        let esc_r = RECT { left: w / 2 + 26, top: h - 24, right: w / 2 + 54, bottom: h - 7 };
+        canvas.blend_round_rect(&esc_r, 4, c_slate, 1.0);
+        canvas.stroke_round_rect_aa(&esc_r, 4, rgb(255, 255, 255), 0.16);
+        let mut er = esc_r;
+        let we = wide("Esc");
+        DrawTextW(canvas.dc, we.as_ptr(), we.len() as i32 - 1, &mut er, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+
+        let mut fr_r = RECT { left: esc_r.right + 6, top: h - 25, right: w - 14, bottom: h - 6 };
+        let wr = wide("to close");
+        DrawTextW(canvas.dc, wr.as_ptr(), wr.len() as i32 - 1, &mut fr_r, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+    }
     SelectObject(canvas.dc, old_f);
     DeleteObject(font as HGDIOBJ);
     DeleteObject(font_sm as HGDIOBJ);
 
     // Single crisp 1px specular border, drawn last so nothing overwrites the corners.
-    if lumina {
-        canvas.stroke_round_rect_aa(&rc, CORNER_R, rgb(255, 255, 255), 0.20);
-    }
+    canvas.stroke_round_rect_aa(&rc, CORNER_R, rgb(255, 255, 255), 0.22);
 
     BitBlt(hdc, 0, 0, w, h, canvas.dc, 0, 0, SRCCOPY);
     drop(canvas);

@@ -2515,7 +2515,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             th.text,
             DT_SINGLELINE | DT_VCENTER | DT_LEFT,
         );
-        let mut r_more = lay.rec_more_btn;
+        let r_more = lay.rec_more_btn;
         let hov = st.start.hover == HOVER_REC_MORE;
         if is_lumina {
             canvas.blend_round_rect(&r_more, px(7), if hov { rgb(54, 58, 70) } else { rgb(43, 46, 54) }, 1.0);
