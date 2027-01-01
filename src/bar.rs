@@ -461,7 +461,7 @@ pub fn layout(
         let pad_x = px(10);
         let gap = px(12);
         let div_gap = px(10);
-        let left_w = if show_widgets { px(244) } else { 0 };
+        let left_w = if show_widgets { px(124) } else { 0 };
         let focus_w = px(68);
         let shelf_w = 0;
         let compact_search_w = if search_w > 0 { px(38) } else { 0 };
@@ -1451,6 +1451,53 @@ unsafe fn send_media_vk(vk: u8) {
     );
 }
 
+struct QuickBrowser {
+    path: String,
+    icon: Option<std::rc::Rc<crate::icons::AppIcon>>,
+}
+
+thread_local! {
+    static QUICK_BROWSERS: std::cell::RefCell<Option<Vec<QuickBrowser>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn ensure_quick_browsers() -> Vec<(String, Option<std::rc::Rc<crate::icons::AppIcon>>)> {
+    QUICK_BROWSERS.with(|cell| {
+        let mut opt = cell.borrow_mut();
+        if opt.is_none() {
+            let candidates: &[&[&str]] = &[
+                &[
+                    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+                ],
+                &[
+                    r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+                    r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe",
+                ],
+                &[
+                    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+                ],
+            ];
+            let mut list = Vec::new();
+            for group in candidates {
+                if let Some(&found) = group.iter().find(|p| std::path::Path::new(p).exists()) {
+                    let ic = crate::icons::AppIcon::for_exe(found);
+                    list.push(QuickBrowser {
+                        path: found.to_string(),
+                        icon: ic,
+                    });
+                }
+            }
+            *opt = Some(list);
+        }
+        opt.as_ref()
+            .unwrap()
+            .iter()
+            .map(|b| (b.path.clone(), b.icon.clone()))
+            .collect()
+    })
+}
+
 /// Draw the whole bar into a layered canvas and push it to the screen.
 pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     let Some(index) = st.bar_index_of(hwnd) else {
@@ -2123,91 +2170,31 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         open_marker(&mut canvas, &bar.taskview_rect, taskview_open);
     }
 
-    // Left Wing: Workspace Switcher [Dev | Game | Web | +] in island_mode
+    // Left Wing: Compact 3-Browser Quick-Launch Pill (Chrome, Brave, Edge) in island_mode
     if show_widgets && bar.widgets_rect.right > bar.widgets_rect.left {
         if island_mode {
             let wr = bar.widgets_rect;
             let cy = (wr.top + wr.bottom) / 2;
-            let f_ic_m = CreateFontW(
-                -(12 * dpi as i32 / 72),
-                0,
-                0,
-                0,
-                400,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET as u32,
-                OUT_DEFAULT_PRECIS as u32,
-                CLIP_DEFAULT_PRECIS as u32,
-                4,
-                DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
-                wide("Segoe Fluent Icons").as_ptr(),
-            );
-            let active_ws = ACTIVE_WS.load(std::sync::atomic::Ordering::Relaxed);
-            let pill_w = px(66);
-            let pill_h = px(26);
-            let gap_w = px(4);
-            let mut x = wr.left + px(6);
-            for (wi, (glyph, label)) in [
-                ("\u{E7F4}", "Dev"),
-                ("\u{E7FC}", "Game"),
-                ("\u{E774}", "Web"),
-            ]
-            .iter()
-            .enumerate()
-            {
-                let pr = RECT {
+            let browsers = ensure_quick_browsers();
+            let slot_w = px(36);
+            let gap_w = px(2);
+            let count = browsers.len().min(3);
+            let total_w = count as i32 * slot_w + (count as i32 - 1).max(0) * gap_w;
+            let mut x = wr.left + ((wr.right - wr.left) - total_w) / 2;
+            let icon_sz = px(22);
+            for (_, ic_opt) in browsers.iter().take(3) {
+                let sr = RECT {
                     left: x,
-                    top: cy - pill_h / 2,
-                    right: x + pill_w,
-                    bottom: cy + pill_h / 2,
+                    top: cy - px(14),
+                    right: x + slot_w,
+                    bottom: cy + px(14),
                 };
-                let act = wi == active_ws;
-                if act {
-                    canvas.blend_round_rect(&pr, px(6), rgb(43, 46, 54), 1.0);
-                    canvas.stroke_round_rect_aa(&pr, px(6), rgb(106, 168, 255), 0.78);
+                if let Some(ic) = ic_opt {
+                    let pixels = ic.bitmap(icon_sz);
+                    canvas.blend_icon(&pixels, icon_sz, (sr.left + sr.right - icon_sz) / 2, cy - icon_sz / 2);
                 }
-                let mut ir = RECT {
-                    left: pr.left + px(6),
-                    top: pr.top,
-                    right: pr.left + px(22),
-                    bottom: pr.bottom,
-                };
-                let mut tr = RECT {
-                    left: pr.left + px(24),
-                    top: pr.top,
-                    right: pr.right - px(4),
-                    bottom: pr.bottom,
-                };
-                draw_text(
-                    dc,
-                    glyph,
-                    &mut ir,
-                    f_ic_m,
-                    if act { rgb(104, 232, 250) } else { rgb(164, 174, 192) },
-                    false,
-                );
-                draw_text(
-                    dc,
-                    label,
-                    &mut tr,
-                    if act { font_semi } else { font },
-                    if act { rgb(248, 250, 252) } else { rgb(164, 174, 192) },
-                    false,
-                );
-                x += pill_w + gap_w;
+                x += slot_w + gap_w;
             }
-            // "+" New Workspace button
-            let plus_r = RECT {
-                left: x + px(2),
-                top: cy - pill_h / 2,
-                right: (wr.right - px(6)).max(x + px(24)),
-                bottom: cy + pill_h / 2,
-            };
-            let mut pr = plus_r;
-            draw_text(dc, "\u{E710}", &mut pr, f_ic_m, rgb(164, 174, 192), true);
-            DeleteObject(f_ic_m as HGDIOBJ);
         } else {
             let alpha = hover_alpha(&bar, Hover::Widgets);
             let a = hover_mix(alpha, widgets_open);
@@ -2799,28 +2786,16 @@ pub unsafe fn on_left_down(hwnd: HWND, st: &mut AppState, bar_index: usize, x: i
                 let mut pt = POINT { x: 0, y: 0 };
                 GetCursorPos(&mut pt);
                 ScreenToClient(bar.hwnd, &mut pt);
-                let pill_w = px(66);
-                let gap_w = px(4);
-                let x0 = wr.left + px(6);
+                let browsers = ensure_quick_browsers();
+                let count = browsers.len().min(3);
+                let slot_w = px(36);
+                let gap_w = px(2);
+                let total_w = count as i32 * slot_w + (count as i32 - 1).max(0) * gap_w;
+                let x0 = wr.left + ((wr.right - wr.left) - total_w) / 2;
                 let rel = pt.x - x0;
-                let step = pill_w + gap_w;
-                if rel >= 0 && rel < step * 3 {
-                    let target_ws = (rel / step) as usize;
-                    let cur_ws = ACTIVE_WS.swap(target_ws, std::sync::atomic::Ordering::Relaxed);
-                    if target_ws > cur_ws {
-                        for _ in cur_ws..target_ws {
-                            press_keys(&[VK_LWIN, VK_CONTROL, VK_RIGHT]);
-                        }
-                    } else if cur_ws > target_ws {
-                        for _ in target_ws..cur_ws {
-                            press_keys(&[VK_LWIN, VK_CONTROL, VK_LEFT]);
-                        }
-                    }
-                    let bh = st.bars[bar_index].hwnd;
-                    render(bh, st);
-                } else {
-                    // "+" button creates a new Virtual Desktop
-                    press_keys(&[VK_LWIN, VK_CONTROL, b'D' as u16]);
+                if rel >= 0 && count > 0 {
+                    let idx = ((rel / (slot_w + gap_w)) as usize).min(count - 1);
+                    launch(&browsers[idx].0);
                 }
             } else if st.dock_mode && st.menubar_mode {
                 if let Ok(profile) = std::env::var("USERPROFILE") {
