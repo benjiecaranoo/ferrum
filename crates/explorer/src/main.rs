@@ -2635,7 +2635,7 @@ unsafe fn paint(hwnd: HWND) {
         let (r_tsearch, r_min, r_max, r_close) = title_btn_rects(w);
         draw_text(
             mem,
-            "Glass Explorer",
+            "Ferrum Explorer",
             &RECT {
                 left: 46,
                 top: 7,
@@ -2694,7 +2694,7 @@ unsafe fn paint(hwnd: HWND) {
                 ts_owned = format!("{}|", search_val);
                 &ts_owned
             } else if search_val.is_empty() {
-                "Search files..."
+                "Search files, tags, or commands..."
             } else {
                 search_val
             };
@@ -2704,12 +2704,28 @@ unsafe fn paint(hwnd: HWND) {
                 &RECT {
                     left: r_tsearch.left + 32,
                     top: r_tsearch.top,
-                    right: r_tsearch.right - 12,
+                    right: r_tsearch.right - 56,
                     bottom: r_tsearch.bottom,
                 },
                 f_ui,
                 if search_val.is_empty() && !t_focused { pal.dim } else { pal.text },
                 DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+            );
+            // Right-aligned Ctrl+F shortcut pill
+            let kbd_r = RECT {
+                left: r_tsearch.right - 48,
+                top: r_tsearch.top + 5,
+                right: r_tsearch.right - 6,
+                bottom: r_tsearch.bottom - 5,
+            };
+            round_rect_fill(mem, &kbd_r, 5, pal.chrome, Some(pal.border));
+            draw_text(
+                mem,
+                "Ctrl+F",
+                &kbd_r,
+                f_small,
+                pal.dim,
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER,
             );
         }
 
@@ -3033,9 +3049,11 @@ unsafe fn paint(hwnd: HWND) {
             let active_toggle = (id == HIT_CMD_HIDDEN && s.show_hidden)
                 || (id == HIT_CMD_PREVIEW && PREVIEW_OPEN.load(Ordering::Relaxed));
             if active_toggle || (id == HIT_CMD_NEW && en) {
-                round_rect_fill(mem, &r, 6, pal.accent_bg, None);
+                round_rect_fill(mem, &r, 6, pal.accent_bg, Some(pal.accent));
             } else if en && s.hover == id {
-                round_rect_fill(mem, &r, 6, pal.row_hov, None);
+                round_rect_fill(mem, &r, 6, pal.row_hov, Some(pal.border));
+            } else {
+                round_rect_fill(mem, &r, 6, pal.surface, Some(pal.border));
             }
             let fg = if !en {
                 pal.dim
@@ -3150,7 +3168,7 @@ unsafe fn paint(hwnd: HWND) {
             if is_drop {
                 round_rect_fill(mem, &sr, 6, pal.accent_bg, Some(pal.accent));
             } else if act {
-                round_rect_fill(mem, &sr, 6, pal.row_sel, None);
+                round_rect_fill(mem, &sr, 7, pal.row_sel, Some(rgb(56, 189, 248)));
                 round_rect_fill(
                     mem,
                     &RECT {
@@ -3160,7 +3178,7 @@ unsafe fn paint(hwnd: HWND) {
                         bottom: sr.bottom - 6,
                     },
                     2,
-                    pal.accent,
+                    rgb(56, 189, 248),
                     None,
                 );
             } else if hov {
@@ -3259,29 +3277,39 @@ unsafe fn paint(hwnd: HWND) {
                         },
                         Some(if is_drop { pal.accent } else { pal.border }),
                     );
-                    if !dir_icon.is_null() {
-                        DrawIconEx(mem, r.left + 14, r.top + 22, dir_icon, 16, 16, 0, null_mut(), DI_NORMAL);
+                    let qa_ic = path_small_icon(&qa.path);
+                    let use_ic = if !qa_ic.is_null() { qa_ic } else { dir_icon };
+                    if !use_ic.is_null() {
+                        DrawIconEx(mem, r.left + 14, r.top + 22, use_ic, 18, 18, 0, null_mut(), DI_NORMAL);
+                    }
+                    if !qa_ic.is_null() {
+                        let _ = DestroyIcon(qa_ic);
                     }
                     draw_text(
                         mem,
                         &qa.label,
                         &RECT {
-                            left: r.left + 38,
+                            left: r.left + 40,
                             top: r.top + 10,
-                            right: r.right - 10,
+                            right: r.right - 12,
                             bottom: r.top + 30,
                         },
                         f_semi,
                         pal.text,
                         DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS,
                     );
+                    let items_lbl = format!(
+                        "{} item{}",
+                        qa.items,
+                        if qa.items == 1 { "" } else { "s" }
+                    );
                     draw_text(
                         mem,
-                        &format!("{} items", qa.items),
+                        &items_lbl,
                         &RECT {
-                            left: r.left + 38,
-                            top: r.top + 30,
-                            right: r.right - 10,
+                            left: r.left + 40,
+                            top: r.top + 31,
+                            right: r.right - 12,
                             bottom: r.bottom - 10,
                         },
                         f_small,
@@ -3331,18 +3359,39 @@ unsafe fn paint(hwnd: HWND) {
                         &RECT {
                             left: r.left + 38,
                             top: r.top + 8,
-                            right: r.right - 12,
+                            right: r.right - 76,
                             bottom: r.top + 26,
                         },
                         f_semi,
                         pal.text,
-                        DT_SINGLELINE | DT_LEFT,
+                        DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS,
+                    );
+                    // Top-right "82% free" pill badge
+                    let free_pct = if drv.total_gb > 0.0 {
+                        ((drv.free_gb / drv.total_gb) * 100.0).round().clamp(0.0, 100.0) as i32
+                    } else {
+                        0
+                    };
+                    let pct_r = RECT {
+                        left: r.right - 70,
+                        top: r.top + 8,
+                        right: r.right - 12,
+                        bottom: r.top + 25,
+                    };
+                    round_rect_fill(mem, &pct_r, 5, pal.chrome, Some(pal.border));
+                    draw_text(
+                        mem,
+                        &format!("{}% free", free_pct),
+                        &pct_r,
+                        f_small,
+                        pal.dim,
+                        DT_SINGLELINE | DT_VCENTER | DT_CENTER,
                     );
                     let track = RECT {
                         left: r.left + 38,
-                        top: r.top + 30,
+                        top: r.top + 31,
                         right: r.right - 14,
-                        bottom: r.top + 40,
+                        bottom: r.top + 39,
                     };
                     round_rect_fill(mem, &track, 4, pal.bar_bg, None);
                     let used_frac = if drv.total_gb > 0.0 {
@@ -3352,10 +3401,10 @@ unsafe fn paint(hwnd: HWND) {
                     };
                     let fw = ((track.right - track.left) as f64 * used_frac).round() as i32;
                     if fw > 0 {
-                        let fill_c = if used_frac > 0.9 {
-                            pal.danger
+                        let fill_c = if used_frac > 0.85 {
+                            rgb(245, 158, 11)
                         } else {
-                            pal.accent
+                            rgb(56, 189, 248)
                         };
                         round_rect_fill(
                             mem,
@@ -3963,7 +4012,7 @@ unsafe fn paint(hwnd: HWND) {
             // Status bar
             let status_txt = match &tab.loc {
                 Location::Home | Location::ShellUri(_) => format!(
-                    "{} pinned folders  |  {} drives",
+                    "{} pinned folders  |  {} drives  ·  Ferrum v0.8.2",
                     s.home_qa.len(),
                     s.home_drives.len()
                 ),
@@ -4011,13 +4060,34 @@ unsafe fn paint(hwnd: HWND) {
                 &RECT {
                     left: 12,
                     top: h - STATUS_H,
-                    right: w - 12,
+                    right: w - 180,
                     bottom: h,
                 },
                 f_small,
                 pal.dim,
                 DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
             );
+            let total_gb: f64 = s.home_drives.iter().map(|d| d.total_gb).sum();
+            if total_gb > 0.0 {
+                let total_lbl = if total_gb >= 1000.0 {
+                    format!("{:.1} TB total storage", total_gb / 1024.0)
+                } else {
+                    format!("{:.0} GB total storage", total_gb)
+                };
+                draw_text(
+                    mem,
+                    &total_lbl,
+                    &RECT {
+                        left: w - 180,
+                        top: h - STATUS_H,
+                        right: w - 14,
+                        bottom: h,
+                    },
+                    f_small,
+                    pal.dim,
+                    DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
+                );
+            }
         }
         // Maximize Hover Snap Layouts Popover (drawn on top of all content)
         if s.snap_open {
@@ -5929,7 +5999,7 @@ fn main() {
         let hwnd = CreateWindowExW(
             0,
             cls.as_ptr(),
-            wide("Glass Explorer — Ferrum Files").as_ptr(),
+            wide("Ferrum Explorer").as_ptr(),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
