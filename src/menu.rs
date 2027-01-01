@@ -19,11 +19,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use crate::theme::{self, Theme};
 use crate::util::{rgb, wide};
 
-const ROW_H: i32 = 27;
-const SEP_H: i32 = 7;
-const PAD: i32 = 4;
-const MIN_W: i32 = 196;
-const MAX_W: i32 = 320;
+const ROW_H: i32 = 24;
+const SEP_H: i32 = 6;
+const PAD: i32 = 3;
+const MIN_W: i32 = 184;
+const MAX_W: i32 = 300;
 const TIMER_POLL: usize = 77;
 
 #[derive(Clone)]
@@ -191,7 +191,7 @@ fn row_rect_at(items: &[MenuItem], w: i32, idx: usize) -> RECT {
         if i == idx {
             return RECT {
                 left: PAD,
-                top: y,
+                top: y + 1,
                 right: w - PAD,
                 bottom: y + rh - 2,
             };
@@ -310,7 +310,7 @@ unsafe fn paint_level(hwnd: HWND) {
                     }
                     let row = RECT {
                         left: PAD,
-                        top: y,
+                        top: y + 1,
                         right: w - PAD,
                         bottom: y + ROW_H - 2,
                     };
