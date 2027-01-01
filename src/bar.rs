@@ -55,6 +55,7 @@ const MENU_RIM_ICE: u32 = 18;
 const MENU_RIM_GOLD: u32 = 19;
 const MENU_RIM_EMERALD: u32 = 20;
 const MENU_MAC_MODE: u32 = 21;
+const MENU_TRAYMGR: u32 = 22;
 
 // Start button (Win+X) Power User menu IDs.
 const WX_TERMINAL: u32 = 101;
@@ -470,7 +471,7 @@ pub fn layout(
             + compact_search_w
             + bar.entries.len() as i32 * px(ENTRY_WIDTH);
         let center_w = pad_x * 2 + compact_group_w + div_gap;
-        let compact_tray_w = chev_w + inline_n as i32 * inline_w + quick_w + compact_clock_w;
+        let compact_tray_w = inline_n as i32 * inline_w + quick_w + compact_clock_w;
         let right_w = px(10) * 2 + focus_w + shelf_w + compact_tray_w;
 
         // Left wing: Workspace Switcher [Dev | Game | Web | +]
@@ -506,14 +507,13 @@ pub fn layout(
             cx += px(ENTRY_WIDTH);
         }
 
-        // Right wing: [25:00 Focus | Chevron | Inline Tray | Quick Settings | Clock · Date]
+        // Right wing: [25:00 Focus | Inline Tray | Network & Volume | Clock · Date]
         let rx0 = width - px(14) - right_w;
         let mut rx = rx0 + px(10);
         bar.bell_rect = RECT { left: rx, top: 0, right: rx + focus_w, bottom: height };
         rx += focus_w;
         bar.desktop_rect = empty;
-        bar.chevron_rect = RECT { left: rx, top: 0, right: rx + chev_w, bottom: height };
-        rx += chev_w;
+        bar.chevron_rect = empty;
         bar.inline_rects.clear();
         for _ in 0..inline_n {
             bar.inline_rects.push(RECT { left: rx, top: 0, right: rx + inline_w, bottom: height });
@@ -1249,6 +1249,8 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
     AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
     let tm_label = wide("Task Manager");
     AppendMenuW(menu, MF_STRING, MENU_TASKMGR as usize, tm_label.as_ptr());
+    let tray_label = wide("Window & Tray Manager");
+    AppendMenuW(menu, MF_STRING, MENU_TRAYMGR as usize, tray_label.as_ptr());
     let ts_label = wide("Taskbar settings");
     AppendMenuW(
         menu,
@@ -1416,6 +1418,10 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
             } else {
                 launch("taskmgr.exe");
             }
+            true
+        }
+        MENU_TRAYMGR => {
+            let _ = crate::tray::toggle(bar_index);
             true
         }
         MENU_TASKBAR_SETTINGS => {
@@ -2367,7 +2373,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     }
 
     // Tray, left to right: hidden icons, network + volume, clock + date.
-    {
+    if bar.chevron_rect.right > bar.chevron_rect.left {
         let alpha = hover_alpha(&bar, Hover::Chevron);
         let a = hover_mix(alpha, tray_open);
         paint_tile(&mut canvas, &bar.chevron_rect, px(30), a);

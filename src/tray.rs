@@ -586,7 +586,11 @@ pub unsafe fn toggle(bar_index: usize) {
         crate::flyout::hide(st);
         crate::quick::hide(st);
         let bar = &st.bars[bar_index];
-        let cx = bar.rc_shown.left + (bar.chevron_rect.left + bar.chevron_rect.right) / 2;
+        let cx = if bar.chevron_rect.right > bar.chevron_rect.left {
+            bar.rc_shown.left + (bar.chevron_rect.left + bar.chevron_rect.right) / 2
+        } else {
+            bar.rc_shown.left + (bar.quick_rect.left + bar.quick_rect.right) / 2
+        };
         (cx, bar.rc_shown.top, bar.rc_work)
     });
     crate::tray_mgr::show_at(chevron_cx, anchor_top, work);
