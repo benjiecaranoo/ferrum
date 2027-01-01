@@ -1537,9 +1537,9 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         RECT { left: 0, top: 0, right: 0, bottom: 0 }
     };
     if island_mode {
-        // Lumina 11 solid obsidian capsules with a crisp 1px rim (fully opaque, no see-through)
+        // Lumina 11 solid obsidian capsules with subtle 6px corners and a crisp 1px rim
         let bg_col = rgb(24, 30, 44);
-        let rad = px(12);
+        let rad = px(6);
         let cur_hov = st.bars[index].hover;
         let left_hov = matches!(cur_hov, Hover::Widgets);
         let center_hov = matches!(cur_hov, Hover::Start | Hover::Search | Hover::TaskView | Hover::Entry(_));
@@ -1978,7 +1978,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             right: bar.search_rect.right - pad_x,
             bottom: cy - pill_h / 2 + pill_h,
         };
-        let pill_rad = if island_mode { px(10) } else { pill_h / 2 };
+        let pill_rad = if island_mode { px(6) } else { pill_h / 2 };
         let base_a = if th.light { 0.72 } else if island_mode { 0.07 } else { 0.12 };
         let fill_a = base_a + alpha * 0.055 + if search_open { 0.05 } else { 0.0 };
         let pill_color = if th.light {
@@ -2433,7 +2433,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         } else {
             vec![dock_pill, right_island]
         };
-        canvas.apply_multi_pill_mask(&pills, px(12), 255);
+        canvas.apply_multi_pill_mask(&pills, px(6), 255);
     } else if dock_mode && menubar_mode {
         canvas.apply_multi_pill_mask(&[aether_left_cap, dock_pill, aether_right_cap], px(18), 255);
     } else if dock_mode {
