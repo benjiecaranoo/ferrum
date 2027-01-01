@@ -447,10 +447,10 @@ fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
         bottom: px(100),
     };
     let all_btn = RECT {
-        left: width - margin - px(108),
-        top: px(72),
+        left: width - margin - px(78),
+        top: px(73),
         right: width - margin,
-        bottom: px(100),
+        bottom: px(99),
     };
     // Back chevron, shown at the top-left of the All apps list.
     let back_btn = RECT {
@@ -474,10 +474,10 @@ fn compute_layout(width: i32, height: i32, scale: f64) -> Layout {
         bottom: px(336),
     };
     let rec_more_btn = RECT {
-        left: width - margin - px(92),
-        top: px(310),
+        left: width - margin - px(66),
+        top: px(311),
         right: width - margin,
-        bottom: px(338),
+        bottom: px(337),
     };
     // The Recommended grid grows from two rows to four when "More >" is
     // clicked, so its height follows the row count; on a short panel the
@@ -1953,9 +1953,10 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
 
     let font_body = make_font(9, dpi, 400, "Segoe UI Variable Small");
     let font_med = make_font(10, dpi, 400, "Segoe UI Variable Text");
-    let font_semi = make_font(10, dpi, 600, "Segoe UI Variable Text");
-    let font_head = make_font(12, dpi, 600, "Segoe UI Variable Display");
+    let font_semi = make_font(10, dpi, 500, "Segoe UI Variable Text");
+    let font_head = make_font(12, dpi, 500, "Segoe UI Variable Display");
     let font_icon = make_icon_font(px(15));
+    let font_chev = make_icon_font(px(10));
 
     let is_lumina = st.island_mode;
     // Match DWM DWMWCP_ROUND exact 8px hardware corner radius so no double corners ever appear.
@@ -2017,10 +2018,10 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
         );
         // Right-aligned Ctrl+K badge pill
         let kbd_r = RECT {
-            left: lay.search.right - px(62),
-            top: lay.search.top + px(6),
+            left: lay.search.right - px(58),
+            top: lay.search.top + px(5),
             right: lay.search.right - px(10),
-            bottom: lay.search.bottom - px(6),
+            bottom: lay.search.bottom - px(5),
         };
         if is_lumina {
             canvas.blend_round_rect(&kbd_r, px(6), rgb(24, 27, 34), 1.0);
@@ -2133,15 +2134,20 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             canvas.blend_round_rect(&r, px(5), th.bar_hover, 0.12);
         }
         let col = if hov || is_lumina { rgb(224, 230, 240) } else { th.text_dim };
-        let cy = (r.top + r.bottom) / 2;
         let mut br = RECT {
-            left: r.left + px(4),
+            left: r.left + px(8),
             top: r.top,
-            right: r.right - px(22),
+            right: r.right - px(20),
             bottom: r.bottom,
         };
-        draw_text_flags(dc, "All apps", &mut br, font_body, col, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-        draw_inline_chevron(dc, r.right - px(12), cy, px(4), col, 1);
+        draw_text_flags(dc, "All apps", &mut br, font_body, col, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        let mut cr = RECT {
+            left: r.right - px(20),
+            top: r.top,
+            right: r.right - px(6),
+            bottom: r.bottom,
+        };
+        draw_text_flags(dc, "\u{E76C}", &mut cr, font_chev, col, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     }
 
     // Back chevron at the top-left of the All apps page.
@@ -2518,25 +2524,34 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             canvas.blend_round_rect(&r_more, px(5), th.bar_hover, 0.12);
         }
         let col = if hov || is_lumina { rgb(224, 230, 240) } else { th.text_dim };
-        let cy = (r_more.top + r_more.bottom) / 2;
         let expanded = REC_EXPANDED.load(Ordering::Relaxed);
-        r_more.right -= px(24);
+        let mut br = RECT {
+            left: r_more.left + px(10),
+            top: r_more.top,
+            right: r_more.right - px(20),
+            bottom: r_more.bottom,
+        };
         draw_text_flags(
             dc,
             if expanded { "Less" } else { "More" },
-            &mut r_more,
+            &mut br,
             font_body,
             col,
-            DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT,
         );
-        // "More" points right, "Less" points left.
-        draw_inline_chevron(
+        let mut cr = RECT {
+            left: r_more.right - px(20),
+            top: r_more.top,
+            right: r_more.right - px(6),
+            bottom: r_more.bottom,
+        };
+        draw_text_flags(
             dc,
-            lay.rec_more_btn.right - px(13),
-            cy,
-            px(4),
+            if expanded { "\u{E76B}" } else { "\u{E76C}" },
+            &mut cr,
+            font_chev,
             col,
-            if expanded { 2 } else { 1 },
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
         );
 
         let rec_w = (lay.rec_content.right - lay.rec_content.left) / 2;
@@ -2706,7 +2721,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     );
     let mut nr = lay.name_rect;
     let user_label = if is_lumina {
-        format!("{}  ·  Admin", st.start.user)
+        format!("{} · Admin", st.start.user)
     } else {
         st.start.user.clone()
     };
@@ -2762,5 +2777,6 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
     DeleteObject(font_semi as HGDIOBJ);
     DeleteObject(font_head as HGDIOBJ);
     DeleteObject(font_icon as HGDIOBJ);
+    DeleteObject(font_chev as HGDIOBJ);
     EndPaint(hwnd, &ps);
 }
