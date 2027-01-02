@@ -1,6 +1,6 @@
 //! Ferrum Tray flyout (anchored above the taskbar `^` chevron).
 //!
-//! Obsidian rounded panel with a monitor-icon header, a 5x2 tile grid of
+//! Obsidian rounded panel with a 5x2 tile grid of
 //! running tray apps and open windows, a row of Quick Tools tiles, and three
 //! icon-only shell actions (Explorer, Restart, Exit).
 
@@ -24,18 +24,17 @@ use crate::state::with_state;
 use crate::util::{rgb, wide, CLOSE_RED};
 
 const MGR_W: i32 = 386;
-const MGR_H: i32 = 394;
+const MGR_H: i32 = 330;
 const PAD: i32 = 27;
 const TILE: i32 = 56;
 const TILE_GAP: i32 = 13;
 const COLS: usize = 5;
 const GRID_SLOTS: usize = 10;
-const DIV1_Y: i32 = 72;
-const GRID_Y: i32 = 88;
-const DIV2_Y: i32 = 228;
-const TOOLS_Y: i32 = 242;
-const DIV3_Y: i32 = 312;
-const ACTIONS_Y: i32 = 327;
+const GRID_Y: i32 = 24;
+const DIV2_Y: i32 = 164;
+const TOOLS_Y: i32 = 178;
+const DIV3_Y: i32 = 248;
+const ACTIONS_Y: i32 = 263;
 const BTN_H: i32 = 42;
 const BTN_GAP: i32 = 13;
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -363,32 +362,13 @@ unsafe fn paint(hwnd: HWND) {
 
     canvas.blend_round_rect(&full, 8, bg, 1.0);
 
-    let f_title = make_font(20, 700, "Segoe UI Variable Display");
-    let f_ic = make_font(28, 400, "Segoe Fluent Icons");
-    let f_tool = make_font(27, 400, "Segoe Fluent Icons");
-    let f_btn = make_font(20, 400, "Segoe Fluent Icons");
+    let f_title = make_font(18, 700, "Segoe UI Variable Display");
+    let f_tool = make_font(22, 400, "Segoe Fluent Icons");
+    let f_btn = make_font(17, 400, "Segoe Fluent Icons");
 
     MGR.with(|m| {
         let m = m.borrow();
         let lay = compute_layout();
-
-        // ---- Header: monitor icon only
-        let ic_rect = RECT {
-            left: 17,
-            top: 16,
-            right: 68,
-            bottom: 67,
-        };
-        draw_txt(
-            dc,
-            "\u{E7F4}",
-            &ic_rect,
-            f_ic,
-            accent_soft,
-            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
-        );
-
-        canvas.blend_hline(PAD, MGR_W - PAD, DIV1_Y, border_col, 0.16);
 
         // ---- Tray apps + running windows (2 rows x 5 slots)
         for (slot, rr) in lay.tiles.iter().enumerate() {
@@ -405,7 +385,7 @@ unsafe fn paint(hwnd: HWND) {
                 canvas.stroke_round_rect_aa(rr, 12, border_col, 0.32);
             }
             if let Some(icon) = &item.icon {
-                let s = 34;
+                let s = 28;
                 let pixels = icon.bitmap(s);
                 canvas.blend_icon(
                     &pixels,
@@ -538,7 +518,7 @@ unsafe fn paint(hwnd: HWND) {
     canvas.stroke_round_rect_aa(&full, 8, border_col, 0.38);
 
     BitBlt(hdc, 0, 0, MGR_W, MGR_H, dc, 0, 0, SRCCOPY);
-    for f in [f_title, f_ic, f_tool, f_btn] {
+    for f in [f_title, f_tool, f_btn] {
         DeleteObject(f as HGDIOBJ);
     }
     EndPaint(hwnd, &ps);
