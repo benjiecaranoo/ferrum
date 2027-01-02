@@ -108,6 +108,7 @@ fn hover_code(h: Hover) -> u32 {
         Hover::Desktop => 9,
         Hover::Focus => 10,
         Hover::InlineTray(i) => 100 + i as u32,
+        Hover::TrayApp(i) => 200 + i as u32,
         Hover::Entry(_) => 0, // Apps already show live DWM hover previews.
     }
 }
@@ -187,6 +188,7 @@ fn hover_tip_text(st: &AppState, h: Hover) -> String {
             }
         }
         Hover::InlineTray(i) => st.inline_tray.get(i).map(|t| t.name.clone()).unwrap_or_default(),
+        Hover::TrayApp(i) => st.tray_apps.get(i).map(|a| a.name.clone()).unwrap_or_default(),
         Hover::Entry(_) | Hover::None => String::new(),
     }
 }
@@ -204,6 +206,7 @@ fn hover_rect(bar: &crate::state::Bar, h: Hover) -> Option<RECT> {
         Hover::Focus => Some(bar.focus_rect),
         Hover::Desktop => Some(bar.desktop_rect),
         Hover::InlineTray(i) => bar.inline_rects.get(i).copied(),
+        Hover::TrayApp(i) => bar.tray_app_rects.get(i).copied(),
         _ => None,
     }
 }
@@ -412,12 +415,14 @@ pub unsafe fn tick_tooltip(st: &AppState) {
 }
 
 /// Compute the geometry of one bar and cache the hit-test rectangles.
-/// `inline_n` is the number of promoted tray icons shown left of Quick Settings.
+/// `inline_n` is the number of promoted tray icons shown left of Quick Settings,
+/// `tray_app_n` the live Windows 11 tray apps shown beside them.
 pub fn layout(
     bar: &mut crate::state::Bar,
     width: i32,
     height: i32,
     inline_n: usize,
+    tray_app_n: usize,
     align: u8,
     search_mode: u8,
     show_taskview: bool,
@@ -475,8 +480,11 @@ pub fn layout(
         let center_w = pad_x * 2 + compact_group_w + div_gap;
         let notif_w = px(30);
         let chip_sep_gap = px(18);
-        let compact_tray_w =
-            chev_w + inline_n as i32 * inline_w + quick_w + notif_w + compact_clock_w;
+        let compact_tray_w = chev_w
+            + (inline_n + tray_app_n) as i32 * inline_w
+            + quick_w
+            + notif_w
+            + compact_clock_w;
         let right_w = px(10) * 2 + focus_w + chip_sep_gap + compact_tray_w;
 
         // Left wing: compact browser pill
@@ -525,6 +533,11 @@ pub fn layout(
             bar.inline_rects.push(RECT { left: rx, top: 0, right: rx + inline_w, bottom: height });
             rx += inline_w;
         }
+        bar.tray_app_rects.clear();
+        for _ in 0..tray_app_n {
+            bar.tray_app_rects.push(RECT { left: rx, top: 0, right: rx + inline_w, bottom: height });
+            rx += inline_w;
+        }
         bar.quick_rect = RECT { left: rx, top: 0, right: rx + quick_w, bottom: height };
         rx += quick_w;
         bar.bell_rect = RECT { left: rx, top: 0, right: rx + notif_w, bottom: height };
@@ -549,6 +562,7 @@ pub fn layout(
         bar.search_rect = empty;
         bar.chevron_rect = empty;
         bar.inline_rects.clear();
+        bar.tray_app_rects.clear();
         bar.quick_rect = empty;
         bar.clock_rect = empty;
         bar.bell_rect = empty;
@@ -585,7 +599,7 @@ pub fn layout(
         // snugly into a centered floating rounded glass pill.
         let pad_x = px(12);
         let sep_gap = px(14);
-        let tray_w = chev_w + inline_n as i32 * inline_w + quick_w + clock_w;
+        let tray_w = chev_w + (inline_n + tray_app_n) as i32 * inline_w + quick_w + clock_w;
         let dock_w = (pad_x * 2 + group_width + sep_gap + tray_w).min(width - px(16));
         let dock_left = ((width - dock_w) / 2).max(px(8));
         let dock_pill = RECT {
@@ -629,6 +643,11 @@ pub fn layout(
             bar.inline_rects.push(RECT { left: x, top: 0, right: x + inline_w, bottom: height });
             x += inline_w;
         }
+        bar.tray_app_rects.clear();
+        for _ in 0..tray_app_n {
+            bar.tray_app_rects.push(RECT { left: x, top: 0, right: x + inline_w, bottom: height });
+            x += inline_w;
+        }
         bar.quick_rect = RECT { left: x, top: 0, right: x + quick_w, bottom: height };
         x += quick_w;
         bar.clock_rect = RECT { left: x, top: 0, right: (x + clock_w).min(dock_pill.right - px(6)), bottom: height };
@@ -658,7 +677,7 @@ pub fn layout(
         right: bar.clock_rect.left,
         bottom: height,
     };
-    let chevron_left = bar.quick_rect.left - inline_n as i32 * inline_w - chev_w;
+    let chevron_left = bar.quick_rect.left - (inline_n + tray_app_n) as i32 * inline_w - chev_w;
     bar.chevron_rect = RECT {
         left: chevron_left,
         top: 0,
@@ -669,6 +688,16 @@ pub fn layout(
     for i in 0..inline_n {
         let left = bar.chevron_rect.right + i as i32 * inline_w;
         bar.inline_rects.push(RECT {
+            left,
+            top: 0,
+            right: left + inline_w,
+            bottom: height,
+        });
+    }
+    bar.tray_app_rects.clear();
+    for i in 0..tray_app_n {
+        let left = bar.chevron_rect.right + (inline_n + i) as i32 * inline_w;
+        bar.tray_app_rects.push(RECT {
             left,
             top: 0,
             right: left + inline_w,
@@ -769,6 +798,11 @@ pub fn hit_test(bar: &crate::state::Bar, x: i32, y: i32) -> Hover {
     for (i, rect) in bar.inline_rects.iter().enumerate() {
         if point_in(rect, x, y) {
             return Hover::InlineTray(i);
+        }
+    }
+    for (i, rect) in bar.tray_app_rects.iter().enumerate() {
+        if point_in(rect, x, y) {
+            return Hover::TrayApp(i);
         }
     }
     if point_in(&bar.quick_rect, x, y) {
@@ -1551,6 +1585,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     }
 
     let inline_n = st.inline_tray.len();
+    let tray_app_n = st.tray_apps.len();
     let align = if st.align_left {
         0
     } else if st.align_right {
@@ -1569,6 +1604,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         width,
         height,
         inline_n,
+        tray_app_n,
         align,
         search_mode,
         show_taskview,
@@ -1726,7 +1762,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         let cur_hov = st.bars[index].hover;
         let left_hov = matches!(cur_hov, Hover::Widgets);
         let center_hov = matches!(cur_hov, Hover::Start | Hover::Search | Hover::TaskView | Hover::Entry(_));
-        let right_hov = matches!(cur_hov, Hover::Chevron | Hover::InlineTray(_) | Hover::Quick | Hover::Clock | Hover::Bell | Hover::Focus | Hover::Desktop);
+        let right_hov = matches!(cur_hov, Hover::Chevron | Hover::InlineTray(_) | Hover::TrayApp(_) | Hover::Quick | Hover::Clock | Hover::Bell | Hover::Focus | Hover::Desktop);
         for (isl, is_h) in [(&left_island, left_hov), (&dock_pill, center_hov), (&right_island, right_hov)] {
             if isl.right <= isl.left {
                 continue;
@@ -2363,6 +2399,55 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 bottom: height,
             };
             let label: String = item
+                .name
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_else(|| "?".to_string());
+            let buf = wide(&label);
+            let old_font = SelectObject(dc, font as HGDIOBJ);
+            let old_color = SetTextColor(dc, th.text);
+            SetBkMode(dc, TRANSPARENT as i32);
+            DrawTextW(
+                dc,
+                buf.as_ptr(),
+                buf.len() as i32 - 1,
+                &mut tr,
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
+            );
+            SelectObject(dc, old_font);
+            SetTextColor(dc, old_color);
+        }
+    }
+
+    // Live Windows 11 tray apps (startup / notification-area icons), beside the
+    // promoted inline icons and left of Quick Settings.
+    for i in 0..bar.tray_app_rects.len() {
+        let Some(rect) = bar.tray_app_rects.get(i).copied() else {
+            continue;
+        };
+        let alpha = hover_alpha(&bar, Hover::TrayApp(i));
+        paint_tile(&mut canvas, &rect, px(28), alpha * 0.11);
+        let Some(app) = st.tray_apps.get(i) else {
+            continue;
+        };
+        if let Some(icon) = &app.icon {
+            let s = px(16);
+            let pixels = icon.bitmap(s);
+            canvas.blend_icon(
+                &pixels,
+                s,
+                (rect.left + rect.right) / 2 - s / 2,
+                height / 2 - s / 2,
+            );
+        } else {
+            let mut tr = RECT {
+                left: rect.left,
+                top: 0,
+                right: rect.right,
+                bottom: height,
+            };
+            let label: String = app
                 .name
                 .chars()
                 .next()
@@ -3021,6 +3106,12 @@ pub unsafe fn on_left_down(hwnd: HWND, st: &mut AppState, bar_index: usize, x: i
                 // Forwarding the click to the shell's own button queries UI
                 // Automation, so it runs outside the state borrow.
                 st.inline_tray_invoke = Some((item.name.clone(), i));
+            }
+        }
+        Hover::TrayApp(i) => {
+            if let Some(app) = st.tray_apps.get(i) {
+                // Focusing or launching the app runs outside the state borrow.
+                st.tray_app_open = Some(app.exe.clone());
             }
         }
         Hover::Quick => crate::quick::toggle(st, bar_index),

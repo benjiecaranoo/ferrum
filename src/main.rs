@@ -35,6 +35,7 @@ mod state;
 mod taskview;
 mod theme;
 mod tray;
+mod tray_apps;
 mod tray_mgr;
 mod util;
 mod macwidgets;
@@ -475,6 +476,7 @@ unsafe extern "system" fn bar_wnd_proc(
                             bar::hit_test(&st.bars[i], pt.x, pt.y),
                             Hover::Entry(_)
                                 | Hover::InlineTray(_)
+                                | Hover::TrayApp(_)
                                 | Hover::Chevron
                                 | Hover::Clock
                                 | Hover::Bell
@@ -493,11 +495,13 @@ unsafe extern "system" fn bar_wnd_proc(
             let (x, y) = point(lparam);
             let mut open_tray = None;
             let mut invoke_inline = None;
+            let mut open_tray_app = None;
             with_state(|st| {
                 if let Some(i) = st.bar_index_of(hwnd) {
                     bar::on_left_down(hwnd, st, i, x, y);
                     open_tray = st.tray_toggle.take();
                     invoke_inline = st.inline_tray_invoke.take();
+                    open_tray_app = st.tray_app_open.take();
                 }
             });
             // Opening the hidden-icons flyout and clicking an inline tray icon
@@ -508,6 +512,9 @@ unsafe extern "system" fn bar_wnd_proc(
             }
             if let Some((name, index)) = invoke_inline {
                 tray::invoke_inline(&name, index);
+            }
+            if let Some(exe) = open_tray_app {
+                tray_apps::open(&exe);
             }
             // Opening the Notification Center flyout harvests the shell's
             // notifications through UI Automation, which must not hold the
@@ -830,7 +837,8 @@ unsafe extern "system" fn controller_wnd_proc(
                     });
                     let inline_due = refresh_tick % 3 == 0;
                     let inline_changed = inline_due && tray::refresh_inline();
-                    if ran.is_some() || inline_changed {
+                    let tray_apps_changed = inline_due && tray_apps::refresh();
+                    if ran.is_some() || inline_changed || tray_apps_changed {
                         render_bars();
                     }
                 }
@@ -1570,6 +1578,7 @@ fn main() {
                     widgets_rect: std::mem::zeroed(),
                     chevron_rect: std::mem::zeroed(),
                     inline_rects: Vec::new(),
+                    tray_app_rects: Vec::new(),
                     quick_rect: std::mem::zeroed(),
                     clock_rect: std::mem::zeroed(),
                     focus_rect: std::mem::zeroed(),
@@ -1682,6 +1691,7 @@ fn main() {
         });
         mft::ensure_started();
         let _ = tray::refresh_inline();
+        let _ = tray_apps::refresh();
         render_bars();
 
         // Reclaim idle Windows XAML hosts once shortly after startup so the

@@ -19,6 +19,7 @@ pub enum Hover {
     Widgets,
     Chevron,
     InlineTray(usize),
+    TrayApp(usize),
     Quick,
     Clock,
     Bell,
@@ -97,6 +98,8 @@ pub struct Bar {
     pub chevron_rect: RECT,
     /// Hit rectangles of the promoted inline tray icons, left to right.
     pub inline_rects: Vec<RECT>,
+    /// Hit rectangles of the live Windows 11 tray apps, left to right.
+    pub tray_app_rects: Vec<RECT>,
     pub quick_rect: RECT,
     pub clock_rect: RECT,
     /// Focus timer chip in the island right wing, left of the tray icons.
@@ -269,6 +272,14 @@ pub struct TrayItem {
     pub icon: Option<Rc<AppIcon>>,
 }
 
+/// One live Windows 11 tray app surfaced inline on the Ferrum tray.
+#[derive(Clone)]
+pub struct TrayApp {
+    pub name: String,
+    pub exe: String,
+    pub icon: Option<Rc<AppIcon>>,
+}
+
 /// State of the hidden-icons flyout that replaces the shell's tray overflow.
 pub struct TrayFlyout {
     pub hwnd: HWND,
@@ -413,6 +424,11 @@ pub struct AppState {
     /// Inline icon click waiting to be forwarded to the shell after the state
     /// borrow ends: tooltip name plus slot.
     pub inline_tray_invoke: Option<(String, usize)>,
+    /// Live Windows 11 tray apps running alongside the shell.
+    pub tray_apps: Vec<TrayApp>,
+    /// Executable of a clicked tray app waiting to be focused/launched after
+    /// the state borrow ends.
+    pub tray_app_open: Option<String>,
     pub dir: PathBuf,
     pub tick: u64,
     /// True while an 802.11 adapter is up, so the tray shows the Wi-Fi glyph
@@ -599,6 +615,8 @@ thread_local! {
         tray_toggle: None,
         inline_tray: Vec::new(),
         inline_tray_invoke: None,
+        tray_apps: Vec::new(),
+        tray_app_open: None,
         dir: PathBuf::new(),
         tick: 0,
         wifi: false,
