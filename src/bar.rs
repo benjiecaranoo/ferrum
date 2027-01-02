@@ -1946,6 +1946,32 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         };
         let alpha = hover_alpha(&bar, Hover::Entry(i));
         let pressed = matches!(bar.drag, Some(d) if d.kind == DragKind::Entry && d.to == i);
+        // macOS Dock style magnification: the hovered app grows and lifts while
+        // its immediate neighbours rise a little with a smooth falloff.
+        let mag = if island_mode && !menubar_mode {
+            let falloff = |d: usize| -> f32 {
+                match d {
+                    1 => 0.45,
+                    2 => 0.16,
+                    _ => 0.0,
+                }
+            };
+            let mut w = alpha;
+            if let Hover::Entry(k) = bar.hover {
+                if k != i {
+                    w = w.max(bar.anim_cur * falloff(i.abs_diff(k)));
+                }
+            }
+            if let Hover::Entry(k) = bar.hover_prev {
+                if k != i {
+                    w = w.max(bar.anim_prev * falloff(i.abs_diff(k)));
+                }
+            }
+            let w = w.clamp(0.0, 1.0);
+            w * w * (3.0 - 2.0 * w)
+        } else {
+            0.0
+        };
 
         // Windows 11 marks the focused app with a neutral filled rounded square
         // behind the icon — no outline, no accent wash. The accent shows up
@@ -1989,6 +2015,8 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             if pressed { px(26) } else { (px(30) as f32 + wave * px(8) as f32).round() as i32 }
         } else if pressed {
             px(22)
+        } else if mag > 0.001 {
+            (px(24) as f32 + mag * px(12) as f32).round() as i32
         } else {
             px(24)
         };
@@ -2000,7 +2028,13 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         } else {
             0
         };
-        let iy = (height / 2 - s / 2 - lift_y - if island_mode || dock_mode { px(1) } else { 0 }).max(px(1));
+        let iy = if mag > 0.001 {
+            // Keep the baseline anchored and let the icon rise like a Dock tile.
+            let base_bottom = height / 2 - px(1) + px(12);
+            (base_bottom - s - (mag * px(2) as f32).round() as i32).max(px(1))
+        } else {
+            (height / 2 - s / 2 - lift_y - if island_mode || dock_mode { px(1) } else { 0 }).max(px(1))
+        };
         let is_store = entry
             .pin
             .and_then(|pi| st.pins.get(pi))
