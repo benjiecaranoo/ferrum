@@ -267,9 +267,22 @@ pub unsafe fn hide() {
     }
 }
 
+fn exe_basename_lower(path: &str) -> String {
+    path.rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(path)
+        .trim()
+        .to_ascii_lowercase()
+}
+
 pub unsafe fn show_at(chevron_cx: i32, anchor_top: i32, work: RECT) {
     let tiles = with_state(|st| {
         let mut items: Vec<TileData> = Vec::with_capacity(GRID_SLOTS);
+        let tray_bases: Vec<String> = st
+            .tray_apps
+            .iter()
+            .map(|a| exe_basename_lower(&a.exe))
+            .collect();
         for app in &st.tray_apps {
             if items.len() >= GRID_SLOTS {
                 break;
@@ -285,6 +298,10 @@ pub unsafe fn show_at(chevron_cx: i32, anchor_top: i32, work: RECT) {
                 break;
             }
             if t.hwnd.is_null() || IsWindow(t.hwnd) == 0 {
+                continue;
+            }
+            let base = exe_basename_lower(&t.path);
+            if !base.is_empty() && tray_bases.iter().any(|b| *b == base) {
                 continue;
             }
             let title = if t.title.trim().is_empty() {
