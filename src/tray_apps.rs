@@ -621,6 +621,30 @@ unsafe fn try_electron_click(pids: &[u32], right: bool) -> bool {
     true
 }
 
+/// Tauri apps (via the tray-icon crate) receive tray clicks on a hidden
+/// `tray_icon_app` window: WM_USER + 6002 with wParam = icon id and
+/// lParam = WM_LBUTTONUP / WM_RBUTTONUP.
+unsafe fn try_tauri_click(pids: &[u32], right: bool) -> bool {
+    let wins = collect_windows(pids);
+    let hosts: Vec<HWND> = wins
+        .iter()
+        .filter(|w| w.class == "tray_icon_app")
+        .map(|w| w.hwnd)
+        .collect();
+    if hosts.is_empty() {
+        return false;
+    }
+    let lparam: isize = if right { 0x0205 } else { 0x0202 };
+    for h in hosts {
+        let _ = PostMessageW(h, 6002, 0, lparam);
+    }
+    crate::diag::log_line(
+        "tray_apps",
+        &format!("tray click via Tauri right={}", right),
+    );
+    true
+}
+
 /// WinForms (.NET) tray icons listen on a hidden WindowsForms window for
 /// WM_USER + 1024 with lParam WM_LBUTTONUP / WM_RBUTTONUP.
 unsafe fn try_winforms_click(pids: &[u32], right: bool) -> bool {
@@ -642,6 +666,117 @@ unsafe fn try_winforms_click(pids: &[u32], right: bool) -> bool {
         &format!("tray click via WinForms right={}", right),
     );
     true
+}
+
+/// Tray icon ids the app registered in Windows 11's notification-area
+/// settings; for Chromium browsers this is the uID passed to Shell_NotifyIcon.
+unsafe fn registry_icon_ids(exe: &str) -> Vec<u32> {
+    let target = exe.trim().to_ascii_lowercase();
+    if target.is_empty() {
+        return Vec::new();
+    }
+    let root = wide("Control Panel\\NotifyIconSettings");
+    let mut hkey: HKEY = null_mut();
+    if RegOpenKeyExW(HKEY_CURRENT_USER, root.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+        return Vec::new();
+    }
+    let mut ids = Vec::new();
+    let mut idx = 0u32;
+    loop {
+        let mut name = [0u16; 256];
+        let mut nlen = name.len() as u32;
+        if RegEnumKeyExW(
+            hkey,
+            idx,
+            name.as_mut_ptr(),
+            &mut nlen,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+        ) != 0
+        {
+            break;
+        }
+        idx += 1;
+        let subname = String::from_utf16_lossy(&name[..nlen as usize]);
+        let wsub = wide(&subname);
+        let mut sub: HKEY = null_mut();
+        if RegOpenKeyExW(hkey, wsub.as_ptr(), 0, KEY_READ, &mut sub) != 0 {
+            continue;
+        }
+        let path = reg_string(sub, "ExecutablePath")
+            .map(|p| expand_known(&p))
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if path == target {
+            if let Some(uid) = reg_u32(sub, "UID") {
+                if uid != u32::MAX && !ids.contains(&uid) {
+                    ids.push(uid);
+                }
+            }
+        }
+        RegCloseKey(sub);
+    }
+    RegCloseKey(hkey);
+    ids
+}
+
+/// Chromium browsers (Chrome, Edge, Brave) receive status-icon callbacks on
+/// their hidden `Chrome_StatusTrayWindow`: WM_APP + 1 with NOTIFYICON_VERSION_4
+/// packing — wParam is the cursor anchor and lParam carries the event in the
+/// low word and the icon id in the high word. Right-click is a WM_RBUTTONUP
+/// followed by WM_CONTEXTMENU; a context menu (if the icon has one) appears as
+/// a new visible window of the browser process.
+unsafe fn try_chromium_click(pids: &[u32], exe: &str, right: bool) -> bool {
+    let wins = collect_windows(pids);
+    let hosts: Vec<HWND> = wins
+        .iter()
+        .filter(|w| w.class == "Chrome_StatusTrayWindow")
+        .map(|w| w.hwnd)
+        .collect();
+    if hosts.is_empty() {
+        return false;
+    }
+    let mut ids = registry_icon_ids(exe);
+    if ids.is_empty() {
+        ids.push(5);
+    }
+    let mut pt: POINT = std::mem::zeroed();
+    GetCursorPos(&mut pt);
+    let anchor = ((pt.x & 0xFFFF) as usize) | (((pt.y & 0xFFFF) as usize) << 16);
+    let base = visible_sig(&wins);
+    let fg0 = GetForegroundWindow();
+    for id in ids {
+        for &h in &hosts {
+            let event: isize = if right { 0x0205 } else { 0x0400 };
+            let lp = event | ((id as isize & 0xFFFF) << 16);
+            let _ = PostMessageW(h, 0x8001, anchor, lp);
+            if right {
+                Sleep(10);
+                let lp_ctx = 0x007B | ((id as isize & 0xFFFF) << 16);
+                let _ = PostMessageW(h, 0x8001, anchor, lp_ctx);
+            }
+            for _ in 0..5 {
+                Sleep(25);
+                let changed = visible_sig(&collect_windows(pids)) != base
+                    || GetForegroundWindow() != fg0;
+                if changed {
+                    crate::diag::log_line(
+                        "tray_apps",
+                        &format!("tray click via Chromium id={} right={}", id, right),
+                    );
+                    return true;
+                }
+            }
+        }
+    }
+    crate::diag::log_line(
+        "tray_apps",
+        &format!("Chromium tray callback ignored right={}", right),
+    );
+    false
 }
 
 fn is_helper_window(w: &WinInfo) -> bool {
@@ -825,6 +960,69 @@ unsafe fn launch_exe(exe: &str) -> bool {
     result > 32
 }
 
+/// Native context menu for tray apps that do not expose their own tray menu
+/// handler (for example Chromium's dormant status icon or NVIDIA's service
+/// icon). Mirrors the action Windows 11's tray menu offers for those icons.
+unsafe fn show_fallback_menu(exe: &str, pids: &[u32]) {
+    let base = basename_lower(exe);
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+    let nvidia = base == "nvdisplay.container.exe";
+    let label = if nvidia {
+        "NVIDIA Control Panel".to_string()
+    } else {
+        format!("Open {}", display_name("", exe))
+    };
+    let wlabel = wide(&label);
+    AppendMenuW(menu, MF_STRING, 1, wlabel.as_ptr());
+    let mut pt: POINT = std::mem::zeroed();
+    GetCursorPos(&mut pt);
+    let owner = FindWindowW(wide("FerrumDesktop").as_ptr(), null_mut());
+    let owner = if owner.is_null() {
+        GetForegroundWindow()
+    } else {
+        owner
+    };
+    if owner.is_null() {
+        DestroyMenu(menu);
+        return;
+    }
+    SetForegroundWindow(owner);
+    let cmd = TrackPopupMenuEx(
+        menu,
+        TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN,
+        pt.x,
+        pt.y,
+        owner,
+        null_mut(),
+    );
+    PostMessageW(owner, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+    if cmd == 1 {
+        crate::diag::log_line(
+            "tray_apps",
+            &format!("fallback menu action for {}", exe),
+        );
+        if nvidia {
+            launch_nvidia_control_panel();
+        } else if !activate_existing(pids) {
+            launch_exe(exe);
+        }
+    }
+}
+
+/// Let the app take the foreground for its own popup/menu before the Ferrum
+/// panel hides (Windows only lets the foreground process grant this).
+pub fn grant_foreground(exe: &str) {
+    unsafe {
+        for pid in matching_pids(exe) {
+            let _ = AllowSetForegroundWindow(pid);
+        }
+    }
+}
+
 /// Perform the same action Windows 11 performs when its tray icon is clicked:
 /// left-click opens/toggles the app's tray UI, right-click opens its tray menu.
 pub fn invoke(exe: &str, right_click: bool) {
@@ -836,13 +1034,18 @@ pub fn invoke(exe: &str, right_click: bool) {
 unsafe fn invoke_inner(exe: &str, right_click: bool) {
     let pids = matching_pids(exe);
     if pids.is_empty() {
-        if !right_click {
-            if basename_lower(exe) == "nvdisplay.container.exe" && launch_nvidia_control_panel() {
-                return;
-            }
-            launch_exe(exe);
+        if right_click {
+            show_fallback_menu(exe, &pids);
+            return;
         }
+        if basename_lower(exe) == "nvdisplay.container.exe" && launch_nvidia_control_panel() {
+            return;
+        }
+        launch_exe(exe);
         return;
+    }
+    for &pid in &pids {
+        let _ = AllowSetForegroundWindow(pid);
     }
     if try_electron_click(&pids, right_click) {
         return;
@@ -850,14 +1053,17 @@ unsafe fn invoke_inner(exe: &str, right_click: bool) {
     if try_winforms_click(&pids, right_click) {
         return;
     }
+    if try_tauri_click(&pids, right_click) {
+        return;
+    }
+    if right_click && try_chromium_click(&pids, exe, true) {
+        return;
+    }
     if !right_click && activate_existing(&pids) {
         return;
     }
     if right_click {
-        crate::diag::log_line(
-            "tray_apps",
-            &format!("no tray menu handler for {}", exe),
-        );
+        show_fallback_menu(exe, &pids);
         return;
     }
     if basename_lower(exe) == "nvdisplay.container.exe" && launch_nvidia_control_panel() {

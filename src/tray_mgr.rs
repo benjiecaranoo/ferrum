@@ -690,6 +690,9 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
                 Hit::ClosePanel => hide(),
                 Hit::Tile(i) => {
                     let action = MGR.with(|m| m.borrow().tiles.get(i).map(|t| t.action.clone()));
+                    if let Some(TileAction::TrayApp(exe)) = &action {
+                        crate::tray_apps::grant_foreground(exe);
+                    }
                     hide();
                     match action {
                         Some(TileAction::TrayApp(exe)) => crate::tray_apps::invoke(&exe, false),
@@ -748,6 +751,7 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
             if let Hit::Tile(i) = hit {
                 let action = MGR.with(|m| m.borrow().tiles.get(i).map(|t| t.action.clone()));
                 if let Some(TileAction::TrayApp(exe)) = action {
+                    crate::tray_apps::grant_foreground(&exe);
                     hide();
                     crate::tray_apps::invoke(&exe, true);
                 }
