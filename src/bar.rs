@@ -14,7 +14,7 @@ use crate::preview;
 use crate::state::{AppState, Drag, DragKind, Hover};
 use crate::util::*;
 
-pub const BAR_HEIGHT: i32 = 48;
+pub const BAR_HEIGHT: i32 = 56;
 const START_BUTTON: i32 = 44;
 const SEARCH_BUTTON: i32 = 44;
 const SEARCH_BOX_WIDTH: i32 = 220;
@@ -457,33 +457,34 @@ pub fn layout(
     let _tray_w = chev_w + inline_n as i32 * inline_w + quick_w + clock_w;
     bar.focus_rect = empty;
     if island_mode {
-        // Obsidian Frosted Glass Tri-Wing Floating Taskbar:
-        // Left Wing:   [Dev | Game | Web | +] Workspace Switcher
+        // Obsidian Frosted Glass Tri-Wing Floating Taskbar (matches the desktop mockup):
+        // Left Wing:   Compact 3-browser quick-launch pill (Chrome, Brave, Edge)
         // Center Dock: [Start Gem | Search icon | Divider | Apps...]
         // Right Wing:  [25:00] | [Chevron | Network & Volume | Bell] [11:35 AM / 1/1/2027]
         let pad_x = px(10);
         let gap = px(12);
         let div_gap = px(10);
-        let left_w = if show_widgets { px(124) } else { 0 };
-        let focus_w = px(68);
+        let edge = px(9);
+        let left_w = if show_widgets { px(138) } else { 0 };
+        let focus_w = px(78);
         let compact_search_w = if search_w > 0 { px(38) } else { 0 };
-        let compact_clock_w = px(94);
+        let compact_clock_w = px(72);
         let compact_group_w = px(START_BUTTON)
             + compact_search_w
             + bar.entries.len() as i32 * px(ENTRY_WIDTH);
         let center_w = pad_x * 2 + compact_group_w + div_gap;
         let notif_w = px(30);
-        let chip_sep_gap = px(6);
+        let chip_sep_gap = px(18);
         let compact_tray_w =
             chev_w + inline_n as i32 * inline_w + quick_w + notif_w + compact_clock_w;
         let right_w = px(10) * 2 + focus_w + chip_sep_gap + compact_tray_w;
 
-        // Left wing: Workspace Switcher [Dev | Game | Web | +]
+        // Left wing: compact browser pill
         if show_widgets {
             bar.widgets_rect = RECT {
-                left: px(14),
+                left: edge,
                 top: px(2),
-                right: px(14) + left_w,
+                right: edge + left_w,
                 bottom: height - px(4),
             };
         } else {
@@ -491,8 +492,8 @@ pub fn layout(
         }
 
         // Center dock: [Start Gem | Search icon | Divider | Pinned & Running Apps]
-        let min_cx = if show_widgets { bar.widgets_rect.right + gap } else { px(14) };
-        let max_cx = (width - px(14) - right_w - gap - center_w).max(min_cx);
+        let min_cx = if show_widgets { bar.widgets_rect.right + gap } else { edge };
+        let max_cx = (width - edge - right_w - gap - center_w).max(min_cx);
         let cx0 = ((width - center_w) / 2).clamp(min_cx, max_cx);
         let mut cx = cx0 + pad_x;
         bar.start_rect = RECT { left: cx, top: 0, right: cx + px(START_BUTTON), bottom: height };
@@ -512,7 +513,7 @@ pub fn layout(
         }
 
         // Right wing: [25:00 Focus] | [Chevron | Inline Tray | Network & Volume | Bell | Clock]
-        let rx0 = width - px(14) - right_w;
+        let rx0 = width - edge - right_w;
         let mut rx = rx0 + px(10);
         bar.focus_rect = RECT { left: rx, top: 0, right: rx + focus_w, bottom: height };
         rx += focus_w + chip_sep_gap;
@@ -1701,10 +1702,11 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         RECT { left: 0, top: 0, right: 0, bottom: 0 }
     };
     if island_mode {
-        // Ferrum glass cards: deep navy fill, rounded 11px corners, cool blue
-        // rim, and a cyan glow while a control inside the capsule is hovered.
-        let bg_col = rgb(12, 21, 38);
-        let rad = px(11);
+        // Obsidian frosted-glass capsules per the Ferrum desktop mockup: neutral
+        // charcoal glass, soft 8px corners, and a subtle white specular rim that
+        // brightens on hover. No navy sheen, tinted rim, or coloured halo.
+        let bg_col = rgb(24, 27, 34);
+        let rad = px(8);
         let cur_hov = st.bars[index].hover;
         let left_hov = matches!(cur_hov, Hover::Widgets);
         let center_hov = matches!(cur_hov, Hover::Start | Hover::Search | Hover::TaskView | Hover::Entry(_));
@@ -1713,36 +1715,12 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             if isl.right <= isl.left {
                 continue;
             }
-            if is_h {
-                let halo = RECT {
-                    left: isl.left - px(1),
-                    top: isl.top - px(1),
-                    right: isl.right + px(1),
-                    bottom: isl.bottom + px(1),
-                };
-                canvas.blend_round_rect(&halo, rad + px(1), rgb(56, 189, 248), 0.10);
-            }
             canvas.blend_round_rect(isl, rad, bg_col, 0.95);
-            // Lighter navy sheen over the top portion of the card.
-            let sheen = RECT {
-                left: isl.left + px(1),
-                top: isl.top + px(1),
-                right: isl.right - px(1),
-                bottom: isl.top + px(22),
-            };
-            canvas.blend_round_rect(&sheen, (rad - px(1)).max(px(1)), rgb(28, 47, 82), 0.40);
-            canvas.blend_hline(
-                isl.left + rad,
-                isl.right - rad,
-                isl.top,
-                if is_h { rgb(125, 211, 252) } else { rgb(148, 197, 255) },
-                if is_h { 0.50 } else { 0.22 },
-            );
             canvas.stroke_round_rect_aa(
                 isl,
                 rad,
-                if is_h { rgb(56, 189, 248) } else { rgb(125, 165, 235) },
-                if is_h { 0.60 } else { 0.22 },
+                rgb(255, 255, 255),
+                if is_h { 0.42 } else { 0.20 },
             );
         }
         // Subtle 1px vertical divider between Task View and App Icons
@@ -1753,8 +1731,8 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                     div_x,
                     dock_pill.top + px(9),
                     dock_pill.bottom - px(9),
-                    rgb(148, 180, 255),
-                    0.20,
+                    rgb(255, 255, 255),
+                    0.16,
                 );
             }
         }
@@ -1840,12 +1818,12 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         let rc_pal = crate::theme::rim_colors();
         if island_mode {
             let fill_a = (strength * 1.45).clamp(0.0, 0.20);
-            canvas.blend_round_rect(&r, tile_rad, rgb(59, 130, 246), fill_a);
+            canvas.blend_round_rect(&r, tile_rad, rgb(255, 255, 255), fill_a);
             canvas.stroke_round_rect_aa(
                 &r,
                 tile_rad,
-                if strength > 0.55 { rgb(56, 189, 248) } else { rgb(125, 165, 235) },
-                (strength * 2.6).clamp(0.0, 0.55),
+                rgb(255, 255, 255),
+                (strength * 2.6).clamp(0.0, 0.45),
             );
         } else {
             let fill_a = (strength * (tile_fill_alpha / 0.11)).clamp(0.0, 0.16);
@@ -1877,7 +1855,8 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     };
     let paint_pill = |canvas: &mut Canvas, cx: i32, w: i32, color: u32| {
         let pill_h = px(3).max(2);
-        let bottom = height - px(3);
+        // Inside the island capsules the running indicator sits above the pill's bottom rim.
+        let bottom = height - if island_mode { px(10) } else { px(3) };
         let left = cx - w / 2;
         if w >= px(12) {
             // Soft luminous halo behind the focused app's accent pill
@@ -2260,12 +2239,12 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             let wr = bar.widgets_rect;
             let cy = (wr.top + wr.bottom) / 2;
             let browsers = ensure_quick_browsers();
-            let slot_w = px(36);
-            let gap_w = px(2);
+            let slot_w = px(40);
+            let gap_w = 0;
             let count = browsers.len().min(3);
             let total_w = count as i32 * slot_w + (count as i32 - 1).max(0) * gap_w;
             let mut x = wr.left + ((wr.right - wr.left) - total_w) / 2;
-            let icon_sz = px(22);
+            let icon_sz = px(24);
             let fg_hwnd = GetForegroundWindow();
             for (bpath, ic_opt) in browsers.iter().take(3) {
                 let bname = std::path::Path::new(bpath)
@@ -2295,10 +2274,10 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                     bottom: cy + px(14),
                 };
                 if is_focused {
-                    canvas.blend_round_rect(&sr, px(6), rgb(43, 46, 54), 1.0);
-                    canvas.stroke_round_rect_aa(&sr, px(6), rgb(104, 232, 250), 0.55);
+                    canvas.blend_round_rect(&sr, px(8), rgb(43, 46, 54), 1.0);
+                    canvas.stroke_round_rect_aa(&sr, px(8), rgb(104, 232, 250), 0.55);
                 } else if is_running {
-                    canvas.blend_round_rect(&sr, px(6), rgb(43, 46, 54), 0.55);
+                    canvas.blend_round_rect(&sr, px(8), rgb(43, 46, 54), 0.55);
                 }
                 if let Some(ic) = ic_opt {
                     let pixels = ic.bitmap(icon_sz);
@@ -2384,32 +2363,23 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         };
         let label = format!("{:02}:{:02}", rem_secs / 60, rem_secs % 60);
         let pill = RECT {
-            left: bar.focus_rect.left + px(2),
-            top: height / 2 - px(13),
-            right: bar.focus_rect.right - px(4),
-            bottom: height / 2 + px(13),
+            left: bar.focus_rect.left + px(3),
+            top: height / 2 - px(14),
+            right: bar.focus_rect.right - px(3),
+            bottom: height / 2 + px(14),
         };
         let hov = hover_alpha(&bar, Hover::Focus);
-        if running {
-            let glow = RECT {
-                left: pill.left - px(2),
-                top: pill.top - px(2),
-                right: pill.right + px(2),
-                bottom: pill.bottom + px(2),
-            };
-            canvas.blend_round_rect(&glow, px(9), rgb(56, 189, 248), 0.12);
-        }
         canvas.blend_round_rect(
             &pill,
             px(8),
-            if running { rgb(11, 45, 68) } else { rgb(15, 29, 51) },
-            if running { 0.98 } else { 0.90 + hov * 0.10 },
+            if running { rgb(43, 62, 92) } else { rgb(43, 46, 54) },
+            if running { 1.0 } else { 0.86 + hov * 0.14 },
         );
         canvas.stroke_round_rect_aa(
             &pill,
             px(8),
-            if running { rgb(103, 232, 249) } else { rgb(56, 189, 248) },
-            if running { 0.85 } else { 0.32 + hov * 0.35 },
+            if running { rgb(104, 232, 250) } else { rgb(255, 255, 255) },
+            if running { 0.72 } else { 0.18 + hov * 0.26 },
         );
         let f_tm = CreateFontW(
             -(11 * dpi as i32 / 72),
@@ -2427,20 +2397,20 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
             wide("Segoe Fluent Icons").as_ptr(),
         );
-        let mut ir = RECT { left: pill.left + px(6), top: pill.top, right: pill.left + px(20), bottom: pill.bottom };
-        draw_text(dc, "\u{E916}", &mut ir, f_tm, if running { rgb(103, 232, 249) } else { rgb(56, 189, 248) }, false);
+        let mut ir = RECT { left: pill.left + px(8), top: pill.top, right: pill.left + px(22), bottom: pill.bottom };
+        draw_text(dc, "\u{E916}", &mut ir, f_tm, if running { rgb(104, 232, 250) } else { rgb(164, 174, 192) }, false);
         DeleteObject(f_tm as HGDIOBJ);
-        let mut fr = RECT { left: pill.left + px(21), top: pill.top, right: pill.right - px(4), bottom: pill.bottom };
+        let mut fr = RECT { left: pill.left + px(24), top: pill.top, right: pill.right - px(6), bottom: pill.bottom };
         let old_f = SelectObject(dc, font_semi as HGDIOBJ);
-        SetTextColor(dc, if running { rgb(103, 232, 249) } else { rgb(224, 242, 254) });
+        SetTextColor(dc, if running { rgb(104, 232, 250) } else { rgb(226, 232, 240) });
         SetBkMode(dc, TRANSPARENT as i32);
         let wf = wide(&label);
         DrawTextW(dc, wf.as_ptr(), wf.len() as i32 - 1, &mut fr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
         SelectObject(dc, old_f);
 
         // Thin vertical separator between the Focus chip and the tray icons.
-        let sep_x = bar.focus_rect.right + px(3);
-        canvas.blend_vline(sep_x, px(11), height - px(11), rgb(148, 180, 255), 0.20);
+        let sep_x = bar.focus_rect.right + px(9);
+        canvas.blend_vline(sep_x, px(12), height - px(12), rgb(255, 255, 255), 0.14);
 
         // Drop Shelf toggle button (bar.desktop_rect)
         let dr = bar.desktop_rect;
@@ -2588,18 +2558,18 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         if island_mode {
             let mut r1 = RECT {
                 left: bar.clock_rect.left + px(2),
-                top: px(5),
+                top: px(9),
                 right,
-                bottom: px(24),
+                bottom: px(28),
             };
             draw_text(dc, &clock, &mut r1, font_semi, th.text, true);
             let mut r2 = RECT {
                 left: bar.clock_rect.left + px(2),
-                top: px(23),
+                top: px(27),
                 right,
-                bottom: px(41),
+                bottom: px(45),
             };
-            draw_text(dc, &date, &mut r2, font_sm, rgb(148, 163, 184), true);
+            draw_text(dc, &date, &mut r2, font_sm, th.text_dim, true);
         } else {
             let mut r1 = RECT {
                 left: bar.clock_rect.left,
