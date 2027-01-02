@@ -23,19 +23,19 @@ use crate::icons::AppIcon;
 use crate::state::with_state;
 use crate::util::{rgb, wide, CLOSE_RED};
 
-const MGR_W: i32 = 296;
-const MGR_H: i32 = 263;
-const PAD: i32 = 18;
-const TILE: i32 = 44;
-const TILE_GAP: i32 = 10;
+const MGR_W: i32 = 268;
+const MGR_H: i32 = 240;
+const PAD: i32 = 16;
+const TILE: i32 = 40;
+const TILE_GAP: i32 = 9;
 const COLS: usize = 5;
 const GRID_SLOTS: usize = 10;
-const GRID_Y: i32 = 18;
-const DIV2_Y: i32 = 129;
-const TOOLS_Y: i32 = 141;
-const DIV3_Y: i32 = 197;
-const ACTIONS_Y: i32 = 210;
-const BTN_H: i32 = 33;
+const GRID_Y: i32 = 16;
+const DIV2_Y: i32 = 117;
+const TOOLS_Y: i32 = 128;
+const DIV3_Y: i32 = 180;
+const ACTIONS_Y: i32 = 192;
+const BTN_H: i32 = 30;
 const BTN_GAP: i32 = 10;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -361,9 +361,9 @@ unsafe fn paint(hwnd: HWND) {
 
     canvas.blend_round_rect(&full, 8, bg, 1.0);
 
-    let f_title = make_font(15, 700, "Segoe UI Variable Display");
-    let f_tool = make_font(17, 400, "Segoe Fluent Icons");
-    let f_btn = make_font(14, 400, "Segoe Fluent Icons");
+    let f_title = make_font(14, 700, "Segoe UI Variable Display");
+    let f_tool = make_font(15, 400, "Segoe Fluent Icons");
+    let f_btn = make_font(13, 400, "Segoe Fluent Icons");
 
     MGR.with(|m| {
         let m = m.borrow();
@@ -375,14 +375,14 @@ unsafe fn paint(hwnd: HWND) {
                 continue;
             };
             let hov = m.hover == Hit::Tile(slot);
-            canvas.blend_round_rect(rr, 9, if hov { tile_hov } else { tile_bg }, 1.0);
+            canvas.blend_round_rect(rr, 8, if hov { tile_hov } else { tile_bg }, 1.0);
             if hov {
-                canvas.stroke_round_rect_aa(rr, 9, accent, 0.66);
+                canvas.stroke_round_rect_aa(rr, 8, accent, 0.66);
             } else {
-                canvas.stroke_round_rect_aa(rr, 9, border_col, 0.32);
+                canvas.stroke_round_rect_aa(rr, 8, border_col, 0.32);
             }
             if let Some(icon) = &item.icon {
-                let s = 22;
+                let s = 20;
                 let pixels = icon.bitmap(s);
                 canvas.blend_icon(
                     &pixels,
@@ -413,11 +413,11 @@ unsafe fn paint(hwnd: HWND) {
         // ---- Quick Tools tile row
         for (i, rr) in lay.tool_rows.iter().enumerate() {
             let hov = m.hover == Hit::Tool(i);
-            canvas.blend_round_rect(rr, 9, if hov { tile_hov } else { tile_bg }, 1.0);
+            canvas.blend_round_rect(rr, 8, if hov { tile_hov } else { tile_bg }, 1.0);
             if hov {
-                canvas.stroke_round_rect_aa(rr, 9, accent, 0.66);
+                canvas.stroke_round_rect_aa(rr, 8, accent, 0.66);
             } else {
-                canvas.stroke_round_rect_aa(rr, 9, border_col, 0.32);
+                canvas.stroke_round_rect_aa(rr, 8, border_col, 0.32);
             }
             draw_txt(
                 dc,
@@ -435,7 +435,7 @@ unsafe fn paint(hwnd: HWND) {
         let exp_hov = m.hover == Hit::StartExplorer;
         canvas.blend_round_rect(
             &lay.explorer_btn,
-            8,
+            7,
             if exp_hov {
                 rgb(40, 84, 130)
             } else {
@@ -443,10 +443,10 @@ unsafe fn paint(hwnd: HWND) {
             },
             1.0,
         );
-        canvas.blend_round_rect(&lay.explorer_btn, 8, rgb(86, 58, 142), 0.20);
+        canvas.blend_round_rect(&lay.explorer_btn, 7, rgb(86, 58, 142), 0.20);
         canvas.stroke_round_rect_aa(
             &lay.explorer_btn,
-            8,
+            7,
             accent,
             if exp_hov { 0.95 } else { 0.78 },
         );
@@ -464,10 +464,10 @@ unsafe fn paint(hwnd: HWND) {
         );
 
         let rs_hov = m.hover == Hit::RestartShell;
-        canvas.blend_round_rect(&lay.restart_btn, 8, if rs_hov { tile_hov } else { tile_bg }, 1.0);
+        canvas.blend_round_rect(&lay.restart_btn, 7, if rs_hov { tile_hov } else { tile_bg }, 1.0);
         canvas.stroke_round_rect_aa(
             &lay.restart_btn,
-            8,
+            7,
             if rs_hov { accent } else { border_col },
             if rs_hov { 0.66 } else { 0.32 },
         );
@@ -483,7 +483,7 @@ unsafe fn paint(hwnd: HWND) {
         let ex_hov = m.hover == Hit::ExitShell;
         canvas.blend_round_rect(
             &lay.exit_btn,
-            8,
+            7,
             if ex_hov {
                 rgb(96, 36, 44)
             } else {
@@ -493,7 +493,7 @@ unsafe fn paint(hwnd: HWND) {
         );
         canvas.stroke_round_rect_aa(
             &lay.exit_btn,
-            8,
+            7,
             if ex_hov { CLOSE_RED } else { rgb(180, 70, 70) },
             if ex_hov { 0.95 } else { 0.55 },
         );
