@@ -582,12 +582,75 @@ fn visible_sig(wins: &[WinInfo]) -> Vec<(isize, i32, i32, i32, i32)> {
     v
 }
 
+/// Result of a framework tray-click dispatch: whether the app owns a tray
+/// callback, plus the window it opened (if any) so the caller can tell a small
+/// context menu from a full app panel/window.
+struct ClickAction {
+    handled: bool,
+    new_window: Option<(HWND, i32, i32)>,
+}
+
+impl ClickAction {
+    fn none() -> Self {
+        ClickAction {
+            handled: false,
+            new_window: None,
+        }
+    }
+    fn handled(new_window: Option<(HWND, i32, i32)>) -> Self {
+        ClickAction {
+            handled: true,
+            new_window,
+        }
+    }
+}
+
+fn is_small_popup(width: i32, height: i32) -> bool {
+    width > 0
+        && height > 0
+        && width <= 520
+        && height <= 520
+        && (width as i64 * height as i64) <= 320_000
+}
+
+/// Visible windows of the app that were not present in the baseline signature
+/// (newly shown or resized/moved), smallest first.
+unsafe fn new_visible_windows(
+    pids: &[u32],
+    base: &[(isize, i32, i32, i32, i32)],
+) -> Vec<(HWND, i32, i32)> {
+    let wins = collect_windows(pids);
+    let mut out = Vec::new();
+    for w in &wins {
+        if !w.visible {
+            continue;
+        }
+        let ww = w.rect.right - w.rect.left;
+        let hh = w.rect.bottom - w.rect.top;
+        if ww <= 0 || hh <= 0 || w.rect.left <= -30000 {
+            continue;
+        }
+        let sig = (
+            w.hwnd as isize,
+            w.rect.left,
+            w.rect.top,
+            w.rect.right,
+            w.rect.bottom,
+        );
+        if !base.contains(&sig) {
+            out.push((w.hwnd, ww, hh));
+        }
+    }
+    out.sort_by_key(|&(_, ww, hh)| ww as i64 * hh as i64);
+    out
+}
+
 /// Electron/Chromium apps (Twinkle Tray, MiniMax Code, ...) receive tray
 /// clicks on their hidden `Electron_NotifyIconHostWindow`: WM_APP + 1 with
 /// wParam = icon id and lParam = the mouse message (WM_LBUTTONDOWN /
 /// WM_RBUTTONDOWN). Icon ids start at 2-3 depending on the Electron build, so
 /// try the usual candidates until the app visibly reacts.
-unsafe fn try_electron_click(pids: &[u32], right: bool) -> bool {
+unsafe fn try_electron_click(pids: &[u32], right: bool) -> ClickAction {
     let wins = collect_windows(pids);
     let hosts: Vec<HWND> = wins
         .iter()
@@ -595,7 +658,7 @@ unsafe fn try_electron_click(pids: &[u32], right: bool) -> bool {
         .map(|w| w.hwnd)
         .collect();
     if hosts.is_empty() {
-        return false;
+        return ClickAction::none();
     }
     let lparam: isize = if right { 0x0204 } else { 0x0201 };
     let base = visible_sig(&wins);
@@ -604,12 +667,13 @@ unsafe fn try_electron_click(pids: &[u32], right: bool) -> bool {
             let _ = PostMessageW(h, 0x8001, id as WPARAM, lparam);
             for _ in 0..8 {
                 Sleep(25);
-                if visible_sig(&collect_windows(pids)) != base {
+                let fresh = new_visible_windows(pids, &base);
+                if let Some(first) = fresh.first().copied() {
                     crate::diag::log_line(
                         "tray_apps",
                         &format!("tray click via Electron id={} right={}", id, right),
                     );
-                    return true;
+                    return ClickAction::handled(Some(first));
                 }
             }
         }
@@ -618,13 +682,13 @@ unsafe fn try_electron_click(pids: &[u32], right: bool) -> bool {
         "tray_apps",
         &format!("tray click posted to Electron host right={}", right),
     );
-    true
+    ClickAction::handled(None)
 }
 
 /// Tauri apps (via the tray-icon crate) receive tray clicks on a hidden
 /// `tray_icon_app` window: WM_USER + 6002 with wParam = icon id and
 /// lParam = WM_LBUTTONUP / WM_RBUTTONUP.
-unsafe fn try_tauri_click(pids: &[u32], right: bool) -> bool {
+unsafe fn try_tauri_click(pids: &[u32], right: bool) -> ClickAction {
     let wins = collect_windows(pids);
     let hosts: Vec<HWND> = wins
         .iter()
@@ -632,9 +696,10 @@ unsafe fn try_tauri_click(pids: &[u32], right: bool) -> bool {
         .map(|w| w.hwnd)
         .collect();
     if hosts.is_empty() {
-        return false;
+        return ClickAction::none();
     }
     let lparam: isize = if right { 0x0205 } else { 0x0202 };
+    let base = visible_sig(&wins);
     for h in hosts {
         let _ = PostMessageW(h, 6002, 0, lparam);
     }
@@ -642,12 +707,23 @@ unsafe fn try_tauri_click(pids: &[u32], right: bool) -> bool {
         "tray_apps",
         &format!("tray click via Tauri right={}", right),
     );
-    true
+    if right {
+        // Tauri tray panels open asynchronously; wait briefly so a large panel
+        // (e.g. CC Switch) can be told apart from a small native menu.
+        for _ in 0..20 {
+            Sleep(25);
+            let fresh = new_visible_windows(pids, &base);
+            if let Some(first) = fresh.first().copied() {
+                return ClickAction::handled(Some(first));
+            }
+        }
+    }
+    ClickAction::handled(None)
 }
 
 /// WinForms (.NET) tray icons listen on a hidden WindowsForms window for
 /// WM_USER + 1024 with lParam WM_LBUTTONUP / WM_RBUTTONUP.
-unsafe fn try_winforms_click(pids: &[u32], right: bool) -> bool {
+unsafe fn try_winforms_click(pids: &[u32], right: bool) -> ClickAction {
     let wins = collect_windows(pids);
     let targets: Vec<HWND> = wins
         .iter()
@@ -655,9 +731,10 @@ unsafe fn try_winforms_click(pids: &[u32], right: bool) -> bool {
         .map(|w| w.hwnd)
         .collect();
     if targets.is_empty() {
-        return false;
+        return ClickAction::none();
     }
     let lparam: isize = if right { 0x0205 } else { 0x0202 };
+    let base = visible_sig(&wins);
     for h in targets {
         let _ = PostMessageW(h, 0x0800, 0, lparam);
     }
@@ -665,7 +742,14 @@ unsafe fn try_winforms_click(pids: &[u32], right: bool) -> bool {
         "tray_apps",
         &format!("tray click via WinForms right={}", right),
     );
-    true
+    for _ in 0..10 {
+        Sleep(25);
+        let fresh = new_visible_windows(pids, &base);
+        if let Some(first) = fresh.first().copied() {
+            return ClickAction::handled(Some(first));
+        }
+    }
+    ClickAction::handled(None)
 }
 
 /// Tray icon ids the app registered in Windows 11's notification-area
@@ -729,7 +813,7 @@ unsafe fn registry_icon_ids(exe: &str) -> Vec<u32> {
 /// low word and the icon id in the high word. Right-click is a WM_RBUTTONUP
 /// followed by WM_CONTEXTMENU; a context menu (if the icon has one) appears as
 /// a new visible window of the browser process.
-unsafe fn try_chromium_click(pids: &[u32], exe: &str, right: bool) -> bool {
+unsafe fn try_chromium_click(pids: &[u32], exe: &str, right: bool) -> ClickAction {
     let wins = collect_windows(pids);
     let hosts: Vec<HWND> = wins
         .iter()
@@ -737,7 +821,7 @@ unsafe fn try_chromium_click(pids: &[u32], exe: &str, right: bool) -> bool {
         .map(|w| w.hwnd)
         .collect();
     if hosts.is_empty() {
-        return false;
+        return ClickAction::none();
     }
     let mut ids = registry_icon_ids(exe);
     if ids.is_empty() {
@@ -760,14 +844,20 @@ unsafe fn try_chromium_click(pids: &[u32], exe: &str, right: bool) -> bool {
             }
             for _ in 0..5 {
                 Sleep(25);
-                let changed = visible_sig(&collect_windows(pids)) != base
-                    || GetForegroundWindow() != fg0;
-                if changed {
+                let fresh = new_visible_windows(pids, &base);
+                if let Some(first) = fresh.first().copied() {
                     crate::diag::log_line(
                         "tray_apps",
                         &format!("tray click via Chromium id={} right={}", id, right),
                     );
-                    return true;
+                    return ClickAction::handled(Some(first));
+                }
+                if GetForegroundWindow() != fg0 {
+                    crate::diag::log_line(
+                        "tray_apps",
+                        &format!("tray click via Chromium id={} right={}", id, right),
+                    );
+                    return ClickAction::handled(None);
                 }
             }
         }
@@ -776,7 +866,7 @@ unsafe fn try_chromium_click(pids: &[u32], exe: &str, right: bool) -> bool {
         "tray_apps",
         &format!("Chromium tray callback ignored right={}", right),
     );
-    false
+    ClickAction::none()
 }
 
 fn is_helper_window(w: &WinInfo) -> bool {
@@ -979,11 +1069,16 @@ unsafe fn show_fallback_menu(exe: &str, pids: &[u32]) {
     AppendMenuW(menu, MF_STRING, 1, wlabel.as_ptr());
     let mut pt: POINT = std::mem::zeroed();
     GetCursorPos(&mut pt);
-    let owner = FindWindowW(wide("FerrumDesktop").as_ptr(), null_mut());
-    let owner = if owner.is_null() {
-        GetForegroundWindow()
+    let panel = FindWindowW(wide("FerrumTrayManager").as_ptr(), null_mut());
+    let owner = if !panel.is_null() && IsWindowVisible(panel) != 0 {
+        panel
     } else {
-        owner
+        let desktop = FindWindowW(wide("FerrumDesktop").as_ptr(), null_mut());
+        if desktop.is_null() {
+            GetForegroundWindow()
+        } else {
+            desktop
+        }
     };
     if owner.is_null() {
         DestroyMenu(menu);
@@ -1023,6 +1118,22 @@ pub fn grant_foreground(exe: &str) {
     }
 }
 
+/// Outcome of a tray right-click: whether the FERRUM tray panel should stay
+/// open (small popup/menu) and which popup window to watch until it closes.
+pub struct RightInvoke {
+    pub keep_open: bool,
+    pub popup: HWND,
+}
+
+impl RightInvoke {
+    fn close() -> Self {
+        RightInvoke {
+            keep_open: false,
+            popup: null_mut(),
+        }
+    }
+}
+
 /// Perform the same action Windows 11 performs when its tray icon is clicked:
 /// left-click opens/toggles the app's tray UI, right-click opens its tray menu.
 pub fn invoke(exe: &str, right_click: bool) {
@@ -1031,13 +1142,64 @@ pub fn invoke(exe: &str, right_click: bool) {
     }));
 }
 
-unsafe fn invoke_inner(exe: &str, right_click: bool) {
+/// Right-click a tray app and report whether it showed a small popup/menu that
+/// the FERRUM tray should stay open behind.
+pub fn invoke_right(exe: &str) -> RightInvoke {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        invoke_right_inner(exe)
+    }))
+    .unwrap_or_else(|_| RightInvoke::close())
+}
+
+unsafe fn invoke_right_inner(exe: &str) -> RightInvoke {
     let pids = matching_pids(exe);
     if pids.is_empty() {
-        if right_click {
-            show_fallback_menu(exe, &pids);
-            return;
+        show_fallback_menu(exe, &pids);
+        return RightInvoke::close();
+    }
+    for &pid in &pids {
+        let _ = AllowSetForegroundWindow(pid);
+    }
+    let attempt = {
+        let r = try_electron_click(&pids, true);
+        if r.handled {
+            r
+        } else {
+            let r = try_winforms_click(&pids, true);
+            if r.handled {
+                r
+            } else {
+                let r = try_tauri_click(&pids, true);
+                if r.handled {
+                    r
+                } else {
+                    try_chromium_click(&pids, exe, true)
+                }
+            }
         }
+    };
+    if attempt.handled {
+        if let Some((hwnd, w, h)) = attempt.new_window {
+            if is_small_popup(w, h) {
+                return RightInvoke {
+                    keep_open: true,
+                    popup: hwnd,
+                };
+            }
+        }
+        return RightInvoke::close();
+    }
+    show_fallback_menu(exe, &pids);
+    RightInvoke::close()
+}
+
+unsafe fn invoke_inner(exe: &str, right_click: bool) {
+    if right_click {
+        let _ = invoke_right_inner(exe);
+        return;
+    }
+    let pids = matching_pids(exe);
+    if pids.is_empty() {
         if basename_lower(exe) == "nvdisplay.container.exe" && launch_nvidia_control_panel() {
             return;
         }
@@ -1047,23 +1209,16 @@ unsafe fn invoke_inner(exe: &str, right_click: bool) {
     for &pid in &pids {
         let _ = AllowSetForegroundWindow(pid);
     }
-    if try_electron_click(&pids, right_click) {
+    if try_electron_click(&pids, false).handled {
         return;
     }
-    if try_winforms_click(&pids, right_click) {
+    if try_winforms_click(&pids, false).handled {
         return;
     }
-    if try_tauri_click(&pids, right_click) {
+    if try_tauri_click(&pids, false).handled {
         return;
     }
-    if right_click && try_chromium_click(&pids, exe, true) {
-        return;
-    }
-    if !right_click && activate_existing(&pids) {
-        return;
-    }
-    if right_click {
-        show_fallback_menu(exe, &pids);
+    if activate_existing(&pids) {
         return;
     }
     if basename_lower(exe) == "nvdisplay.container.exe" && launch_nvidia_control_panel() {

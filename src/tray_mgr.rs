@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 use std::ptr::null_mut;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
@@ -42,6 +42,9 @@ const BTN_GAP: i32 = 13;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 static VISIBLE: AtomicBool = AtomicBool::new(false);
+static SUPPRESS_DEACTIVATE: AtomicBool = AtomicBool::new(false);
+static WATCH_POPUP: AtomicIsize = AtomicIsize::new(0);
+const TIMER_RIGHT_POPUP: usize = 0x4652;
 
 #[derive(Clone)]
 enum TileAction {
@@ -252,11 +255,14 @@ pub unsafe fn is_visible() -> bool {
 }
 
 pub unsafe fn hide() {
+    SUPPRESS_DEACTIVATE.store(false, Ordering::SeqCst);
+    WATCH_POPUP.store(0, Ordering::SeqCst);
     if !VISIBLE.swap(false, Ordering::SeqCst) {
         return;
     }
     let hwnd = MGR.with(|m| m.borrow().hwnd);
     if !hwnd.is_null() {
+        KillTimer(hwnd, TIMER_RIGHT_POPUP);
         ShowWindow(hwnd, SW_HIDE);
     }
 }
@@ -310,6 +316,9 @@ pub unsafe fn show_at(chevron_cx: i32, anchor_top: i32, work: RECT) {
 
     let x = (chevron_cx - MGR_W / 2).clamp(work.left + 8, (work.right - MGR_W - 8).max(work.left + 8));
     let y = (anchor_top - MGR_H - 10).max(work.top + 8);
+    KillTimer(hwnd, TIMER_RIGHT_POPUP);
+    WATCH_POPUP.store(0, Ordering::SeqCst);
+    SUPPRESS_DEACTIVATE.store(false, Ordering::SeqCst);
     VISIBLE.store(true, Ordering::SeqCst);
     SetWindowPos(hwnd, HWND_TOPMOST, x, y, MGR_W, MGR_H, SWP_SHOWWINDOW);
     SetForegroundWindow(hwnd);
@@ -643,8 +652,37 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
             0
         }
         WM_ACTIVATE => {
-            if (wparam & 0xFFFF) == WA_INACTIVE as usize {
+            if (wparam & 0xFFFF) == WA_INACTIVE as usize
+                && !SUPPRESS_DEACTIVATE.load(Ordering::SeqCst)
+            {
                 hide();
+            }
+            0
+        }
+        WM_TIMER => {
+            if wparam == TIMER_RIGHT_POPUP {
+                let popup = WATCH_POPUP.load(Ordering::SeqCst) as HWND;
+                let alive = !popup.is_null()
+                    && IsWindow(popup) != 0
+                    && IsWindowVisible(popup) != 0;
+                if !alive {
+                    KillTimer(hwnd, TIMER_RIGHT_POPUP);
+                    WATCH_POPUP.store(0, Ordering::SeqCst);
+                    SUPPRESS_DEACTIVATE.store(false, Ordering::SeqCst);
+                    if GetForegroundWindow() != hwnd {
+                        hide();
+                    } else {
+                        SetWindowPos(
+                            hwnd,
+                            HWND_TOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                    }
+                }
             }
             0
         }
@@ -752,8 +790,28 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
                 let action = MGR.with(|m| m.borrow().tiles.get(i).map(|t| t.action.clone()));
                 if let Some(TileAction::TrayApp(exe)) = action {
                     crate::tray_apps::grant_foreground(&exe);
-                    hide();
-                    crate::tray_apps::invoke(&exe, true);
+                    KillTimer(hwnd, TIMER_RIGHT_POPUP);
+                    WATCH_POPUP.store(0, Ordering::SeqCst);
+                    SUPPRESS_DEACTIVATE.store(true, Ordering::SeqCst);
+                    // Drop out of the topmost band so the app's context menu or
+                    // small tray popup can render above the still-open panel.
+                    SetWindowPos(
+                        hwnd,
+                        HWND_NOTOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                    let res = crate::tray_apps::invoke_right(&exe);
+                    if res.keep_open && !res.popup.is_null() {
+                        WATCH_POPUP.store(res.popup as isize, Ordering::SeqCst);
+                        SetTimer(hwnd, TIMER_RIGHT_POPUP, 120, None);
+                    } else {
+                        SUPPRESS_DEACTIVATE.store(false, Ordering::SeqCst);
+                        hide();
+                    }
                 }
             }
             0
