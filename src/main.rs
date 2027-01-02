@@ -577,7 +577,6 @@ unsafe fn bar_wnd_proc_inner(
                             bar::hit_test(&st.bars[i], pt.x, pt.y),
                             Hover::Entry(_)
                                 | Hover::InlineTray(_)
-                                | Hover::TrayApp(_)
                                 | Hover::Chevron
                                 | Hover::Clock
                                 | Hover::Bell
@@ -596,13 +595,11 @@ unsafe fn bar_wnd_proc_inner(
             let (x, y) = point(lparam);
             let mut open_tray = None;
             let mut invoke_inline = None;
-            let mut open_tray_app = None;
             with_state(|st| {
                 if let Some(i) = st.bar_index_of(hwnd) {
                     bar::on_left_down(hwnd, st, i, x, y);
                     open_tray = st.tray_toggle.take();
                     invoke_inline = st.inline_tray_invoke.take();
-                    open_tray_app = st.tray_app_open.take();
                 }
             });
             // Opening the hidden-icons flyout and clicking an inline tray icon
@@ -613,9 +610,6 @@ unsafe fn bar_wnd_proc_inner(
             }
             if let Some((name, index)) = invoke_inline {
                 tray::invoke_inline(&name, index);
-            }
-            if let Some(exe) = open_tray_app {
-                tray_apps::open(&exe);
             }
             // Opening the Notification Center flyout harvests the shell's
             // notifications through UI Automation, which must not hold the
@@ -1710,7 +1704,6 @@ fn main() {
                     widgets_rect: std::mem::zeroed(),
                     chevron_rect: std::mem::zeroed(),
                     inline_rects: Vec::new(),
-                    tray_app_rects: Vec::new(),
                     quick_rect: std::mem::zeroed(),
                     clock_rect: std::mem::zeroed(),
                     focus_rect: std::mem::zeroed(),

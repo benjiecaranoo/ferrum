@@ -1,8 +1,8 @@
-//! Ferrum Window & Tray Manager flyout (anchored above the taskbar `^` chevron).
+//! Ferrum Tray flyout (anchored above the taskbar `^` chevron).
 //!
-//! Solid obsidian `#181E2C` panel with `8px` DWM-aligned corners, live
-//! Watchdog / CPU / RAM telemetry header, Running Windows list (click to focus,
-//! `×` to close), Quick Tools & Utilities, and shell control actions.
+//! Obsidian rounded panel with a "FERRUM TRAY" header, a 5x2 tile grid of
+//! running tray apps and open windows, a row of Quick Tools tiles, and three
+//! icon-only shell actions (Explorer, Restart, Exit).
 
 use std::cell::RefCell;
 use std::ptr::null_mut;
@@ -13,7 +13,9 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::canvas::Canvas;
@@ -21,29 +23,43 @@ use crate::icons::AppIcon;
 use crate::state::with_state;
 use crate::util::{rgb, wide, CLOSE_RED};
 
-const MGR_W: i32 = 376;
-const PAD: i32 = 14;
-const HDR_H: i32 = 54;
-const ROW_H: i32 = 32;
-const ROW_GAP: i32 = 4;
-const MAX_WINS: usize = 6;
+const MGR_W: i32 = 386;
+const MGR_H: i32 = 417;
+const PAD: i32 = 27;
+const TILE: i32 = 56;
+const TILE_GAP: i32 = 13;
+const COLS: usize = 5;
+const GRID_SLOTS: usize = 10;
+const HDR_TILE: i32 = 51;
+const DIV1_Y: i32 = 95;
+const GRID_Y: i32 = 111;
+const DIV2_Y: i32 = 251;
+const TOOLS_Y: i32 = 265;
+const DIV3_Y: i32 = 335;
+const ACTIONS_Y: i32 = 350;
+const BTN_H: i32 = 42;
+const BTN_GAP: i32 = 13;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 static VISIBLE: AtomicBool = AtomicBool::new(false);
 
-struct WinRow {
-    hwnd: HWND,
-    title: String,
+#[derive(Clone)]
+enum TileAction {
+    TrayApp(String),
+    Window(HWND),
+}
+
+struct TileData {
     icon: Option<Rc<AppIcon>>,
-    active: bool,
+    label: String,
+    action: TileAction,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Hit {
     None,
     ClosePanel,
-    WinFocus(usize),
-    WinClose(usize),
+    Tile(usize),
     Tool(usize),
     StartExplorer,
     RestartShell,
@@ -52,30 +68,25 @@ enum Hit {
 
 struct MgrState {
     hwnd: HWND,
-    windows: Vec<WinRow>,
-    cpu_pct: i32,
-    ram_label: String,
-    height: i32,
+    tiles: Vec<TileData>,
     hover: Hit,
 }
 
 thread_local! {
     static MGR: RefCell<MgrState> = RefCell::new(MgrState {
         hwnd: null_mut(),
-        windows: Vec::new(),
-        cpu_pct: 0,
-        ram_label: String::new(),
-        height: 460,
+        tiles: Vec::new(),
         hover: Hit::None,
     });
 }
 
-const TOOLS: [(&str, &str, &str); 5] = [
-    ("\u{E78B}", "Ferrum Snip", "Win+Shift+S"),
-    ("\u{E8B7}", "Ferrum Files", ""),
-    ("\u{E9D9}", "Ferrum Tasks", ""),
-    ("\u{E74D}", "Ferrum Cleaner", ""),
-    ("\u{E713}", "Glass Studio Settings", ""),
+// Quick tool glyphs (Segoe Fluent Icons): Snip, Files, Tasks, Cleaner, Settings.
+const TOOLS: [&str; 5] = [
+    "\u{E8C6}",
+    "\u{E8B7}",
+    "\u{E9D9}",
+    "\u{E74D}",
+    "\u{E713}",
 ];
 
 fn pt_in(r: &RECT, x: i32, y: i32) -> bool {
@@ -84,93 +95,70 @@ fn pt_in(r: &RECT, x: i32, y: i32) -> bool {
 
 struct MgrLayout {
     close_btn: RECT,
-    win_hdr_y: i32,
-    win_rows: Vec<(RECT, RECT)>, // (row_rect, close_x_rect)
-    tools_hdr_y: i32,
+    tiles: Vec<RECT>,
     tool_rows: Vec<RECT>,
     explorer_btn: RECT,
     restart_btn: RECT,
     exit_btn: RECT,
-    total_h: i32,
 }
 
-fn compute_layout(win_count: usize) -> MgrLayout {
+fn compute_layout() -> MgrLayout {
     let close_btn = RECT {
-        left: MGR_W - 38,
-        top: 14,
-        right: MGR_W - 14,
-        bottom: 38,
+        left: MGR_W - PAD - 42,
+        top: 31,
+        right: MGR_W - PAD,
+        bottom: 73,
     };
-    let win_hdr_y = HDR_H + 8;
-    let mut y = win_hdr_y + 24;
-    let mut win_rows = Vec::with_capacity(win_count);
-    if win_count == 0 {
-        y += 28;
-    } else {
-        for _ in 0..win_count {
-            let rr = RECT {
-                left: PAD,
+    let mut tiles = Vec::with_capacity(GRID_SLOTS);
+    for row in 0..(GRID_SLOTS / COLS) {
+        for col in 0..COLS {
+            let x = PAD + col as i32 * (TILE + TILE_GAP);
+            let y = GRID_Y + row as i32 * (TILE + TILE_GAP);
+            tiles.push(RECT {
+                left: x,
                 top: y,
-                right: MGR_W - PAD,
-                bottom: y + ROW_H,
-            };
-            let xr = RECT {
-                left: rr.right - 26,
-                top: rr.top + 4,
-                right: rr.right - 4,
-                bottom: rr.bottom - 4,
-            };
-            win_rows.push((rr, xr));
-            y += ROW_H + ROW_GAP;
+                right: x + TILE,
+                bottom: y + TILE,
+            });
         }
     }
-
-    let tools_hdr_y = y + 8;
-    y = tools_hdr_y + 24;
     let mut tool_rows = Vec::with_capacity(TOOLS.len());
-    for _ in 0..TOOLS.len() {
+    for col in 0..TOOLS.len() {
+        let x = PAD + col as i32 * (TILE + TILE_GAP);
         tool_rows.push(RECT {
-            left: PAD,
-            top: y,
-            right: MGR_W - PAD,
-            bottom: y + ROW_H,
+            left: x,
+            top: TOOLS_Y,
+            right: x + TILE,
+            bottom: TOOLS_Y + TILE,
         });
-        y += ROW_H + ROW_GAP;
     }
-
-    y += 10;
+    let btn_w = (MGR_W - PAD * 2 - BTN_GAP * 2) / 3;
     let explorer_btn = RECT {
         left: PAD,
-        top: y,
-        right: MGR_W - PAD,
-        bottom: y + 34,
+        top: ACTIONS_Y,
+        right: PAD + btn_w,
+        bottom: ACTIONS_Y + BTN_H,
     };
-    y += 42;
-    let half_w = (MGR_W - PAD * 2 - 8) / 2;
     let restart_btn = RECT {
-        left: PAD,
-        top: y,
-        right: PAD + half_w,
-        bottom: y + 32,
+        left: PAD + btn_w + BTN_GAP,
+        top: ACTIONS_Y,
+        right: PAD + btn_w * 2 + BTN_GAP,
+        bottom: ACTIONS_Y + BTN_H,
     };
     let exit_btn = RECT {
-        left: PAD + half_w + 8,
-        top: y,
+        left: PAD + (btn_w + BTN_GAP) * 2,
+        top: ACTIONS_Y,
         right: MGR_W - PAD,
-        bottom: y + 32,
+        bottom: ACTIONS_Y + BTN_H,
     };
-    let total_h = y + 32 + PAD;
 
     MgrLayout {
         close_btn,
-        win_hdr_y,
-        win_rows,
-        tools_hdr_y,
+        tiles,
         tool_rows,
         explorer_btn,
         restart_btn,
         exit_btn,
-        total_h,
     }
 }
 
@@ -228,12 +216,12 @@ unsafe fn ensure_window() -> HWND {
     let hwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
         cls.as_ptr(),
-        wide("Ferrum Window & Tray Manager").as_ptr(),
+        wide("Ferrum Tray").as_ptr(),
         WS_POPUP,
         0,
         0,
         MGR_W,
-        460,
+        MGR_H,
         null_mut(),
         null_mut(),
         hinst,
@@ -274,10 +262,22 @@ pub unsafe fn hide() {
 }
 
 pub unsafe fn show_at(chevron_cx: i32, anchor_top: i32, work: RECT) {
-    let fg = GetForegroundWindow();
-    let (wins, cpu_pct, ram_label) = with_state(|st| {
-        let mut list = Vec::new();
+    let tiles = with_state(|st| {
+        let mut items: Vec<TileData> = Vec::with_capacity(GRID_SLOTS);
+        for app in &st.tray_apps {
+            if items.len() >= GRID_SLOTS {
+                break;
+            }
+            items.push(TileData {
+                icon: app.icon.clone(),
+                label: app.name.clone(),
+                action: TileAction::TrayApp(app.exe.clone()),
+            });
+        }
         for t in &st.tasks {
+            if items.len() >= GRID_SLOTS {
+                break;
+            }
             if t.hwnd.is_null() || IsWindow(t.hwnd) == 0 {
                 continue;
             }
@@ -289,44 +289,29 @@ pub unsafe fn show_at(chevron_cx: i32, anchor_top: i32, work: RECT) {
             } else {
                 t.title.clone()
             };
-            list.push(WinRow {
-                hwnd: t.hwnd,
-                title,
+            items.push(TileData {
                 icon: t.icon.clone(),
-                active: t.hwnd == fg,
+                label: title,
+                action: TileAction::Window(t.hwnd),
             });
-            if list.len() >= MAX_WINS {
-                break;
-            }
         }
-        let cpu = st.widgets.cpu as i32;
-        let used_gb = st.widgets.mem_used as f64 / (1024.0 * 1024.0 * 1024.0);
-        let ram = if used_gb > 0.1 {
-            format!("{:.1} GB", used_gb)
-        } else {
-            "Active".to_string()
-        };
-        (list, cpu, ram)
+        items
     });
 
-    let lay = compute_layout(wins.len());
     let hwnd = ensure_window();
     if hwnd.is_null() {
         return;
     }
     MGR.with(|m| {
         let mut m = m.borrow_mut();
-        m.windows = wins;
-        m.cpu_pct = cpu_pct;
-        m.ram_label = ram_label;
-        m.height = lay.total_h;
+        m.tiles = tiles;
         m.hover = Hit::None;
     });
 
     let x = (chevron_cx - MGR_W / 2).clamp(work.left + 8, (work.right - MGR_W - 8).max(work.left + 8));
-    let y = (anchor_top - lay.total_h - 10).max(work.top + 8);
+    let y = (anchor_top - MGR_H - 10).max(work.top + 8);
     VISIBLE.store(true, Ordering::SeqCst);
-    SetWindowPos(hwnd, HWND_TOPMOST, x, y, MGR_W, lay.total_h, SWP_SHOWWINDOW);
+    SetWindowPos(hwnd, HWND_TOPMOST, x, y, MGR_W, MGR_H, SWP_SHOWWINDOW);
     SetForegroundWindow(hwnd);
     InvalidateRect(hwnd, null_mut(), FALSE);
 }
@@ -337,264 +322,281 @@ unsafe fn paint(hwnd: HWND) {
     if hdc.is_null() {
         return;
     }
-    let h = MGR.with(|m| m.borrow().height);
-    let Some(mut canvas) = Canvas::new(MGR_W, h) else {
+    let Some(mut canvas) = Canvas::new(MGR_W, MGR_H) else {
         EndPaint(hwnd, &ps);
         return;
     };
     let dc = canvas.dc;
-    let full = RECT { left: 0, top: 0, right: MGR_W, bottom: h };
+    let full = RECT {
+        left: 0,
+        top: 0,
+        right: MGR_W,
+        bottom: MGR_H,
+    };
 
-    // Solid obsidian #181E2C surface
-    let bg = rgb(24, 30, 44);
-    let row_bg = rgb(31, 39, 56);
-    let row_hov = rgb(40, 50, 72);
-    let badge_bg = rgb(20, 26, 40);
+    // Deep navy-obsidian palette matching the updated Ferrum Tray design.
+    let bg = rgb(24, 38, 55);
+    let tile_bg = rgb(35, 50, 70);
+    let tile_bg_empty = rgb(29, 42, 59);
+    let tile_hov = rgb(47, 65, 90);
     let text_pri = rgb(248, 250, 252);
-    let text_sec = rgb(164, 178, 202);
-    let text_dim = rgb(120, 134, 158);
-    let accent = rgb(96, 165, 250);
-    let emerald = rgb(52, 211, 153);
-    let border_col = rgb(148, 172, 208);
+    let text_sec = rgb(184, 198, 216);
+    let accent = rgb(56, 189, 248);
+    let accent_soft = rgb(125, 211, 252);
+    let emerald = rgb(72, 205, 155);
+    let border_col = rgb(150, 174, 196);
+    let danger = rgb(248, 113, 113);
 
     canvas.blend_round_rect(&full, 8, bg, 1.0);
 
-    let f_title = make_font(12, 700, "Segoe UI Variable Display");
-    let f_ui = make_font(12, 400, "Segoe UI Variable Text");
-    let f_semi = make_font(12, 600, "Segoe UI Variable Text");
-    let f_sm = make_font(11, 400, "Segoe UI Variable Small");
-    let f_ic = make_font(13, 400, "Segoe Fluent Icons");
-    let f_x = make_font(10, 400, "Segoe Fluent Icons");
+    let f_title = make_font(20, 700, "Segoe UI Variable Display");
+    let f_status = make_font(15, 500, "Segoe UI Variable Text");
+    let f_ic = make_font(28, 400, "Segoe Fluent Icons");
+    let f_tool = make_font(27, 400, "Segoe Fluent Icons");
+    let f_btn = make_font(20, 400, "Segoe Fluent Icons");
+    let f_x = make_font(13, 400, "Segoe Fluent Icons");
 
     MGR.with(|m| {
         let m = m.borrow();
-        let lay = compute_layout(m.windows.len());
+        let lay = compute_layout();
 
-        // Header
-        let ic_bg = RECT { left: PAD, top: 13, right: PAD + 28, bottom: 41 };
-        canvas.blend_round_rect(&ic_bg, 7, accent, 0.18);
-        draw_txt(dc, "\u{E7F4}", &ic_bg, f_ic, accent, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        // ---- Header: monitor tile, title, green Active status, close button
+        let ic_bg = RECT {
+            left: PAD,
+            top: 27,
+            right: PAD + HDR_TILE,
+            bottom: 27 + HDR_TILE,
+        };
+        canvas.blend_round_rect(&ic_bg, 14, accent, 0.16);
+        canvas.stroke_round_rect_aa(&ic_bg, 14, accent, 0.55);
+        draw_txt(
+            dc,
+            "\u{E7F4}",
+            &ic_bg,
+            f_ic,
+            accent_soft,
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+        );
 
         draw_txt(
             dc,
-            "FERRUM  ·  WINDOW & TRAY MANAGER",
-            &RECT { left: PAD + 36, top: 11, right: MGR_W - 44, bottom: 28 },
+            "FERRUM TRAY",
+            &RECT {
+                left: PAD + HDR_TILE + 19,
+                top: 25,
+                right: MGR_W - PAD - 56,
+                bottom: 55,
+            },
             f_title,
             text_pri,
             DT_SINGLELINE | DT_VCENTER | DT_LEFT,
         );
-        let sub = format!("Watchdog: Active  |  CPU: {}%  |  RAM: {}", m.cpu_pct, m.ram_label);
+
+        let dot = RECT {
+            left: PAD + HDR_TILE + 18,
+            top: 60,
+            right: PAD + HDR_TILE + 30,
+            bottom: 72,
+        };
+        canvas.blend_round_rect(&dot, 6, emerald, 1.0);
         draw_txt(
             dc,
-            &sub,
-            &RECT { left: PAD + 36, top: 28, right: MGR_W - 44, bottom: 44 },
-            f_sm,
+            "Active",
+            &RECT {
+                left: PAD + HDR_TILE + 38,
+                top: 54,
+                right: PAD + HDR_TILE + 150,
+                bottom: 80,
+            },
+            f_status,
             emerald,
             DT_SINGLELINE | DT_VCENTER | DT_LEFT,
         );
 
-        // Close button
-        let close_panel_hov = m.hover == Hit::ClosePanel;
-        if close_panel_hov {
-            canvas.blend_round_rect(&lay.close_btn, 5, CLOSE_RED, 1.0);
+        let close_hov = m.hover == Hit::ClosePanel;
+        if close_hov {
+            canvas.blend_round_rect(&lay.close_btn, 21, CLOSE_RED, 1.0);
+        } else {
+            canvas.blend_round_rect(&lay.close_btn, 21, tile_bg, 0.85);
+            canvas.stroke_round_rect_aa(&lay.close_btn, 21, border_col, 0.34);
         }
         draw_txt(
             dc,
             "\u{E711}",
             &lay.close_btn,
             f_x,
-            if close_panel_hov { rgb(255, 255, 255) } else { text_sec },
+            if close_hov {
+                rgb(255, 255, 255)
+            } else {
+                text_sec
+            },
             DT_SINGLELINE | DT_VCENTER | DT_CENTER,
         );
-        canvas.blend_hline(PAD, MGR_W - PAD, HDR_H, border_col, 0.16);
 
-        // Running Windows section
-        draw_txt(
-            dc,
-            "Running Windows",
-            &RECT { left: PAD, top: lay.win_hdr_y, right: 240, bottom: lay.win_hdr_y + 20 },
-            f_sm,
-            text_sec,
-            DT_SINGLELINE | DT_VCENTER | DT_LEFT,
-        );
-        let wcnt = format!("{} window{}", m.windows.len(), if m.windows.len() == 1 { "" } else { "s" });
-        draw_txt(
-            dc,
-            &wcnt,
-            &RECT { left: 240, top: lay.win_hdr_y, right: MGR_W - PAD, bottom: lay.win_hdr_y + 20 },
-            f_sm,
-            text_dim,
-            DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
-        );
+        canvas.blend_hline(PAD, MGR_W - PAD, DIV1_Y, border_col, 0.16);
 
-        if m.windows.is_empty() {
-            draw_txt(
-                dc,
-                "No open application windows",
-                &RECT { left: PAD, top: lay.win_hdr_y + 24, right: MGR_W - PAD, bottom: lay.win_hdr_y + 48 },
-                f_sm,
-                text_dim,
-                DT_SINGLELINE | DT_VCENTER | DT_CENTER,
-            );
-        } else {
-            for (i, (rr, xr)) in lay.win_rows.iter().enumerate() {
-                let wrow = &m.windows[i];
-                let hov = m.hover == Hit::WinFocus(i) || m.hover == Hit::WinClose(i);
-                canvas.blend_round_rect(rr, 6, if hov { row_hov } else { row_bg }, 1.0);
-                canvas.stroke_round_rect_aa(rr, 6, border_col, if hov { 0.30 } else { 0.16 });
-
-                let ic_sz = 16;
-                let ic_x = rr.left + 8;
-                let ic_y = rr.top + (ROW_H - ic_sz) / 2;
-                if let Some(icon) = &wrow.icon {
-                    let pixels = icon.bitmap(ic_sz);
-                    canvas.blend_icon(&pixels, ic_sz, ic_x, ic_y);
-                } else {
-                    draw_txt(
-                        dc,
-                        "\u{E737}",
-                        &RECT { left: ic_x, top: rr.top, right: ic_x + ic_sz, bottom: rr.bottom },
-                        f_ic,
-                        text_sec,
-                        DT_SINGLELINE | DT_VCENTER | DT_CENTER,
-                    );
-                }
-
-                let title_right = if wrow.active { xr.left - 78 } else { xr.left - 6 };
-                draw_txt(
-                    dc,
-                    &wrow.title,
-                    &RECT { left: ic_x + ic_sz + 8, top: rr.top, right: title_right, bottom: rr.bottom },
-                    if wrow.active { f_semi } else { f_ui },
-                    text_pri,
-                    DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+        // ---- Tray apps + running windows (2 rows x 5 slots)
+        for (slot, rr) in lay.tiles.iter().enumerate() {
+            let Some(item) = m.tiles.get(slot) else {
+                canvas.blend_round_rect(rr, 12, tile_bg_empty, 0.6);
+                canvas.stroke_round_rect_aa(rr, 12, border_col, 0.12);
+                continue;
+            };
+            let hov = m.hover == Hit::Tile(slot);
+            canvas.blend_round_rect(rr, 12, if hov { tile_hov } else { tile_bg }, 1.0);
+            if hov {
+                canvas.stroke_round_rect_aa(rr, 12, accent, 0.66);
+            } else {
+                canvas.stroke_round_rect_aa(rr, 12, border_col, 0.32);
+            }
+            if let Some(icon) = &item.icon {
+                let s = 34;
+                let pixels = icon.bitmap(s);
+                canvas.blend_icon(
+                    &pixels,
+                    s,
+                    rr.left + (TILE - s) / 2,
+                    rr.top + (TILE - s) / 2,
                 );
-
-                if wrow.active {
-                    let pill = RECT {
-                        left: xr.left - 74,
-                        top: rr.top + 6,
-                        right: xr.left - 6,
-                        bottom: rr.bottom - 6,
-                    };
-                    canvas.blend_round_rect(&pill, 5, badge_bg, 1.0);
-                    canvas.stroke_round_rect_aa(&pill, 5, border_col, 0.24);
-                    draw_txt(dc, "Active", &pill, f_sm, accent, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-                }
-
-                if m.hover == Hit::WinClose(i) {
-                    canvas.blend_round_rect(xr, 5, CLOSE_RED, 1.0);
-                }
+            } else {
+                let label: String = item
+                    .label
+                    .chars()
+                    .next()
+                    .map(|c| c.to_uppercase().to_string())
+                    .unwrap_or_else(|| "?".to_string());
                 draw_txt(
                     dc,
-                    "\u{E711}",
-                    xr,
-                    f_x,
-                    if m.hover == Hit::WinClose(i) { rgb(255, 255, 255) } else { text_dim },
+                    &label,
+                    rr,
+                    f_title,
+                    text_sec,
                     DT_SINGLELINE | DT_VCENTER | DT_CENTER,
                 );
             }
         }
 
-        // Quick Tools & Utilities
-        draw_txt(
-            dc,
-            "Quick Tools & Utilities",
-            &RECT { left: PAD, top: lay.tools_hdr_y, right: MGR_W - PAD, bottom: lay.tools_hdr_y + 20 },
-            f_sm,
-            text_sec,
-            DT_SINGLELINE | DT_VCENTER | DT_LEFT,
-        );
+        canvas.blend_hline(PAD, MGR_W - PAD, DIV2_Y, border_col, 0.16);
+
+        // ---- Quick Tools tile row
         for (i, rr) in lay.tool_rows.iter().enumerate() {
-            let (glyph, label, shortcut) = TOOLS[i];
             let hov = m.hover == Hit::Tool(i);
-            canvas.blend_round_rect(rr, 6, if hov { row_hov } else { row_bg }, 1.0);
-            canvas.stroke_round_rect_aa(rr, 6, border_col, if hov { 0.30 } else { 0.16 });
+            canvas.blend_round_rect(rr, 12, if hov { tile_hov } else { tile_bg }, 1.0);
+            if hov {
+                canvas.stroke_round_rect_aa(rr, 12, accent, 0.66);
+            } else {
+                canvas.stroke_round_rect_aa(rr, 12, border_col, 0.32);
+            }
             draw_txt(
                 dc,
-                glyph,
-                &RECT { left: rr.left + 8, top: rr.top, right: rr.left + 28, bottom: rr.bottom },
-                f_ic,
-                accent,
+                TOOLS[i],
+                rr,
+                f_tool,
+                if hov { rgb(186, 230, 253) } else { accent_soft },
                 DT_SINGLELINE | DT_VCENTER | DT_CENTER,
             );
-            draw_txt(
-                dc,
-                label,
-                &RECT { left: rr.left + 34, top: rr.top, right: rr.right - 96, bottom: rr.bottom },
-                f_ui,
-                text_pri,
-                DT_SINGLELINE | DT_VCENTER | DT_LEFT,
-            );
-            if !shortcut.is_empty() {
-                let kr = RECT {
-                    left: rr.right - 88,
-                    top: rr.top + 6,
-                    right: rr.right - 8,
-                    bottom: rr.bottom - 6,
-                };
-                canvas.blend_round_rect(&kr, 5, badge_bg, 1.0);
-                canvas.stroke_round_rect_aa(&kr, 5, border_col, 0.22);
-                draw_txt(dc, shortcut, &kr, f_sm, text_dim, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-            }
         }
 
-        // Start Windows Explorer (native tray) blue-rimmed action button
+        canvas.blend_hline(PAD, MGR_W - PAD, DIV3_Y, border_col, 0.16);
+
+        // ---- Bottom actions: Explorer pill, Restart, Exit
         let exp_hov = m.hover == Hit::StartExplorer;
         canvas.blend_round_rect(
             &lay.explorer_btn,
-            7,
-            if exp_hov { rgb(34, 62, 102) } else { rgb(26, 48, 82) },
+            11,
+            if exp_hov {
+                rgb(40, 84, 130)
+            } else {
+                rgb(31, 62, 100)
+            },
             1.0,
         );
-        canvas.stroke_round_rect_aa(&lay.explorer_btn, 7, accent, if exp_hov { 0.90 } else { 0.65 });
+        canvas.blend_round_rect(&lay.explorer_btn, 11, rgb(86, 58, 142), 0.20);
+        canvas.stroke_round_rect_aa(
+            &lay.explorer_btn,
+            11,
+            accent,
+            if exp_hov { 0.95 } else { 0.78 },
+        );
         draw_txt(
             dc,
-            "Start Windows Explorer (native tray)",
+            "\u{E8B7}",
             &lay.explorer_btn,
-            f_semi,
-            text_pri,
+            f_btn,
+            if exp_hov {
+                rgb(224, 242, 254)
+            } else {
+                rgb(186, 230, 253)
+            },
             DT_SINGLELINE | DT_VCENTER | DT_CENTER,
         );
 
-        // Restart Shell & Exit Shell
         let rs_hov = m.hover == Hit::RestartShell;
-        canvas.blend_round_rect(&lay.restart_btn, 7, if rs_hov { row_hov } else { row_bg }, 1.0);
-        canvas.stroke_round_rect_aa(&lay.restart_btn, 7, border_col, 0.24);
-        draw_txt(dc, "Restart Shell", &lay.restart_btn, f_ui, text_sec, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        canvas.blend_round_rect(&lay.restart_btn, 11, if rs_hov { tile_hov } else { tile_bg }, 1.0);
+        canvas.stroke_round_rect_aa(
+            &lay.restart_btn,
+            11,
+            if rs_hov { accent } else { border_col },
+            if rs_hov { 0.66 } else { 0.32 },
+        );
+        draw_txt(
+            dc,
+            "\u{E72C}",
+            &lay.restart_btn,
+            f_btn,
+            if rs_hov { accent_soft } else { accent },
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+        );
 
         let ex_hov = m.hover == Hit::ExitShell;
         canvas.blend_round_rect(
             &lay.exit_btn,
-            7,
-            if ex_hov { rgb(120, 36, 44) } else { row_bg },
+            11,
+            if ex_hov {
+                rgb(96, 36, 44)
+            } else {
+                rgb(52, 30, 38)
+            },
             1.0,
         );
-        canvas.stroke_round_rect_aa(&lay.exit_btn, 7, if ex_hov { CLOSE_RED } else { border_col }, if ex_hov { 0.80 } else { 0.30 });
-        draw_txt(dc, "Exit Shell", &lay.exit_btn, f_ui, if ex_hov { text_pri } else { text_sec }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        canvas.stroke_round_rect_aa(
+            &lay.exit_btn,
+            11,
+            if ex_hov { CLOSE_RED } else { rgb(180, 70, 70) },
+            if ex_hov { 0.95 } else { 0.55 },
+        );
+        draw_txt(
+            dc,
+            "\u{E7E8}",
+            &lay.exit_btn,
+            f_btn,
+            if ex_hov {
+                rgb(255, 220, 220)
+            } else {
+                danger
+            },
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+        );
     });
 
     // Crisp single 1px outer rim aligned to DWM 8px corners
-    canvas.stroke_round_rect_aa(&full, 8, border_col, 0.34);
+    canvas.stroke_round_rect_aa(&full, 8, border_col, 0.38);
 
-    BitBlt(hdc, 0, 0, MGR_W, h, dc, 0, 0, SRCCOPY);
-    for f in [f_title, f_ui, f_semi, f_sm, f_ic, f_x] {
+    BitBlt(hdc, 0, 0, MGR_W, MGR_H, dc, 0, 0, SRCCOPY);
+    for f in [f_title, f_status, f_ic, f_tool, f_btn, f_x] {
         DeleteObject(f as HGDIOBJ);
     }
     EndPaint(hwnd, &ps);
 }
 
 fn hit_test(m: &MgrState, x: i32, y: i32) -> Hit {
-    let lay = compute_layout(m.windows.len());
+    let lay = compute_layout();
     if pt_in(&lay.close_btn, x, y) {
         return Hit::ClosePanel;
     }
-    for (i, (rr, xr)) in lay.win_rows.iter().enumerate() {
-        if pt_in(xr, x, y) {
-            return Hit::WinClose(i);
-        }
-        if pt_in(rr, x, y) {
-            return Hit::WinFocus(i);
+    for slot in 0..m.tiles.len().min(GRID_SLOTS) {
+        if pt_in(&lay.tiles[slot], x, y) {
+            return Hit::Tile(slot);
         }
     }
     for (i, rr) in lay.tool_rows.iter().enumerate() {
@@ -686,31 +688,21 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
             let hit = MGR.with(|m| hit_test(&m.borrow(), x, y));
             match hit {
                 Hit::ClosePanel => hide(),
-                Hit::WinFocus(i) => {
-                    let target = MGR.with(|m| m.borrow().windows.get(i).map(|w| w.hwnd));
+                Hit::Tile(i) => {
+                    let action = MGR.with(|m| m.borrow().tiles.get(i).map(|t| t.action.clone()));
                     hide();
-                    if let Some(t) = target {
-                        if IsWindow(t) != 0 {
-                            if IsIconic(t) != 0 {
-                                ShowWindow(t, SW_RESTORE);
+                    match action {
+                        Some(TileAction::TrayApp(exe)) => crate::tray_apps::open(&exe),
+                        Some(TileAction::Window(target)) => {
+                            if IsWindow(target) != 0 {
+                                if IsIconic(target) != 0 {
+                                    ShowWindow(target, SW_RESTORE);
+                                }
+                                SetForegroundWindow(target);
                             }
-                            SetForegroundWindow(t);
                         }
+                        None => {}
                     }
-                }
-                Hit::WinClose(i) => {
-                    let target = MGR.with(|m| {
-                        let mut m = m.borrow_mut();
-                        if i < m.windows.len() {
-                            Some(m.windows.remove(i).hwnd)
-                        } else {
-                            None
-                        }
-                    });
-                    if let Some(t) = target {
-                        PostMessageW(t, WM_CLOSE, 0, 0);
-                    }
-                    InvalidateRect(hwnd, null_mut(), FALSE);
                 }
                 Hit::Tool(idx) => {
                     hide();
