@@ -1946,11 +1946,6 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         };
         let alpha = hover_alpha(&bar, Hover::Entry(i));
         let pressed = matches!(bar.drag, Some(d) if d.kind == DragKind::Entry && d.to == i);
-        // Focused apps keep a soft glass tile even without hover; hovering lifts it.
-        let mut lift = alpha * 0.11;
-        if pressed {
-            lift *= 0.65;
-        }
 
         // Windows 11 marks the focused app with a neutral filled rounded square
         // behind the icon — no outline, no accent wash. The accent shows up
@@ -1978,9 +1973,8 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             }
         }
 
-        if !menubar_mode {
-            paint_tile(&mut canvas, &rect, box_h, lift);
-        }
+        // App icons have no hover glass tile on the taskbar; the running/focused
+        // pill and icon scale carry the state instead.
 
         // Only magnify & lift the exact hovered icon (snappy, zero neighbor jitter).
         let wave = if menubar_mode {
