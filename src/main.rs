@@ -355,6 +355,33 @@ fn animate(st: &mut AppState) -> bool {
                 changed = true;
             }
         }
+        // Same Dock magnification for the left-wing browser icons.
+        let bh = if matches!(b.hover, Hover::Widgets) {
+            b.browser_hover
+        } else {
+            -1
+        };
+        for i in 0..3 {
+            let target = if bh >= 0 {
+                match (i as i32 - bh).abs() {
+                    0 => 1.0,
+                    1 => 0.42,
+                    2 => 0.14,
+                    _ => 0.0,
+                }
+            } else {
+                0.0
+            };
+            let cur = b.browser_mag[i];
+            let diff = target - cur;
+            if diff.abs() > 0.0005 {
+                b.browser_mag[i] = cur + diff * 0.36;
+                changed = true;
+            } else if cur != target {
+                b.browser_mag[i] = target;
+                changed = true;
+            }
+        }
     }
     let mask = (st.flyout.visible as u32)
         | ((st.start.visible as u32) << 1)
@@ -1534,6 +1561,8 @@ fn main() {
                     anim_cur: 0.0,
                     anim_prev: 0.0,
                     entry_mag: Vec::new(),
+                    browser_hover: -1,
+                    browser_mag: [0.0; 3],
                     drag: None,
                     start_rect: std::mem::zeroed(),
                     search_rect: std::mem::zeroed(),

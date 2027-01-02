@@ -85,6 +85,10 @@ pub struct Bar {
     pub anim_prev: f32,
     /// Smooth per-icon Dock magnification weights (0..=1), animated each tick.
     pub entry_mag: Vec<f32>,
+    /// Hovered left-wing browser slot (0..=2), or -1 when none.
+    pub browser_hover: i32,
+    /// Smooth Dock magnification weights for the left-wing browsers.
+    pub browser_mag: [f32; 3],
     pub drag: Option<Drag>,
     pub start_rect: RECT,
     pub search_rect: RECT,

@@ -798,6 +798,22 @@ fn point_in(rect: &RECT, x: i32, y: i32) -> bool {
     x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
 }
 
+/// Left-wing browser slot rectangle (shared by painting, hover and clicking).
+fn browser_slot_rect(wr: &RECT, sc: f64, idx: usize, count: usize) -> RECT {
+    let px = |v: i32| -> i32 { (v as f64 * sc).round() as i32 };
+    let slot_w = px(40);
+    let cy = (wr.top + wr.bottom) / 2;
+    let total_w = count as i32 * slot_w;
+    let x0 = wr.left + ((wr.right - wr.left) - total_w) / 2;
+    let x = x0 + slot_w * idx as i32;
+    RECT {
+        left: x,
+        top: cy - px(14),
+        right: x + slot_w,
+        bottom: cy + px(14),
+    }
+}
+
 fn hover_alpha(bar: &crate::state::Bar, target: Hover) -> f32 {
     if bar.hover == target {
         bar.anim_cur
@@ -2252,13 +2268,11 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             let cy = (wr.top + wr.bottom) / 2;
             let browsers = ensure_quick_browsers();
             let slot_w = px(40);
-            let gap_w = 0;
             let count = browsers.len().min(3);
-            let total_w = count as i32 * slot_w + (count as i32 - 1).max(0) * gap_w;
-            let mut x = wr.left + ((wr.right - wr.left) - total_w) / 2;
+            let mut x = wr.left + ((wr.right - wr.left) - count as i32 * slot_w) / 2;
             let icon_sz = px(24);
             let fg_hwnd = GetForegroundWindow();
-            for (bpath, ic_opt) in browsers.iter().take(3) {
+            for (bi, (bpath, ic_opt)) in browsers.iter().take(3).enumerate() {
                 let bname = std::path::Path::new(bpath)
                     .file_name()
                     .and_then(|s| s.to_str())
@@ -2292,15 +2306,25 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                     canvas.blend_round_rect(&sr, px(8), rgb(43, 46, 54), 0.55);
                 }
                 if let Some(ic) = ic_opt {
-                    let pixels = ic.bitmap(icon_sz);
-                    canvas.blend_icon(&pixels, icon_sz, (sr.left + sr.right - icon_sz) / 2, cy - icon_sz / 2);
+                    let w = bar.browser_mag.get(bi).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                    let mag = w * w * (3.0 - 2.0 * w);
+                    let (draw_sz, draw_y) = if mag > 0.001 {
+                        let s = (icon_sz as f32 + mag * px(11) as f32).round() as i32;
+                        let base_bottom = cy + icon_sz / 2;
+                        let y = (base_bottom - s - (mag * px(2) as f32).round() as i32).max(px(1));
+                        (s, y)
+                    } else {
+                        (icon_sz, cy - icon_sz / 2)
+                    };
+                    let pixels = ic.bitmap(draw_sz);
+                    canvas.blend_icon(&pixels, draw_sz, (sr.left + sr.right - draw_sz) / 2, draw_y);
                 }
                 if is_running {
                     let pill_w = if is_focused { px(16) } else { px(6) };
                     let pill_col = if is_focused { rgb(104, 232, 250) } else { rgb(106, 168, 255) };
                     paint_pill(&mut canvas, (sr.left + sr.right) / 2, pill_w, pill_col);
                 }
-                x += slot_w + gap_w;
+                x += slot_w;
             }
         } else {
             let alpha = hover_alpha(&bar, Hover::Widgets);
@@ -2925,13 +2949,15 @@ pub unsafe fn on_left_down(hwnd: HWND, st: &mut AppState, bar_index: usize, x: i
                 ScreenToClient(bar.hwnd, &mut pt);
                 let browsers = ensure_quick_browsers();
                 let count = browsers.len().min(3);
-                let slot_w = px(36);
-                let gap_w = px(2);
-                let total_w = count as i32 * slot_w + (count as i32 - 1).max(0) * gap_w;
-                let x0 = wr.left + ((wr.right - wr.left) - total_w) / 2;
-                let rel = pt.x - x0;
-                if rel >= 0 && count > 0 {
-                    let idx = ((rel / (slot_w + gap_w)) as usize).min(count - 1);
+                let mut hit_idx: Option<usize> = None;
+                for idx in 0..count {
+                    let r = browser_slot_rect(&wr, sc, idx, count);
+                    if pt.x >= r.left && pt.x < r.right {
+                        hit_idx = Some(idx);
+                        break;
+                    }
+                }
+                if let Some(idx) = hit_idx {
                     let bpath = &browsers[idx].0;
                     let bname = std::path::Path::new(bpath)
                         .file_name()
@@ -3047,6 +3073,28 @@ pub unsafe fn on_mouse_move(st: &mut AppState, bar_index: usize, x: i32, y: i32)
     if st.bars[bar_index].hover != target {
         st.bars[bar_index].hover = target;
         preview::hover_changed(st, bar_index, target);
+        changed = true;
+    }
+
+    // Left-wing browser slots share one hover target, so track the individual
+    // slot as well to drive per-icon Dock magnification.
+    let new_bh: i32 = if st.island_mode && matches!(target, Hover::Widgets) {
+        let bar = &st.bars[bar_index];
+        let count = ensure_quick_browsers().len().min(3);
+        let mut found = -1;
+        for idx in 0..count {
+            let r = browser_slot_rect(&bar.widgets_rect, bar.scale, idx, count);
+            if x >= r.left && x < r.right {
+                found = idx as i32;
+                break;
+            }
+        }
+        found
+    } else {
+        -1
+    };
+    if st.bars[bar_index].browser_hover != new_bh {
+        st.bars[bar_index].browser_hover = new_bh;
         changed = true;
     }
 
