@@ -1491,6 +1491,21 @@ pub unsafe fn show_bar_menu(bar_index: usize) -> bool {
         }
         MENU_REPLACE => {
             if crate::shell_replaced() {
+                // Only hand the desktop back when Explorer's taskbar actually
+                // exists; otherwise quitting would leave no taskbar at all.
+                let shell_present = !FindWindowW(
+                    wide("Shell_TrayWnd").as_ptr(),
+                    null_mut(),
+                )
+                .is_null();
+                if !shell_present {
+                    crate::diag::log_line(
+                        "bar",
+                        "Replace Windows taskbar ignored: Shell_TrayWnd not running",
+                    );
+                    return false;
+                }
+                crate::diag::log_line("bar", "Replace Windows taskbar: restoring shell");
                 crate::set_autostart(false);
                 crate::apply_replace(false);
                 PostQuitMessage(0);

@@ -422,10 +422,19 @@ pub unsafe fn harvest() -> Vec<TrayApp> {
 }
 
 /// Re-read the running tray apps, keeping icons cached across ticks. Returns
-/// true when the bar needs to be redrawn.
-pub unsafe fn refresh() -> bool {
+/// true when the bar needs to be redrawn. A failure in the registry or icon
+/// probing must never take the taskbar down with it.
+pub fn refresh() -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        refresh_inner()
+    }))
+    .unwrap_or(false)
+}
+
+unsafe fn refresh_inner() -> bool {
     let fresh = harvest();
-    with_state(|st| {
+    let names: Vec<String> = fresh.iter().map(|a| a.name.clone()).collect();
+    let changed = with_state(|st| {
         let same = st.tray_apps.len() == fresh.len()
             && st
                 .tray_apps
@@ -438,7 +447,11 @@ pub unsafe fn refresh() -> bool {
             st.tray_apps = fresh;
             true
         }
-    })
+    });
+    if changed {
+        crate::diag::log_line("tray_apps", &format!("apps: {}", names.join(", ")));
+    }
+    changed
 }
 
 struct FindCtx {
@@ -480,7 +493,13 @@ unsafe extern "system" fn find_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
 }
 
 /// Focus the app's existing window, or ask the tray app to show itself / start.
-pub unsafe fn open(exe: &str) {
+pub fn open(exe: &str) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        open_inner(exe)
+    }));
+}
+
+unsafe fn open_inner(exe: &str) {
     let mut ctx = FindCtx {
         target: exe.trim().to_ascii_lowercase(),
         found: null_mut(),
@@ -493,6 +512,10 @@ pub unsafe fn open(exe: &str) {
             ShowWindow(ctx.found, SW_SHOW);
         }
         SetForegroundWindow(ctx.found);
+        crate::diag::log_line(
+            "tray_apps",
+            &format!("focus {} hwnd={:?}", exe, ctx.found),
+        );
         return;
     }
     let wexe = wide(exe);
@@ -504,7 +527,14 @@ pub unsafe fn open(exe: &str) {
         null_mut(),
         SW_SHOWNORMAL,
     );
-    if r as isize <= 32 {
+    let result = r as isize;
+    if result <= 32 {
+        crate::diag::log_line(
+            "tray_apps",
+            &format!("launch {} via util fallback (ShellExecute={})", exe, result),
+        );
         crate::util::launch(exe);
+    } else {
+        crate::diag::log_line("tray_apps", &format!("launch {} ok", exe));
     }
 }

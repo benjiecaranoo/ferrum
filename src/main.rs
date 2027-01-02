@@ -15,6 +15,7 @@ mod bar;
 mod canvas;
 mod clip;
 mod desktop;
+mod diag;
 mod flyout;
 mod glyphs;
 mod icons;
@@ -244,33 +245,116 @@ unsafe fn spawn_watchdog(parent_pid: u32) {
     }
 }
 
-/// Watchdog mode: wait for the bar process to end, then restore the Windows
-/// taskbar unless a newer instance of the bar is already running.
-unsafe fn watchdog(parent_pid: u32) {
-    let parent = OpenProcess(
-        SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
-        0,
-        parent_pid,
-    );
-    if !parent.is_null() {
-        WaitForSingleObject(parent, INFINITE);
-        CloseHandle(parent);
+unsafe fn find_bar_window() -> HWND {
+    FindWindowW(wide("TaskbarRustWindow").as_ptr(), null_mut())
+}
+
+unsafe fn find_shell_window() -> HWND {
+    FindWindowW(wide("Shell_TrayWnd").as_ptr(), null_mut())
+}
+
+unsafe fn window_pid(hwnd: HWND) -> u32 {
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    pid
+}
+
+unsafe fn open_bar_process(pid: u32) -> HANDLE {
+    if pid == 0 {
+        return null_mut();
     }
-    if FindWindowW(wide("TaskbarRustWindow").as_ptr(), null_mut()).is_null() {
-        if !FindWindowW(wide("Shell_TrayWnd").as_ptr(), null_mut()).is_null() {
-            restore_shell();
-        } else {
-            // explorer.exe is not running with its own taskbar, so restoring
-            // it would leave the desktop black. Bring Ferrum back instead.
-            std::thread::sleep(std::time::Duration::from_millis(1500));
-            let bar = FindWindowW(wide("TaskbarRustWindow").as_ptr(), null_mut());
-            let shell = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null_mut());
-            if bar.is_null() && shell.is_null() {
-                if let Ok(exe) = std::env::current_exe() {
-                    let _ = std::process::Command::new(exe).spawn();
+    OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+}
+
+/// Watchdog mode: a single persistent supervisor for the shell. It waits on
+/// the bar process, re-attaches when the bar restarts itself, and brings
+/// Ferrum back whenever the taskbar disappears without a Windows shell
+/// taskbar to fall back to. It keeps retrying with a small backoff so even a
+/// crash loop cannot leave the desktop without a taskbar.
+unsafe fn watchdog(parent_pid: u32) {
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    // Only one watchdog per session; extra bars rely on this one.
+    let mx = CreateMutexW(
+        null_mut(),
+        FALSE,
+        wide("Local\\FerrumTaskbarWatchdog").as_ptr(),
+    );
+    if !mx.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
+        CloseHandle(mx);
+        return;
+    }
+    diag::log_line("watchdog", &format!("supervising bar pid {}", parent_pid));
+    let mut pid = parent_pid;
+    let mut failures = 0u32;
+    loop {
+        if pid != 0 {
+            let handle = open_bar_process(pid);
+            if !handle.is_null() {
+                let started = std::time::Instant::now();
+                WaitForSingleObject(handle, INFINITE);
+                CloseHandle(handle);
+                diag::log_line("watchdog", &format!("bar pid {} exited", pid));
+                if started.elapsed().as_secs() >= 5 {
+                    failures = 0;
                 }
             }
         }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        // A replacement bar (Restart Shell, manual launch) may already be up.
+        let bar = find_bar_window();
+        if !bar.is_null() {
+            let next = window_pid(bar);
+            if next != 0 {
+                if next != pid {
+                    diag::log_line("watchdog", &format!("watching bar pid {}", next));
+                }
+                pid = next;
+                continue;
+            }
+        }
+        if !find_shell_window().is_null() {
+            restore_shell();
+            diag::log_line("watchdog", "restored Windows taskbar; supervisor exiting");
+            break;
+        }
+        // Neither Ferrum nor the Windows taskbar is on screen. Respawn Ferrum.
+        if failures > 0 {
+            let wait = 400u64.saturating_mul(failures.min(6) as u64);
+            std::thread::sleep(std::time::Duration::from_millis(wait));
+            let bar = find_bar_window();
+            if !bar.is_null() {
+                let next = window_pid(bar);
+                if next != 0 {
+                    pid = next;
+                    continue;
+                }
+            }
+            if !find_shell_window().is_null() {
+                restore_shell();
+                diag::log_line(
+                    "watchdog",
+                    "restored Windows taskbar; supervisor exiting",
+                );
+                break;
+            }
+        }
+        let spawned = std::env::current_exe().ok().and_then(|exe| {
+            std::process::Command::new(exe)
+                .spawn()
+                .ok()
+                .map(|child| child.id())
+        });
+        match spawned {
+            Some(next) => {
+                diag::log_line("watchdog", &format!("respawned bar pid {}", next));
+                pid = next;
+            }
+            None => {
+                diag::log_line("watchdog", "failed to respawn bar");
+                pid = 0;
+            }
+        }
+        failures = failures.saturating_add(1);
     }
 }
 const TIMER_ANIMATE: usize = 1;
@@ -408,7 +492,24 @@ unsafe fn render_bars() {
     });
 }
 
+/// Panics must never unwind through the Win32 window-procedure boundary:
+/// that aborts the whole shell. Catch here so one failed interaction never
+/// takes the taskbar down.
 unsafe extern "system" fn bar_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        bar_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    })) {
+        Ok(result) => result,
+        Err(_) => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn bar_wnd_proc_inner(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -601,7 +702,13 @@ unsafe extern "system" fn bar_wnd_proc(
             render_bars();
             0
         }
+        WM_CLOSE => {
+            // The taskbar surface is not user-closable; ignore stray closes.
+            diag::log_line("bar", "ignored WM_CLOSE");
+            0
+        }
         WM_DESTROY => {
+            diag::log_line("bar", "WM_DESTROY");
             if HIDE_SHELL.load(Ordering::Relaxed) {
                 restore_shell();
             }
@@ -723,6 +830,20 @@ pub unsafe extern "system" fn flyout_wnd_proc(
 }
 
 unsafe extern "system" fn controller_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        controller_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    })) {
+        Ok(result) => result,
+        Err(_) => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn controller_wnd_proc_inner(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -855,7 +976,12 @@ unsafe extern "system" fn controller_wnd_proc(
             }
             0
         }
+        WM_CLOSE => {
+            diag::log_line("controller", "ignored WM_CLOSE");
+            0
+        }
         WM_DESTROY => {
+            diag::log_line("controller", "WM_DESTROY");
             uninstall_win_hooks();
             if HIDE_SHELL.load(Ordering::Relaxed) {
                 restore_shell();
@@ -1382,9 +1508,12 @@ fn reclaim_xaml_hosts() {
 
 fn main() {
     std::panic::set_hook(Box::new(|info| {
+        let msg = format!("{}", info);
         let p = std::env::temp_dir().join("ferrum-crash.log");
-        let _ = std::fs::write(&p, format!("{}\n", info));
+        let _ = std::fs::write(&p, format!("{}\n{}\n", diag::timestamp(), msg));
+        diag::log_line("panic", &msg.replace('\n', " | "));
     }));
+    diag::install();
     let args: Vec<String> = std::env::args().collect();
     if args.len() == 2 {
         match args[1].as_str() {
@@ -1424,6 +1553,8 @@ fn main() {
         }
     }
 
+    diag::log_line("main", &format!("bar starting {}", args.join(" ")));
+
     // Prevent duplicate instances when Winlogon restarts the shell or user relaunches.
     unsafe {
         let _single = windows_sys::Win32::System::Threading::CreateMutexW(
@@ -1432,6 +1563,7 @@ fn main() {
             wide("Local\\FerrumTaskbarSingleInstance").as_ptr(),
         );
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            diag::log_line("main", "another instance is already running; exiting");
             return;
         }
     }
@@ -1705,11 +1837,22 @@ fn main() {
         });
 
         let mut msg: MSG = std::mem::zeroed();
-        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+        let mut reason = "WM_QUIT";
+        loop {
+            let r = GetMessageW(&mut msg, null_mut(), 0, 0);
+            if r > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            } else if r == 0 {
+                break;
+            } else {
+                reason = "GetMessage error";
+                break;
+            }
         }
+        diag::log_line("main", &format!("message loop ended: {}", reason));
         winkey::uninstall();
         taskview::restore_all_desktops();
+        diag::log_line("main", "exit");
     }
 }

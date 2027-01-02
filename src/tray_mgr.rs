@@ -625,6 +625,15 @@ unsafe fn launch_sibling(name: &str) {
 }
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        wnd_proc_inner(hwnd, msg, wparam, lparam)
+    })) {
+        Ok(result) => result,
+        Err(_) => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_ERASEBKGND => 1,
         WM_PAINT => {
@@ -724,6 +733,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     let _ = std::process::Command::new("explorer.exe").spawn();
                 }
                 Hit::RestartShell => {
+                    crate::diag::log_line("tray_mgr", "Restart Shell clicked");
                     hide();
                     if let Ok(exe) = std::env::current_exe() {
                         let _ = std::process::Command::new(exe).spawn();
@@ -731,6 +741,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     PostQuitMessage(0);
                 }
                 Hit::ExitShell => {
+                    crate::diag::log_line("tray_mgr", "Exit Shell clicked");
                     hide();
                     PostQuitMessage(0);
                 }
