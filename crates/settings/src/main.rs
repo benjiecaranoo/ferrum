@@ -281,6 +281,40 @@ fn load_ferrum_settings() -> FerrumSettings {
     s
 }
 
+fn tray_tools_path() -> PathBuf {
+    let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
+    PathBuf::from(base).join("winrust-taskbar").join("tray_tools.txt")
+}
+
+fn tray_tools_enabled() -> Vec<String> {
+    if let Ok(text) = std::fs::read_to_string(tray_tools_path()) {
+        let mut out: Vec<String> = Vec::new();
+        for raw in text.trim().split(',') {
+            let id = raw.trim().to_ascii_lowercase();
+            if ["snip", "files", "tasks", "cleaner", "settings"].contains(&id.as_str())
+                && !out.contains(&id)
+            {
+                out.push(id);
+            }
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    vec!["snip", "files", "tasks", "cleaner", "settings"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+fn save_tray_tools(list: &[String]) {
+    let path = tray_tools_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&path, list.join(","));
+}
+
 unsafe fn save_ferrum_settings(s: &FerrumSettings) {
     let path = ferrum_settings_path();
     if let Some(parent) = path.parent() {
@@ -1321,6 +1355,8 @@ enum CardAction {
     ToggleDockMode,
     ToggleIslandMode,
     CycleRimPreset,
+    ToggleTrayTool(&'static str),
+    CycleTrayToolOrder,
     ToggleProxy,
     ToggleClock24h,
     ToggleClockSeconds,
@@ -1563,6 +1599,7 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
     let clip_h = clipboard_history_enabled();
     let adv_id = advertising_id_enabled();
     let fs = load_ferrum_settings();
+    let tray_tools = tray_tools_enabled();
 
     match page {
         Page::Home => vec![
@@ -1658,6 +1695,12 @@ unsafe fn build_cards(page: Page, info: &SysInfo) -> Vec<SettingCard> {
             SettingCard { glyph: "\u{E70F}", title: "Ferrum Notepad".to_string(), subtitle: "Fast dark Fluent text & code editor".to_string(), toggle: None, action: CardAction::LaunchTool("winrust-notepad.exe") },
             SettingCard { glyph: "\u{E8EF}", title: "Ferrum Calculator".to_string(), subtitle: "Flat dark Fluent standard & scientific calculator".to_string(), toggle: None, action: CardAction::LaunchTool("winrust-calc.exe") },
             SettingCard { glyph: "\u{E823}", title: "Ferrum Clock".to_string(), subtitle: "Live clock, countdown timer & lap stopwatch".to_string(), toggle: None, action: CardAction::LaunchTool("winrust-clock.exe") },
+            SettingCard { glyph: "\u{E8C6}", title: "Tray tool: Snip".to_string(), subtitle: "Show Snip in FERRUM TRAY Quick Tools row".to_string(), toggle: Some(tray_tools.iter().any(|t| t == "snip")), action: CardAction::ToggleTrayTool("snip") },
+            SettingCard { glyph: "\u{E8B7}", title: "Tray tool: Ferrum Files".to_string(), subtitle: "Show File Explorer in FERRUM TRAY Quick Tools row".to_string(), toggle: Some(tray_tools.iter().any(|t| t == "files")), action: CardAction::ToggleTrayTool("files") },
+            SettingCard { glyph: "\u{E9D9}", title: "Tray tool: Ferrum Tasks".to_string(), subtitle: "Show Task Manager in FERRUM TRAY Quick Tools row".to_string(), toggle: Some(tray_tools.iter().any(|t| t == "tasks")), action: CardAction::ToggleTrayTool("tasks") },
+            SettingCard { glyph: "\u{E74D}", title: "Tray tool: Ferrum Cleaner".to_string(), subtitle: "Show Disk Cleaner in FERRUM TRAY Quick Tools row".to_string(), toggle: Some(tray_tools.iter().any(|t| t == "cleaner")), action: CardAction::ToggleTrayTool("cleaner") },
+            SettingCard { glyph: "\u{E713}", title: "Tray tool: Settings".to_string(), subtitle: "Show Personalization settings in FERRUM TRAY Quick Tools row".to_string(), toggle: Some(tray_tools.iter().any(|t| t == "settings")), action: CardAction::ToggleTrayTool("settings") },
+            SettingCard { glyph: "\u{E8CB}", title: "Quick Tools order".to_string(), subtitle: format!("Current: {} (click to rotate order)", tray_tools.iter().map(|t| match t.as_str() { "snip" => "Snip", "files" => "Files", "tasks" => "Tasks", "cleaner" => "Cleaner", _ => "Settings" }).collect::<Vec<_>>().join(" \u{2192} ")), toggle: None, action: CardAction::CycleTrayToolOrder },
         ],
         Page::Network => vec![
             SettingCard { glyph: "\u{E774}", title: "Manual proxy server".to_string(), subtitle: "Toggle system WinINET proxy on or off immediately".to_string(), toggle: Some(proxy), action: CardAction::ToggleProxy },
@@ -3698,6 +3741,56 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                 fs.taskview = !fs.taskview;
                                 save_ferrum_settings(&fs);
                                 if fs.taskview { "Task View button shown" } else { "Task View button hidden" }
+                            }
+                            CardAction::ToggleTrayTool(id) => {
+                                let mut list = tray_tools_enabled();
+                                if let Some(pos) = list.iter().position(|t| t == id) {
+                                    if list.len() <= 1 {
+                                        "At least one Quick Tool stays enabled"
+                                    } else {
+                                        list.remove(pos);
+                                        save_tray_tools(&list);
+                                        match id {
+                                            "snip" => "Snip tool hidden",
+                                            "files" => "Files tool hidden",
+                                            "tasks" => "Tasks tool hidden",
+                                            "cleaner" => "Cleaner tool hidden",
+                                            _ => "Settings tool hidden",
+                                        }
+                                    }
+                                } else {
+                                    list.push(id.to_string());
+                                    save_tray_tools(&list);
+                                    match id {
+                                        "snip" => "Snip tool shown",
+                                        "files" => "Files tool shown",
+                                        "tasks" => "Tasks tool shown",
+                                        "cleaner" => "Cleaner tool shown",
+                                        _ => "Settings tool shown",
+                                    }
+                                }
+                            }
+                            CardAction::CycleTrayToolOrder => {
+                                let mut list = tray_tools_enabled();
+                                if list.len() > 1 {
+                                    list.rotate_left(1);
+                                    save_tray_tools(&list);
+                                    let names: Vec<&str> = list
+                                        .iter()
+                                        .map(|t| match t.as_str() {
+                                            "snip" => "Snip",
+                                            "files" => "Files",
+                                            "tasks" => "Tasks",
+                                            "cleaner" => "Cleaner",
+                                            _ => "Settings",
+                                        })
+                                        .collect();
+                                    STATE.with(|s| {
+                                        s.borrow_mut().status_note =
+                                            format!("Quick Tools order: {}", names.join(" \u{2192} "));
+                                    });
+                                }
+                                ""
                             }
                             CardAction::ToggleIslandMode => {
                                 let mut fs = load_ferrum_settings();
