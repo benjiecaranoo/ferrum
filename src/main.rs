@@ -278,6 +278,15 @@ const TIMER_REFRESH: usize = 2;
 /// immediately instead of waiting for the once-a-second refresh.
 const TIMER_AUDIO: usize = 3;
 
+/// Snap the animation timer to 33 ms right away on hover changes instead of
+/// waiting for the idle 120 ms tick.
+unsafe fn kick_anim_timer() {
+    let c = CONTROLLER_HWND.load(Ordering::Relaxed);
+    if c != 0 {
+        SetTimer(c as HWND, TIMER_ANIMATE, 33, None);
+    }
+}
+
 /// Counts refresh ticks so inline tray icons are re-harvested every other
 /// second rather than on every tick.
 static INLINE_TICK: AtomicU32 = AtomicU32::new(0);
@@ -314,6 +323,37 @@ fn animate(st: &mut AppState) -> bool {
         if b.anim_prev > 0.0 {
             b.anim_prev = (b.anim_prev - 0.2).max(0.0);
             changed = true;
+        }
+        // Dock magnification: each icon eases independently toward its target
+        // weight so moving across slots never snaps back to base size.
+        let n = b.entries.len();
+        if b.entry_mag.len() != n {
+            b.entry_mag.resize(n, 0.0);
+            changed = true;
+        }
+        let hovered = match b.hover {
+            Hover::Entry(k) => Some(k),
+            _ => None,
+        };
+        for i in 0..n {
+            let target = match hovered {
+                Some(k) => match i.abs_diff(k) {
+                    0 => 1.0,
+                    1 => 0.42,
+                    2 => 0.14,
+                    _ => 0.0,
+                },
+                None => 0.0,
+            };
+            let cur = b.entry_mag[i];
+            let diff = target - cur;
+            if diff.abs() > 0.0005 {
+                b.entry_mag[i] = cur + diff * 0.36;
+                changed = true;
+            } else if cur != target {
+                b.entry_mag[i] = target;
+                changed = true;
+            }
         }
     }
     let mask = (st.flyout.visible as u32)
@@ -352,11 +392,17 @@ unsafe extern "system" fn bar_wnd_proc(
             // Hover changes drive the 33 ms animation timer; a plain pointer
             // move inside the same hit target needs no repaint at all.
             let changed = with_state(|st| {
-                st.bar_index_of(hwnd)
+                let changed = st
+                    .bar_index_of(hwnd)
                     .map(|i| bar::on_mouse_move(st, i, x, y))
-                    .unwrap_or(false)
+                    .unwrap_or(false);
+                if changed {
+                    animate(st);
+                }
+                changed
             });
             if changed {
+                kick_anim_timer();
                 render_bars();
             }
             request_mouse_leave(hwnd);
@@ -364,7 +410,8 @@ unsafe extern "system" fn bar_wnd_proc(
         }
         WM_MOUSELEAVE => {
             let changed = with_state(|st| {
-                st.bar_index_of(hwnd)
+                let changed = st
+                    .bar_index_of(hwnd)
                     .map(|i| {
                         if st.bars[i].hover != Hover::None {
                             st.bars[i].hover = Hover::None;
@@ -374,9 +421,14 @@ unsafe extern "system" fn bar_wnd_proc(
                             false
                         }
                     })
-                    .unwrap_or(false)
+                    .unwrap_or(false);
+                if changed {
+                    animate(st);
+                }
+                changed
             });
             if changed {
+                kick_anim_timer();
                 render_bars();
             }
             0
@@ -1387,6 +1439,7 @@ fn main() {
             null_mut(),
         );
         if !controller.is_null() {
+            CONTROLLER_HWND.store(controller as usize, Ordering::Relaxed);
             let _ = windows_sys::Win32::System::DataExchange::AddClipboardFormatListener(controller);
         }
 
@@ -1480,6 +1533,7 @@ fn main() {
                     hover_prev: Hover::None,
                     anim_cur: 0.0,
                     anim_prev: 0.0,
+                    entry_mag: Vec::new(),
                     drag: None,
                     start_rect: std::mem::zeroed(),
                     search_rect: std::mem::zeroed(),

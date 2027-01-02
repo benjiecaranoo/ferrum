@@ -1946,28 +1946,10 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         };
         let alpha = hover_alpha(&bar, Hover::Entry(i));
         let pressed = matches!(bar.drag, Some(d) if d.kind == DragKind::Entry && d.to == i);
-        // macOS Dock style magnification: the hovered app grows and lifts while
-        // its immediate neighbours rise a little with a smooth falloff.
+        // macOS Dock style magnification: each icon eases toward its own
+        // weight in animate(), so crossing slots glides without snapping.
         let mag = if island_mode && !menubar_mode {
-            let falloff = |d: usize| -> f32 {
-                match d {
-                    1 => 0.45,
-                    2 => 0.16,
-                    _ => 0.0,
-                }
-            };
-            let mut w = alpha;
-            if let Hover::Entry(k) = bar.hover {
-                if k != i {
-                    w = w.max(bar.anim_cur * falloff(i.abs_diff(k)));
-                }
-            }
-            if let Hover::Entry(k) = bar.hover_prev {
-                if k != i {
-                    w = w.max(bar.anim_prev * falloff(i.abs_diff(k)));
-                }
-            }
-            let w = w.clamp(0.0, 1.0);
+            let w = bar.entry_mag.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
             w * w * (3.0 - 2.0 * w)
         } else {
             0.0
@@ -2016,7 +1998,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         } else if pressed {
             px(22)
         } else if mag > 0.001 {
-            (px(24) as f32 + mag * px(12) as f32).round() as i32
+            (px(24) as f32 + mag * px(11) as f32).round() as i32
         } else {
             px(24)
         };
