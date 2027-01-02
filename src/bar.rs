@@ -14,7 +14,7 @@ use crate::preview;
 use crate::state::{AppState, Drag, DragKind, Hover};
 use crate::util::*;
 
-pub const BAR_HEIGHT: i32 = 56;
+pub const BAR_HEIGHT: i32 = 87;
 const START_BUTTON: i32 = 44;
 const SEARCH_BUTTON: i32 = 44;
 const SEARCH_BOX_WIDTH: i32 = 220;
@@ -30,6 +30,12 @@ const QUICK_SETTINGS: i32 = 56;
 const QUICK_GAP: i32 = 14;
 const CLOCK_WIDTH: i32 = 78;
 const SHOW_DESKTOP: i32 = 6;
+const ISLAND_RIGHT_W: i32 = 532;
+const ISLAND_FOCUS_W: i32 = 118;
+const ISLAND_CHEVRON: i32 = 56;
+const ISLAND_QUICK_W: i32 = 96;
+const ISLAND_BELL_W: i32 = 46;
+const ISLAND_CLOCK_W: i32 = 110;
 
 const HIDE_DELAY_MS: u64 = 350;
 const SLIDE_STEP: f32 = 0.14;
@@ -467,21 +473,23 @@ pub fn layout(
         let div_gap = px(10);
         let edge = px(9);
         let left_w = if show_widgets { px(138) } else { 0 };
-        let focus_w = px(78);
+        let focus_w = px(ISLAND_FOCUS_W);
         let compact_search_w = if search_w > 0 { px(38) } else { 0 };
-        let compact_clock_w = px(72);
+        let compact_clock_w = px(ISLAND_CLOCK_W);
         let compact_group_w = px(START_BUTTON)
             + compact_search_w
             + bar.entries.len() as i32 * px(ENTRY_WIDTH);
         let center_w = pad_x * 2 + compact_group_w + div_gap;
-        let notif_w = px(30);
-        let chip_sep_gap = px(18);
-        let compact_tray_w = chev_w
-            + inline_n as i32 * inline_w
-            + quick_w
-            + notif_w
-            + compact_clock_w;
-        let right_w = px(10) * 2 + focus_w + chip_sep_gap + compact_tray_w;
+        let rw_chev_w = px(ISLAND_CHEVRON);
+        let rw_notif_w = px(ISLAND_BELL_W);
+        let rw_quick_w = px(ISLAND_QUICK_W)
+            + if crate::quick::has_battery() { px(28) } else { 0 };
+        let rw_focus_pad = px(22);
+        let rw_focus_gap = px(20);
+        let rw_clock_pad = px(24);
+        let rw_bell_gap = px(6);
+        let rw_right_margin = px(7);
+        let right_w = px(ISLAND_RIGHT_W);
 
         // Left wing: compact browser pill
         if show_widgets {
@@ -516,24 +524,48 @@ pub fn layout(
             cx += px(ENTRY_WIDTH);
         }
 
-        // Right wing: [25:00 Focus] | [Chevron | Inline Tray | Network & Volume | Bell | Clock]
-        let rx0 = width - edge - right_w;
-        let mut rx = rx0 + px(10);
+        // Right wing: [25:00 Focus] | [Chevron]   [Network & Volume | Bell | Clock]
+        // The tray icons and clock hug the right edge of the wing while the
+        // chevron sits left of the flexible gap, centred under FERRUM TRAY.
+        let rx0 = width - rw_right_margin - right_w;
+        let mut rx = rx0 + rw_focus_pad;
         bar.focus_rect = RECT { left: rx, top: 0, right: rx + focus_w, bottom: height };
-        rx += focus_w + chip_sep_gap;
+        rx += focus_w + rw_focus_gap;
         bar.desktop_rect = empty;
-        bar.chevron_rect = RECT { left: rx, top: 0, right: rx + chev_w, bottom: height };
-        rx += chev_w;
+        bar.chevron_rect = RECT { left: rx, top: 0, right: rx + rw_chev_w, bottom: height };
+
+        let clock_right = rx0 + right_w - rw_clock_pad;
+        bar.clock_rect = RECT {
+            left: clock_right - compact_clock_w,
+            top: 0,
+            right: clock_right,
+            bottom: height,
+        };
+        let bell_right = bar.clock_rect.left - rw_bell_gap;
+        bar.bell_rect = RECT {
+            left: bell_right - rw_notif_w,
+            top: 0,
+            right: bell_right,
+            bottom: height,
+        };
+        bar.quick_rect = RECT {
+            left: bar.bell_rect.left - rw_quick_w,
+            top: 0,
+            right: bar.bell_rect.left,
+            bottom: height,
+        };
         bar.inline_rects.clear();
-        for _ in 0..inline_n {
-            bar.inline_rects.push(RECT { left: rx, top: 0, right: rx + inline_w, bottom: height });
-            rx += inline_w;
+        let inline_start =
+            (bar.quick_rect.left - inline_n as i32 * inline_w).max(bar.chevron_rect.right);
+        for i in 0..inline_n {
+            let left = inline_start + i as i32 * inline_w;
+            bar.inline_rects.push(RECT {
+                left,
+                top: 0,
+                right: (left + inline_w).min(bar.quick_rect.left),
+                bottom: height,
+            });
         }
-        bar.quick_rect = RECT { left: rx, top: 0, right: rx + quick_w, bottom: height };
-        rx += quick_w;
-        bar.bell_rect = RECT { left: rx, top: 0, right: rx + notif_w, bottom: height };
-        rx += notif_w;
-        bar.clock_rect = RECT { left: rx, top: 0, right: rx + compact_clock_w, bottom: height };
 
         return RECT { left: cx0, top: px(2), right: cx0 + center_w, bottom: height - px(4) };
     }
@@ -1723,14 +1755,14 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     let right_island = if island_mode {
         let b = &st.bars[index];
         let left_edge = if b.focus_rect.right > b.focus_rect.left {
-            b.focus_rect.left - px(10)
+            b.focus_rect.left - px(22)
         } else {
-            b.chevron_rect.left - px(12)
+            b.chevron_rect.left - px(22)
         };
         RECT {
             left: left_edge,
             top: px(2),
-            right: (b.clock_rect.right + px(12)).min(width - px(4)),
+            right: (b.clock_rect.right + px(24)).min(width - px(4)),
             bottom: height - px(4),
         }
     } else {
@@ -1741,7 +1773,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         // charcoal glass, soft 8px corners, and a subtle white specular rim that
         // brightens on hover. No navy sheen, tinted rim, or coloured halo.
         let bg_col = rgb(24, 27, 34);
-        let rad = px(8);
+        let rad = px(12);
         let cur_hov = st.bars[index].hover;
         let left_hov = matches!(cur_hov, Hover::Widgets);
         let center_hov = matches!(cur_hov, Hover::Start | Hover::Search | Hover::TaskView | Hover::Entry(_));
@@ -1830,7 +1862,11 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
 
     // Hover and focus highlights: sleek flat rounded pills (6 px radius)
     // with balanced 5 px top/bottom breathing room.
-    let box_h = (height - px(10)).max(px(8));
+    let box_h = if island_mode {
+        px(56)
+    } else {
+        (height - px(10)).max(px(8))
+    };
     let tile_rad = if island_mode { px(8) } else { px(6) };
     let tile = |rect: &RECT, want_w: i32| -> RECT {
         let max_w = (rect.right - rect.left).max(px(8));
@@ -1872,13 +1908,40 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         }
     };
 
+    // Right-wing controls (chevron, quick settings, bell, clock) use the
+    // taller 56 px rounded-square hit tile from the mockup.
+    let rw_box_h = px(56);
+    let paint_rw_tile = |canvas: &mut Canvas, rect: &RECT, want_w: i32, strength: f32| {
+        if strength <= 0.001 {
+            return;
+        }
+        let max_w = (rect.right - rect.left).max(px(8));
+        let box_w = want_w.min(max_w).max(px(8));
+        let cx = (rect.left + rect.right) / 2;
+        let cy = (rect.top + rect.bottom) / 2;
+        let r = RECT {
+            left: cx - box_w / 2,
+            top: cy - rw_box_h / 2,
+            right: cx - box_w / 2 + box_w,
+            bottom: cy - rw_box_h / 2 + rw_box_h,
+        };
+        let fill_a = (strength * 1.45).clamp(0.0, 0.20);
+        canvas.blend_round_rect(&r, px(12), rgb(255, 255, 255), fill_a);
+        canvas.stroke_round_rect_aa(
+            &r,
+            px(12),
+            rgb(255, 255, 255),
+            (strength * 2.6).clamp(0.0, 0.45),
+        );
+    };
+
     // Buttons whose panel is open keep a lifted glass tile plus a crisp
     // anti-aliased accent pill at the bottom.
     let start_open = st.start.visible;
     let search_open = st.search.visible;
     let taskview_open = st.taskview.visible;
     let widgets_open = st.widgets.visible;
-    let tray_open = st.tray.visible;
+    let tray_open = st.tray.visible || crate::tray_mgr::is_visible();
     let quick_open = st.quick.visible;
     let flyout_open = st.flyout.visible;
     let bell_flyout_open = flyout_open && st.flyout.opened_from_bell;
@@ -1995,7 +2058,14 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         // only in the running pill underneath.
         if entry.focused && !menubar_mode {
             let focus_a = if th.light { 0.085 } else { 0.12 };
-            let r = if island_mode || dock_mode {
+            let r = if island_mode {
+                RECT {
+                    left: rect.left + px(2),
+                    top: height / 2 - px(24),
+                    right: rect.right - px(2),
+                    bottom: height / 2 + px(24),
+                }
+            } else if dock_mode {
                 RECT {
                     left: rect.left + px(3),
                     top: dock_pill.top + px(4),
@@ -2418,26 +2488,26 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         };
         let label = format!("{:02}:{:02}", rem_secs / 60, rem_secs % 60);
         let pill = RECT {
-            left: bar.focus_rect.left + px(3),
-            top: height / 2 - px(14),
-            right: bar.focus_rect.right - px(3),
-            bottom: height / 2 + px(14),
+            left: bar.focus_rect.left,
+            top: height / 2 - px(23),
+            right: bar.focus_rect.right,
+            bottom: height / 2 + px(23),
         };
         let hov = hover_alpha(&bar, Hover::Focus);
         canvas.blend_round_rect(
             &pill,
-            px(8),
-            if running { rgb(43, 62, 92) } else { rgb(43, 46, 54) },
-            if running { 1.0 } else { 0.86 + hov * 0.14 },
+            px(11),
+            if running { rgb(43, 62, 92) } else { rgb(44, 56, 72) },
+            if running { 1.0 } else { 0.90 + hov * 0.10 },
         );
         canvas.stroke_round_rect_aa(
             &pill,
-            px(8),
+            px(11),
             if running { rgb(104, 232, 250) } else { rgb(255, 255, 255) },
-            if running { 0.72 } else { 0.18 + hov * 0.26 },
+            if running { 0.72 } else { 0.20 + hov * 0.26 },
         );
         let f_tm = CreateFontW(
-            -(11 * dpi as i32 / 72),
+            -(17 * dpi as i32 / 72),
             0,
             0,
             0,
@@ -2452,20 +2522,40 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
             wide("Segoe Fluent Icons").as_ptr(),
         );
-        let mut ir = RECT { left: pill.left + px(8), top: pill.top, right: pill.left + px(22), bottom: pill.bottom };
-        draw_text(dc, "\u{E916}", &mut ir, f_tm, if running { rgb(104, 232, 250) } else { rgb(164, 174, 192) }, false);
+        let f_tm_text = CreateFontW(
+            -(17 * dpi as i32 / 72),
+            0,
+            0,
+            0,
+            600,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET as u32,
+            OUT_DEFAULT_PRECIS as u32,
+            CLIP_DEFAULT_PRECIS as u32,
+            6,
+            DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
+            wide("Segoe UI Variable Text").as_ptr(),
+        );
+        let mut ir = RECT { left: pill.left + px(11), top: pill.top, right: pill.left + px(35), bottom: pill.bottom };
+        let ibuf = wide("\u{E916}");
+        let old_if = SelectObject(dc, f_tm as HGDIOBJ);
+        SetTextColor(dc, if running { rgb(104, 232, 250) } else { rgb(164, 174, 192) });
+        SetBkMode(dc, TRANSPARENT as i32);
+        DrawTextW(dc, ibuf.as_ptr(), ibuf.len() as i32 - 1, &mut ir, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+        SelectObject(dc, old_if);
         DeleteObject(f_tm as HGDIOBJ);
-        let mut fr = RECT { left: pill.left + px(24), top: pill.top, right: pill.right - px(6), bottom: pill.bottom };
-        let old_f = SelectObject(dc, font_semi as HGDIOBJ);
+        let mut fr = RECT { left: pill.left + px(46), top: pill.top, right: pill.right - px(8), bottom: pill.bottom };
+        let old_f = SelectObject(dc, f_tm_text as HGDIOBJ);
         SetTextColor(dc, if running { rgb(104, 232, 250) } else { rgb(226, 232, 240) });
         SetBkMode(dc, TRANSPARENT as i32);
         let wf = wide(&label);
         DrawTextW(dc, wf.as_ptr(), wf.len() as i32 - 1, &mut fr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
         SelectObject(dc, old_f);
+        DeleteObject(f_tm_text as HGDIOBJ);
 
-        // Thin vertical separator between the Focus chip and the tray icons.
-        let sep_x = bar.focus_rect.right + px(9);
-        canvas.blend_vline(sep_x, px(12), height - px(12), rgb(255, 255, 255), 0.14);
+
 
         // Drop Shelf toggle button (bar.desktop_rect)
         let dr = bar.desktop_rect;
@@ -2487,15 +2577,45 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     if bar.chevron_rect.right > bar.chevron_rect.left {
         let alpha = hover_alpha(&bar, Hover::Chevron);
         let a = hover_mix(alpha, tray_open);
-        paint_tile(&mut canvas, &bar.chevron_rect, px(30), a);
+        let cx = (bar.chevron_rect.left + bar.chevron_rect.right) / 2;
+        if tray_open {
+            let btn = RECT {
+                left: bar.chevron_rect.left,
+                top: height / 2 - px(27),
+                right: bar.chevron_rect.right,
+                bottom: height / 2 + px(28),
+            };
+            let glow = RECT {
+                left: btn.left - px(4),
+                top: btn.top - px(4),
+                right: btn.right + px(4),
+                bottom: btn.bottom + px(4),
+            };
+            canvas.blend_round_rect(&glow, px(16), rgb(98, 206, 224), 0.18);
+            canvas.blend_round_rect(&btn, px(12), rgb(35, 76, 92), 0.95);
+            canvas.stroke_round_rect_aa(&btn, px(12), rgb(100, 206, 224), 1.0);
+            canvas.stroke_round_rect_aa(&btn, px(12), rgb(100, 206, 224), 1.0);
+        } else {
+            paint_rw_tile(
+                &mut canvas,
+                &bar.chevron_rect,
+                bar.chevron_rect.right - bar.chevron_rect.left,
+                a,
+            );
+        }
         glyphs::paint(
             &mut canvas,
             glyphs::CHEVRON,
-            (bar.chevron_rect.left + bar.chevron_rect.right) / 2,
+            cx,
             height / 2,
-            px(16),
+            px(26),
             th.text,
         );
+
+        // Thin vertical separator between the chevron and the tray cluster.
+        let sep_x = bar.chevron_rect.right + px(18);
+        canvas.blend_vline(sep_x, height / 2 - px(20), height / 2 + px(22), rgb(255, 255, 255), 0.08);
+        canvas.blend_vline(sep_x + px(1), height / 2 - px(20), height / 2 + px(22), rgb(255, 255, 255), 0.15);
     }
 
     // Quick settings: network and volume in one hoverable group, as on Windows 11.
@@ -2503,19 +2623,35 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
         let has_bat = st.quick.battery_percent >= 0;
         let alpha = hover_alpha(&bar, Hover::Quick);
         let a = hover_mix(alpha, quick_open);
-        let tile_w = (bar.quick_rect.right - bar.quick_rect.left) - px(4);
-        paint_tile(&mut canvas, &bar.quick_rect, tile_w, a);
+        if island_mode {
+            let tile_w = bar.quick_rect.right - bar.quick_rect.left;
+            paint_rw_tile(&mut canvas, &bar.quick_rect, tile_w, a);
+        } else {
+            let tile_w = (bar.quick_rect.right - bar.quick_rect.left) - px(4);
+            paint_tile(&mut canvas, &bar.quick_rect, tile_w, a);
+        }
         let cx = (bar.quick_rect.left + bar.quick_rect.right) / 2;
         let gap = px(QUICK_GAP);
-        let net_x = if has_bat { cx - gap - px(10) } else { cx - gap };
-        let vol_x = if has_bat { cx - px(2) } else { cx + gap };
+        let (net_x, vol_x, bat_bx) = if island_mode {
+            (
+                bar.quick_rect.left + px(24),
+                bar.quick_rect.left + px(71),
+                bar.quick_rect.left + px(92),
+            )
+        } else {
+            (
+                if has_bat { cx - gap - px(10) } else { cx - gap },
+                if has_bat { cx - px(2) } else { cx + gap },
+                cx + px(12),
+            )
+        };
         if st.wifi {
             glyphs::paint(
                 &mut canvas,
                 glyphs::WIFI,
                 net_x,
                 height / 2,
-                px(17),
+                px(if island_mode { 26 } else { 17 }),
                 th.text,
             );
         } else {
@@ -2524,7 +2660,7 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
                 glyphs::ETHERNET,
                 net_x,
                 height / 2,
-                px(16),
+                px(if island_mode { 26 } else { 16 }),
                 th.text,
             );
         }
@@ -2538,12 +2674,12 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
             vol_glyph,
             vol_x,
             height / 2,
-            px(16),
+            px(if island_mode { 26 } else { 16 }),
             th.text,
         );
         if has_bat {
             // Compact Windows 11 battery outline + live charge level.
-            let bx = cx + px(12);
+            let bx = bat_bx;
             let by = height / 2;
             let body = RECT {
                 left: bx,
@@ -2582,17 +2718,34 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     let unread: usize = st.flyout.groups.iter().map(|g| g.items.len()).sum();
     if bar.bell_rect.right > bar.bell_rect.left {
         let alpha = hover_alpha(&bar, Hover::Bell);
-        paint_tile(&mut canvas, &bar.bell_rect, px(28), hover_mix(alpha, bell_flyout_open));
+        let a = hover_mix(alpha, bell_flyout_open);
+        if island_mode {
+            paint_rw_tile(
+                &mut canvas,
+                &bar.bell_rect,
+                bar.bell_rect.right - bar.bell_rect.left,
+                a,
+            );
+        } else {
+            paint_tile(&mut canvas, &bar.bell_rect, px(28), a);
+        }
         let cx = (bar.bell_rect.left + bar.bell_rect.right) / 2;
-        glyphs::paint(&mut canvas, glyphs::BELL, cx, height / 2, px(16), th.text);
+        glyphs::paint(
+            &mut canvas,
+            glyphs::BELL,
+            cx,
+            height / 2,
+            px(if island_mode { 24 } else { 16 }),
+            th.text,
+        );
         // Bright cyan status dot only when there are unread notifications.
         if unread > 0 {
             glyphs::paint(
                 &mut canvas,
                 glyphs::DOT,
-                cx + px(6),
-                height / 2 - px(7),
-                px(6),
+                cx + px(if island_mode { 9 } else { 6 }),
+                height / 2 - px(if island_mode { 11 } else { 7 }),
+                px(if island_mode { 8 } else { 6 }),
                 rgb(56, 189, 248),
             );
         }
@@ -2602,32 +2755,90 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     {
         let alpha = hover_alpha(&bar, Hover::Clock);
         let a = hover_mix(alpha, clock_flyout_open);
-        paint_tile(
-            &mut canvas,
-            &bar.clock_rect,
-            (bar.clock_rect.right - bar.clock_rect.left) - px(8),
-            a,
-        );
+        if island_mode {
+            let tile_w = (bar.clock_rect.right - bar.clock_rect.left) - px(4);
+            let tile_h = px(58);
+            let max_w = (bar.clock_rect.right - bar.clock_rect.left).max(px(8));
+            let box_w = tile_w.min(max_w).max(px(8));
+            let cx = (bar.clock_rect.left + bar.clock_rect.right) / 2;
+            let cy = (bar.clock_rect.top + bar.clock_rect.bottom) / 2;
+            let r = RECT {
+                left: cx - box_w / 2,
+                top: cy - tile_h / 2,
+                right: cx - box_w / 2 + box_w,
+                bottom: cy - tile_h / 2 + tile_h,
+            };
+            if a > 0.001 {
+                canvas.blend_round_rect(&r, px(12), rgb(255, 255, 255), (a * 1.45).clamp(0.0, 0.20));
+                canvas.stroke_round_rect_aa(
+                    &r,
+                    px(12),
+                    rgb(255, 255, 255),
+                    (a * 2.6).clamp(0.0, 0.45),
+                );
+            }
+        } else {
+            paint_tile(
+                &mut canvas,
+                &bar.clock_rect,
+                (bar.clock_rect.right - bar.clock_rect.left) - px(8),
+                a,
+            );
+        }
         let mut now: SYSTEMTIME = std::mem::zeroed();
         GetLocalTime(&mut now);
         let clock = format_local_time(&now);
         let date = format_local_date(&now);
         let right = bar.clock_rect.right - px(8);
         if island_mode {
+            let font_clock = CreateFontW(
+                -(17 * dpi as i32 / 72),
+                0,
+                0,
+                0,
+                700,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                OUT_DEFAULT_PRECIS as u32,
+                CLIP_DEFAULT_PRECIS as u32,
+                6,
+                DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
+                wide("Segoe UI Variable Display").as_ptr(),
+            );
+            let font_date = CreateFontW(
+                -(14 * dpi as i32 / 72),
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                OUT_DEFAULT_PRECIS as u32,
+                CLIP_DEFAULT_PRECIS as u32,
+                6,
+                DEFAULT_PITCH as u32 | FF_DONTCARE as u32,
+                wide("Segoe UI Variable Text").as_ptr(),
+            );
             let mut r1 = RECT {
                 left: bar.clock_rect.left + px(2),
-                top: px(9),
+                top: px(15),
                 right,
-                bottom: px(28),
+                bottom: px(43),
             };
-            draw_text(dc, &clock, &mut r1, font_semi, th.text, true);
+            draw_text(dc, &clock, &mut r1, font_clock, th.text, true);
             let mut r2 = RECT {
                 left: bar.clock_rect.left + px(2),
-                top: px(27),
+                top: px(45),
                 right,
-                bottom: px(45),
+                bottom: px(72),
             };
-            draw_text(dc, &date, &mut r2, font_sm, th.text_dim, true);
+            draw_text(dc, &date, &mut r2, font_date, th.text_dim, true);
+            DeleteObject(font_clock as HGDIOBJ);
+            DeleteObject(font_date as HGDIOBJ);
         } else {
             let mut r1 = RECT {
                 left: bar.clock_rect.left,

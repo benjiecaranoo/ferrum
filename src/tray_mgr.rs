@@ -1,6 +1,6 @@
 //! Ferrum Tray flyout (anchored above the taskbar `^` chevron).
 //!
-//! Obsidian rounded panel with a "FERRUM TRAY" header, a 5x2 tile grid of
+//! Obsidian rounded panel with a monitor-icon header, a 5x2 tile grid of
 //! running tray apps and open windows, a row of Quick Tools tiles, and three
 //! icon-only shell actions (Explorer, Restart, Exit).
 
@@ -24,19 +24,18 @@ use crate::state::with_state;
 use crate::util::{rgb, wide, CLOSE_RED};
 
 const MGR_W: i32 = 386;
-const MGR_H: i32 = 417;
+const MGR_H: i32 = 394;
 const PAD: i32 = 27;
 const TILE: i32 = 56;
 const TILE_GAP: i32 = 13;
 const COLS: usize = 5;
 const GRID_SLOTS: usize = 10;
-const HDR_TILE: i32 = 51;
-const DIV1_Y: i32 = 95;
-const GRID_Y: i32 = 111;
-const DIV2_Y: i32 = 251;
-const TOOLS_Y: i32 = 265;
-const DIV3_Y: i32 = 335;
-const ACTIONS_Y: i32 = 350;
+const DIV1_Y: i32 = 72;
+const GRID_Y: i32 = 88;
+const DIV2_Y: i32 = 228;
+const TOOLS_Y: i32 = 242;
+const DIV3_Y: i32 = 312;
+const ACTIONS_Y: i32 = 327;
 const BTN_H: i32 = 42;
 const BTN_GAP: i32 = 13;
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -61,7 +60,6 @@ struct TileData {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Hit {
     None,
-    ClosePanel,
     Tile(usize),
     Tool(usize),
     StartExplorer,
@@ -97,7 +95,6 @@ fn pt_in(r: &RECT, x: i32, y: i32) -> bool {
 }
 
 struct MgrLayout {
-    close_btn: RECT,
     tiles: Vec<RECT>,
     tool_rows: Vec<RECT>,
     explorer_btn: RECT,
@@ -106,12 +103,6 @@ struct MgrLayout {
 }
 
 fn compute_layout() -> MgrLayout {
-    let close_btn = RECT {
-        left: MGR_W - PAD - 42,
-        top: 31,
-        right: MGR_W - PAD,
-        bottom: 73,
-    };
     let mut tiles = Vec::with_capacity(GRID_SLOTS);
     for row in 0..(GRID_SLOTS / COLS) {
         for col in 0..COLS {
@@ -156,7 +147,6 @@ fn compute_layout() -> MgrLayout {
     };
 
     MgrLayout {
-        close_btn,
         tiles,
         tool_rows,
         explorer_btn,
@@ -332,7 +322,7 @@ pub unsafe fn show_at(chevron_cx: i32, anchor_top: i32, work: RECT) {
     });
 
     let x = (chevron_cx - MGR_W / 2).clamp(work.left + 8, (work.right - MGR_W - 8).max(work.left + 8));
-    let y = (anchor_top - MGR_H - 10).max(work.top + 8);
+    let y = (anchor_top - MGR_H - 20).max(work.top + 8);
     KillTimer(hwnd, TIMER_RIGHT_POPUP);
     WATCH_POPUP.store(0, Ordering::SeqCst);
     SUPPRESS_DEACTIVATE.store(false, Ordering::SeqCst);
@@ -365,97 +355,36 @@ unsafe fn paint(hwnd: HWND) {
     let tile_bg = rgb(35, 50, 70);
     let tile_bg_empty = rgb(29, 42, 59);
     let tile_hov = rgb(47, 65, 90);
-    let text_pri = rgb(248, 250, 252);
     let text_sec = rgb(184, 198, 216);
     let accent = rgb(56, 189, 248);
     let accent_soft = rgb(125, 211, 252);
-    let emerald = rgb(72, 205, 155);
     let border_col = rgb(150, 174, 196);
     let danger = rgb(248, 113, 113);
 
     canvas.blend_round_rect(&full, 8, bg, 1.0);
 
     let f_title = make_font(20, 700, "Segoe UI Variable Display");
-    let f_status = make_font(15, 500, "Segoe UI Variable Text");
     let f_ic = make_font(28, 400, "Segoe Fluent Icons");
     let f_tool = make_font(27, 400, "Segoe Fluent Icons");
     let f_btn = make_font(20, 400, "Segoe Fluent Icons");
-    let f_x = make_font(13, 400, "Segoe Fluent Icons");
 
     MGR.with(|m| {
         let m = m.borrow();
         let lay = compute_layout();
 
-        // ---- Header: monitor tile, title, green Active status, close button
-        let ic_bg = RECT {
-            left: PAD,
-            top: 27,
-            right: PAD + HDR_TILE,
-            bottom: 27 + HDR_TILE,
+        // ---- Header: monitor icon only
+        let ic_rect = RECT {
+            left: 17,
+            top: 16,
+            right: 68,
+            bottom: 67,
         };
-        canvas.blend_round_rect(&ic_bg, 14, accent, 0.16);
-        canvas.stroke_round_rect_aa(&ic_bg, 14, accent, 0.55);
         draw_txt(
             dc,
             "\u{E7F4}",
-            &ic_bg,
+            &ic_rect,
             f_ic,
             accent_soft,
-            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
-        );
-
-        draw_txt(
-            dc,
-            "FERRUM TRAY",
-            &RECT {
-                left: PAD + HDR_TILE + 19,
-                top: 25,
-                right: MGR_W - PAD - 56,
-                bottom: 55,
-            },
-            f_title,
-            text_pri,
-            DT_SINGLELINE | DT_VCENTER | DT_LEFT,
-        );
-
-        let dot = RECT {
-            left: PAD + HDR_TILE + 18,
-            top: 60,
-            right: PAD + HDR_TILE + 30,
-            bottom: 72,
-        };
-        canvas.blend_round_rect(&dot, 6, emerald, 1.0);
-        draw_txt(
-            dc,
-            "Active",
-            &RECT {
-                left: PAD + HDR_TILE + 38,
-                top: 54,
-                right: PAD + HDR_TILE + 150,
-                bottom: 80,
-            },
-            f_status,
-            emerald,
-            DT_SINGLELINE | DT_VCENTER | DT_LEFT,
-        );
-
-        let close_hov = m.hover == Hit::ClosePanel;
-        if close_hov {
-            canvas.blend_round_rect(&lay.close_btn, 21, CLOSE_RED, 1.0);
-        } else {
-            canvas.blend_round_rect(&lay.close_btn, 21, tile_bg, 0.85);
-            canvas.stroke_round_rect_aa(&lay.close_btn, 21, border_col, 0.34);
-        }
-        draw_txt(
-            dc,
-            "\u{E711}",
-            &lay.close_btn,
-            f_x,
-            if close_hov {
-                rgb(255, 255, 255)
-            } else {
-                text_sec
-            },
             DT_SINGLELINE | DT_VCENTER | DT_CENTER,
         );
 
@@ -609,7 +538,7 @@ unsafe fn paint(hwnd: HWND) {
     canvas.stroke_round_rect_aa(&full, 8, border_col, 0.38);
 
     BitBlt(hdc, 0, 0, MGR_W, MGR_H, dc, 0, 0, SRCCOPY);
-    for f in [f_title, f_status, f_ic, f_tool, f_btn, f_x] {
+    for f in [f_title, f_ic, f_tool, f_btn] {
         DeleteObject(f as HGDIOBJ);
     }
     EndPaint(hwnd, &ps);
@@ -617,9 +546,6 @@ unsafe fn paint(hwnd: HWND) {
 
 fn hit_test(m: &MgrState, x: i32, y: i32) -> Hit {
     let lay = compute_layout();
-    if pt_in(&lay.close_btn, x, y) {
-        return Hit::ClosePanel;
-    }
     for slot in 0..m.tiles.len().min(GRID_SLOTS) {
         if pt_in(&lay.tiles[slot], x, y) {
             return Hit::Tile(slot);
@@ -742,7 +668,6 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let hit = MGR.with(|m| hit_test(&m.borrow(), x, y));
             match hit {
-                Hit::ClosePanel => hide(),
                 Hit::Tile(i) => {
                     let action = MGR.with(|m| m.borrow().tiles.get(i).map(|t| t.action.clone()));
                     if let Some(TileAction::TrayApp(exe)) = &action {
