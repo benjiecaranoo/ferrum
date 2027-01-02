@@ -19,7 +19,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use crate::canvas::Canvas;
 use crate::icons::AppIcon;
 use crate::state::with_state;
-use crate::util::{rgb, wide};
+use crate::util::{rgb, wide, CLOSE_RED};
 
 const MGR_W: i32 = 376;
 const PAD: i32 = 14;
@@ -394,10 +394,18 @@ unsafe fn paint(hwnd: HWND) {
         );
 
         // Close button
-        if m.hover == Hit::ClosePanel {
-            canvas.blend_round_rect(&lay.close_btn, 5, row_hov, 1.0);
+        let close_panel_hov = m.hover == Hit::ClosePanel;
+        if close_panel_hov {
+            canvas.blend_round_rect(&lay.close_btn, 5, CLOSE_RED, 1.0);
         }
-        draw_txt(dc, "\u{E711}", &lay.close_btn, f_x, text_sec, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        draw_txt(
+            dc,
+            "\u{E711}",
+            &lay.close_btn,
+            f_x,
+            if close_panel_hov { rgb(255, 255, 255) } else { text_sec },
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+        );
         canvas.blend_hline(PAD, MGR_W - PAD, HDR_H, border_col, 0.16);
 
         // Running Windows section
@@ -475,7 +483,7 @@ unsafe fn paint(hwnd: HWND) {
                 }
 
                 if m.hover == Hit::WinClose(i) {
-                    canvas.blend_round_rect(xr, 5, rgb(224, 68, 72), 0.90);
+                    canvas.blend_round_rect(xr, 5, CLOSE_RED, 1.0);
                 }
                 draw_txt(
                     dc,
@@ -562,7 +570,7 @@ unsafe fn paint(hwnd: HWND) {
             if ex_hov { rgb(120, 36, 44) } else { row_bg },
             1.0,
         );
-        canvas.stroke_round_rect_aa(&lay.exit_btn, 7, if ex_hov { rgb(239, 68, 68) } else { border_col }, 0.30);
+        canvas.stroke_round_rect_aa(&lay.exit_btn, 7, if ex_hov { CLOSE_RED } else { border_col }, if ex_hov { 0.80 } else { 0.30 });
         draw_txt(dc, "Exit Shell", &lay.exit_btn, f_ui, if ex_hov { text_pri } else { text_sec }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     });
 

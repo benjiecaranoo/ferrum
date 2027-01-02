@@ -238,6 +238,7 @@ const DROPEFFECT_COPY: u32 = 1;
 const DROPEFFECT_MOVE: u32 = 2;
 
 const TITLE_H: i32 = 52;
+const WIN_CLOSE_HOVER: u32 = rgb(196, 43, 28);
 const TAB_BAR_H: i32 = 36;
 const NAV_BAR_H: i32 = 42;
 const CMD_BAR_H: i32 = 40;
@@ -331,7 +332,7 @@ struct Palette {
     bar_bg: u32,
 }
 
-fn rgb(r: u8, g: u8, b: u8) -> u32 {
+const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
 }
 
@@ -1592,24 +1593,25 @@ fn norm_rect(a: POINT, b: POINT) -> RECT {
 fn title_btn_rects(w: i32) -> (RECT, RECT, RECT, RECT) {
     let bw = 40;
     let bh = 32;
-    let gap = 4;
     let top = (TITLE_H - bh) / 2;
+    // Close fills a full-height caption column flush to the top-right corner; Min/Max keep compact pills.
+    let col = 46;
     let close_r = RECT {
-        left: w - 12 - bw,
-        top,
-        right: w - 12,
-        bottom: top + bh,
+        left: w - col,
+        top: 0,
+        right: w,
+        bottom: TITLE_H,
     };
     let max_r = RECT {
-        left: close_r.left - gap - bw,
+        left: close_r.left - bw,
         top,
-        right: close_r.left - gap,
+        right: close_r.left,
         bottom: top + bh,
     };
     let min_r = RECT {
-        left: max_r.left - gap - bw,
+        left: max_r.left - bw,
         top,
-        right: max_r.left - gap,
+        right: max_r.left,
         bottom: top + bh,
     };
     let sw = 340.min((w - 420).max(180));
@@ -2736,13 +2738,12 @@ unsafe fn paint(hwnd: HWND) {
         ] {
             let hov = s.hover == hid || (hid == HIT_WIN_MAX && s.snap_open);
             if hov {
-                round_rect_fill(
-                    mem,
-                    r,
-                    8,
-                    if is_close { pal.danger } else { pal.row_hov },
-                    if !is_close { Some(pal.border) } else { None },
-                );
+                if is_close {
+                    // Win11-style close hover: full-height red block flush to the corner.
+                    round_rect_fill(mem, r, 0, WIN_CLOSE_HOVER, None);
+                } else {
+                    round_rect_fill(mem, r, 8, pal.row_hov, Some(pal.border));
+                }
             }
             draw_text(
                 mem,

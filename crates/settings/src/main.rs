@@ -47,6 +47,7 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_RELOAD_SETTINGS: u32 = 0x8072;
 const CF_UNICODETEXT: u32 = 13;
 const TITLE_H: i32 = 48;
+const WIN_CLOSE_HOVER: u32 = rgb(196, 43, 28);
 const SIDEBAR_W: i32 = 240;
 const CARD_H: i32 = 58;
 const CARD_GAP: i32 = 5;
@@ -99,7 +100,7 @@ struct Palette {
     knob: u32,
 }
 
-fn rgb(r: u8, g: u8, b: u8) -> u32 {
+const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
 }
 
@@ -1819,11 +1820,12 @@ unsafe fn refresh_state(hwnd: HWND) {
 fn title_btn_rects(w: i32) -> (RECT, RECT, RECT, RECT) {
     let bw = 38;
     let bh = 30;
-    let gap = 4;
     let top = (TITLE_H - bh) / 2;
-    let close_r = RECT { left: w - 10 - bw, top, right: w - 10, bottom: top + bh };
-    let max_r = RECT { left: close_r.left - gap - bw, top, right: close_r.left - gap, bottom: top + bh };
-    let min_r = RECT { left: max_r.left - gap - bw, top, right: max_r.left - gap, bottom: top + bh };
+    // Close fills a full-height caption column flush to the top-right corner; Min/Max keep compact pills.
+    let col = 46;
+    let close_r = RECT { left: w - col, top: 0, right: w, bottom: TITLE_H };
+    let max_r = RECT { left: close_r.left - bw, top, right: close_r.left, bottom: top + bh };
+    let min_r = RECT { left: max_r.left - bw, top, right: max_r.left, bottom: top + bh };
     let sw = 280.min((w - 420).max(160));
     let sl = ((w - sw) / 2).max(230).min(min_r.left - sw - 16);
     let search_r = RECT {
@@ -2448,7 +2450,12 @@ unsafe fn paint(hwnd: HWND) {
         ] {
             let hov = s.hover == hid;
             if hov {
-                round_fill(mem, r, 7, if is_close { rgb(239, 68, 68) } else { pal.card_hov }, None);
+                if is_close {
+                    // Win11-style close hover: full-height red block flush to the corner.
+                    round_fill(mem, r, 0, WIN_CLOSE_HOVER, None);
+                } else {
+                    round_fill(mem, r, 7, pal.card_hov, None);
+                }
             }
             draw_text(
                 mem,

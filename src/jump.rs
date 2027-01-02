@@ -1131,20 +1131,20 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 bottom: rr.bottom - px(2),
             };
             let hov_fill = if is_close {
-                rgb(232, 72, 85)
+                CLOSE_RED
             } else {
                 rust_hov
             };
             let hov_a = if is_close {
-                0.22
+                1.0
             } else if th.light {
                 0.18
             } else {
                 0.16
             };
-            let rim_col = if is_close { rgb(255, 110, 120) } else { rust_hov };
+            let rim_col = if is_close { CLOSE_RED } else { rust_hov };
             canvas.blend_round_rect(&inset, px(7), hov_fill, hov_a);
-            canvas.stroke_round_rect_aa(&inset, px(7), rim_col, if is_close { 0.42 } else { 0.36 });
+            canvas.stroke_round_rect_aa(&inset, px(7), rim_col, if is_close { 0.95 } else { 0.36 });
         }
         if let Some(icon) = &row.icon {
             let size = px(16);
@@ -1158,7 +1158,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
                 bottom: rr.bottom,
             };
             let ic_col = if is_close && hovered {
-                rgb(255, 140, 148)
+                rgb(255, 255, 255)
             } else if hovered {
                 th.text
             } else {
@@ -1179,8 +1179,8 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             right: rr.right - px(14),
             bottom: rr.bottom,
         };
-        let txt_col = if is_close && hovered && !th.light {
-            rgb(255, 224, 226)
+        let txt_col = if is_close && hovered {
+            rgb(255, 255, 255)
         } else {
             th.text
         };

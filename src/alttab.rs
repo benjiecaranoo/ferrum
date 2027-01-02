@@ -20,7 +20,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use crate::canvas::Canvas;
 use crate::icons::AppIcon;
 use crate::state::AppState;
-use crate::util::{rgb, wide};
+use crate::util::{rgb, wide, CLOSE_RED};
 
 const CARD_W: i32 = 248;
 const CARD_H: i32 = 172;
@@ -597,7 +597,7 @@ unsafe fn paint(hwnd: HWND) {
             if show_close {
                 let cr = close_rect(&card);
                 if hov && a.hover_close {
-                    canvas.blend_round_rect(&cr, 5, rgb(224, 68, 72), 0.92);
+                    canvas.blend_round_rect(&cr, 5, CLOSE_RED, 1.0);
                 }
                 draw_txt(
                     dc,

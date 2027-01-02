@@ -19,7 +19,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use crate::util::wide;
+use crate::util::{wide, CLOSE_RED};
 
 #[path = "../crates/explorer/src/ole_drag.rs"]
 mod ole_drag;
@@ -541,7 +541,7 @@ unsafe fn pv_paint(hwnd: HWND) {
 
         // Close button
         if p.hover == PV_HIT_CLOSE {
-            canvas.blend_round_rect(&close_r, 5, crate::util::rgb(224, 68, 72), 0.90);
+            canvas.blend_round_rect(&close_r, 5, CLOSE_RED, 1.0);
         }
         pv_draw_txt(dc, "\u{E711}", &close_r, f_ic, if p.hover == PV_HIT_CLOSE { text_pri } else { text_sec }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     });

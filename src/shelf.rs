@@ -19,7 +19,7 @@ use windows_sys::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW,
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::canvas::Canvas;
-use crate::util::{launch, rgb, wide};
+use crate::util::{launch, rgb, wide, CLOSE_RED};
 
 const SHELF_W: i32 = 248;
 const SHELF_H: i32 = 430;
@@ -311,7 +311,7 @@ unsafe fn paint(hwnd: HWND) {
         canvas.blend_round_rect(&clear_r, 5, rgb(255, 255, 255), 0.12);
     }
     if hov == -2 {
-        canvas.blend_round_rect(&close_r, 5, rgb(239, 68, 68), 0.85);
+        canvas.blend_round_rect(&close_r, 5, CLOSE_RED, 1.0);
     }
     SelectObject(canvas.dc, f_sm as HGDIOBJ);
     SetTextColor(canvas.dc, rgb(148, 163, 184));
@@ -373,7 +373,7 @@ unsafe fn paint(hwnd: HWND) {
             if is_h {
                 let rr = card_remove_rect(&cr);
                 if hov == 1000 + i as i32 {
-                    canvas.blend_round_rect(&rr, 4, rgb(239, 68, 68), 0.85);
+                    canvas.blend_round_rect(&rr, 4, CLOSE_RED, 1.0);
                 }
                 SetTextColor(canvas.dc, rgb(248, 250, 252));
                 let mut rx = rr;

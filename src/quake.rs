@@ -17,7 +17,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::canvas::Canvas;
-use crate::util::{rgb, wide};
+use crate::util::{rgb, wide, CLOSE_RED};
 
 const PANEL_W: i32 = 650;
 const PANEL_H: i32 = 256;
@@ -312,7 +312,7 @@ unsafe fn paint(hwnd: HWND) {
         canvas.blend_round_rect(&r_min, 5, rgb(255, 255, 255), 0.10);
     }
     if h_close {
-        canvas.blend_round_rect(&r_close, 5, rgb(239, 68, 68), 0.85);
+        canvas.blend_round_rect(&r_close, 5, CLOSE_RED, 1.0);
     }
     SetTextColor(canvas.dc, rgb(226, 232, 240));
     let mut rm = r_min;

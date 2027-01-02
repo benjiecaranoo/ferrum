@@ -636,7 +636,7 @@ pub unsafe fn paint(hwnd: HWND, st: &mut AppState) {
             bottom: by + btn,
         };
         let x_color = if close_hover == i as i32 {
-            canvas.blend_round_rect(&btn_rect, px(4), rgb(196, 43, 28), 0.95);
+            canvas.blend_round_rect(&btn_rect, px(4), CLOSE_RED, 1.0);
             rgb(255, 255, 255)
         } else {
             th.preview_icon
