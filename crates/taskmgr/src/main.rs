@@ -126,6 +126,7 @@ const HIT_WIN_MAX: i32 = -142;
 const HIT_WIN_CLOSE: i32 = -143;
 
 const TITLE_H: i32 = 46;
+const WIN_CLOSE_HOVER: u32 = rgb(196, 43, 28);
 const ROW_H: i32 = 32;
 const HDR_H: i32 = 96 + TITLE_H;
 const TBL_HDR_H: i32 = 28;
@@ -157,7 +158,7 @@ struct Palette {
     dark: bool,
 }
 
-fn rgb(r: u8, g: u8, b: u8) -> u32 {
+const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
 }
 
@@ -1460,7 +1461,9 @@ fn title_rects(w: i32) -> TitleRects {
     let bw = 36;
     let bh = 28;
     let bt = (TITLE_H - bh) / 2;
-    let close = RECT { left: w - 8 - bw, top: bt, right: w - 8, bottom: bt + bh };
+    // Close fills a full-height caption column flush to the top-right corner; Min/Max keep compact pills.
+    let col = 46;
+    let close = RECT { left: w - col, top: 0, right: w, bottom: TITLE_H };
     let max = RECT { left: close.left - bw, top: bt, right: close.left, bottom: bt + bh };
     let min = RECT { left: max.left - bw, top: bt, right: max.left, bottom: bt + bh };
     TitleRects { tabs, items, min, max, close }
@@ -2116,7 +2119,11 @@ unsafe fn paint_titlebar(mem: HDC, w: i32, d: &AppData, pal: Palette, f_semi: HF
     ] {
         let hov = d.hover == hid;
         if hov {
-            round_rect_fill(mem, r, 7, if is_close { pal.danger } else { pal.row_hov }, if is_close { None } else { Some(if pal.dark { rgb(56, 74, 98) } else { pal.border }) });
+            if is_close {
+                round_rect_fill(mem, r, 0, WIN_CLOSE_HOVER, None);
+            } else {
+                round_rect_fill(mem, r, 7, pal.row_hov, Some(if pal.dark { rgb(56, 74, 98) } else { pal.border }));
+            }
         }
         draw_text(mem, glyph, r, f_win, if hov && is_close { rgb(255, 255, 255) } else { pal.text }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     }
