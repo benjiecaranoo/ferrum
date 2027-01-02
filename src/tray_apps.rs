@@ -8,8 +8,9 @@
 //! icons Windows 11 would keep in its system tray — and focuses or launches
 //! them when clicked.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::ptr::null_mut;
 use std::rc::Rc;
@@ -63,6 +64,8 @@ extern "system" {
 
 thread_local! {
     static GDIP_READY: Cell<bool> = Cell::new(false);
+    static SNAP_ICONS: RefCell<HashMap<String, Option<Rc<AppIcon>>>> =
+        RefCell::new(HashMap::new());
 }
 
 unsafe fn ensure_gdiplus() {
@@ -136,6 +139,18 @@ unsafe fn icon_from_png(png: &[u8]) -> Option<Rc<AppIcon>> {
         return None;
     }
     Some(AppIcon::from_premultiplied(w as usize, h as usize, pixels))
+}
+
+unsafe fn snapshot_icon(exe: &str, png: &[u8]) -> Option<Rc<AppIcon>> {
+    let key = exe.to_ascii_lowercase();
+    if let Some(hit) = SNAP_ICONS.with(|c| c.borrow().get(&key).cloned()) {
+        return hit;
+    }
+    let icon = icon_from_png(png);
+    SNAP_ICONS.with(|c| {
+        c.borrow_mut().insert(key, icon.clone());
+    });
+    icon
 }
 
 fn basename_lower(path: &str) -> String {
@@ -400,7 +415,7 @@ pub unsafe fn harvest() -> Vec<TrayApp> {
         if !std::path::Path::new(&app.exe).exists() {
             continue;
         }
-        app.icon = AppIcon::for_exe(&app.exe).or_else(|| icon_from_png(&snapshot));
+        app.icon = AppIcon::for_exe(&app.exe).or_else(|| snapshot_icon(&app.exe, &snapshot));
         out.push(app);
     }
     out
