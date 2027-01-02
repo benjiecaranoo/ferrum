@@ -692,7 +692,7 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
                     let action = MGR.with(|m| m.borrow().tiles.get(i).map(|t| t.action.clone()));
                     hide();
                     match action {
-                        Some(TileAction::TrayApp(exe)) => crate::tray_apps::open(&exe),
+                        Some(TileAction::TrayApp(exe)) => crate::tray_apps::invoke(&exe, false),
                         Some(TileAction::Window(target)) => {
                             if IsWindow(target) != 0 {
                                 if IsIconic(target) != 0 {
@@ -738,6 +738,19 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
                     PostQuitMessage(0);
                 }
                 Hit::None => {}
+            }
+            0
+        }
+        WM_RBUTTONUP => {
+            let x = (lparam & 0xFFFF) as i16 as i32;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            let hit = MGR.with(|m| hit_test(&m.borrow(), x, y));
+            if let Hit::Tile(i) = hit {
+                let action = MGR.with(|m| m.borrow().tiles.get(i).map(|t| t.action.clone()));
+                if let Some(TileAction::TrayApp(exe)) = action {
+                    hide();
+                    crate::tray_apps::invoke(&exe, true);
+                }
             }
             0
         }

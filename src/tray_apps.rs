@@ -1,4 +1,4 @@
-//! Live Windows 11 tray apps shown directly on the Ferrum taskbar tray.
+//! Live Windows 11 tray apps shown in the Ferrum Tray panel.
 //!
 //! Windows 11 records every app that uses the notification area in
 //! `HKCU\Control Panel\NotifyIconSettings` (executable path, tooltip and
@@ -15,8 +15,11 @@ use std::hash::{Hash, Hasher};
 use std::ptr::null_mut;
 use std::rc::Rc;
 
-use windows_sys::core::BOOL;
+use windows_sys::core::{BOOL, GUID, HRESULT};
 use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
 use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::Threading::*;
@@ -454,9 +457,19 @@ unsafe fn refresh_inner() -> bool {
     changed
 }
 
-struct FindCtx {
-    target: String,
-    found: HWND,
+struct WinInfo {
+    hwnd: HWND,
+    class: String,
+    title: String,
+    visible: bool,
+    iconic: bool,
+    tool: bool,
+    rect: RECT,
+}
+
+struct WinCollect<'a> {
+    pids: &'a [u32],
+    out: Vec<WinInfo>,
 }
 
 unsafe fn process_path(pid: u32) -> Option<String> {
@@ -474,50 +487,322 @@ unsafe fn process_path(pid: u32) -> Option<String> {
     Some(String::from_utf16_lossy(&buf[..len as usize]))
 }
 
-unsafe extern "system" fn find_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    let ctx = &mut *(lparam as *mut FindCtx);
-    if IsWindowVisible(hwnd) == 0 || GetWindowTextLengthW(hwnd) == 0 {
-        return 1;
+/// PIDs of every running process backed by the given executable path.
+unsafe fn matching_pids(exe: &str) -> Vec<u32> {
+    let target = exe.trim().to_ascii_lowercase();
+    if target.is_empty() {
+        return Vec::new();
     }
-    let mut pid = 0u32;
-    GetWindowThreadProcessId(hwnd, &mut pid);
-    if pid != 0 {
-        if let Some(path) = process_path(pid) {
-            if path.to_ascii_lowercase() == ctx.target {
-                ctx.found = hwnd;
-                return 0;
+    let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if snap.is_null() || snap == INVALID_HANDLE_VALUE {
+        return Vec::new();
+    }
+    let mut pe: PROCESSENTRY32W = std::mem::zeroed();
+    pe.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut out = Vec::new();
+    if Process32FirstW(snap, &mut pe) != 0 {
+        loop {
+            let pid = pe.th32ProcessID;
+            if pid != 0 {
+                if let Some(path) = process_path(pid) {
+                    if path.trim().to_ascii_lowercase() == target {
+                        out.push(pid);
+                    }
+                }
+            }
+            if Process32NextW(snap, &mut pe) == 0 {
+                break;
             }
         }
     }
+    CloseHandle(snap);
+    out
+}
+
+unsafe extern "system" fn collect_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = &mut *(lparam as *mut WinCollect);
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if !ctx.pids.contains(&pid) {
+        return 1;
+    }
+    let mut cbuf = [0u16; 256];
+    let clen = GetClassNameW(hwnd, cbuf.as_mut_ptr(), cbuf.len() as i32).max(0) as usize;
+    let class = String::from_utf16_lossy(&cbuf[..clen.min(cbuf.len())]);
+    let mut tbuf = [0u16; 512];
+    let tlen = GetWindowTextW(hwnd, tbuf.as_mut_ptr(), tbuf.len() as i32).max(0) as usize;
+    let title = String::from_utf16_lossy(&tbuf[..tlen.min(tbuf.len())]);
+    let mut rect: RECT = std::mem::zeroed();
+    GetWindowRect(hwnd, &mut rect);
+    let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+    ctx.out.push(WinInfo {
+        hwnd,
+        class,
+        title,
+        visible: IsWindowVisible(hwnd) != 0,
+        iconic: IsIconic(hwnd) != 0,
+        tool: (ex & WS_EX_TOOLWINDOW as u32) != 0,
+        rect,
+    });
     1
 }
 
-/// Focus the app's existing window, or ask the tray app to show itself / start.
-pub fn open(exe: &str) {
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        open_inner(exe)
-    }));
+unsafe fn collect_windows(pids: &[u32]) -> Vec<WinInfo> {
+    let mut ctx = WinCollect {
+        pids,
+        out: Vec::new(),
+    };
+    EnumWindows(
+        Some(collect_window_proc),
+        &mut ctx as *mut WinCollect as LPARAM,
+    );
+    ctx.out
 }
 
-unsafe fn open_inner(exe: &str) {
-    let mut ctx = FindCtx {
-        target: exe.trim().to_ascii_lowercase(),
-        found: null_mut(),
-    };
-    EnumWindows(Some(find_window_proc), &mut ctx as *mut FindCtx as LPARAM);
-    if !ctx.found.is_null() {
-        if IsIconic(ctx.found) != 0 {
-            ShowWindow(ctx.found, SW_RESTORE);
-        } else {
-            ShowWindow(ctx.found, SW_SHOW);
-        }
-        SetForegroundWindow(ctx.found);
-        crate::diag::log_line(
-            "tray_apps",
-            &format!("focus {} hwnd={:?}", exe, ctx.found),
-        );
-        return;
+fn visible_sig(wins: &[WinInfo]) -> Vec<(isize, i32, i32, i32, i32)> {
+    let mut v: Vec<_> = wins
+        .iter()
+        .filter(|w| {
+            w.visible
+                && w.rect.right > w.rect.left
+                && w.rect.bottom > w.rect.top
+                && w.rect.left > -30000
+        })
+        .map(|w| {
+            (
+                w.hwnd as isize,
+                w.rect.left,
+                w.rect.top,
+                w.rect.right,
+                w.rect.bottom,
+            )
+        })
+        .collect();
+    v.sort_unstable();
+    v
+}
+
+/// Electron/Chromium apps (Twinkle Tray, MiniMax Code, ...) receive tray
+/// clicks on their hidden `Electron_NotifyIconHostWindow`: WM_APP + 1 with
+/// wParam = icon id and lParam = the mouse message (WM_LBUTTONDOWN /
+/// WM_RBUTTONDOWN). Icon ids start at 2-3 depending on the Electron build, so
+/// try the usual candidates until the app visibly reacts.
+unsafe fn try_electron_click(pids: &[u32], right: bool) -> bool {
+    let wins = collect_windows(pids);
+    let hosts: Vec<HWND> = wins
+        .iter()
+        .filter(|w| w.class == "Electron_NotifyIconHostWindow")
+        .map(|w| w.hwnd)
+        .collect();
+    if hosts.is_empty() {
+        return false;
     }
+    let lparam: isize = if right { 0x0204 } else { 0x0201 };
+    let base = visible_sig(&wins);
+    for id in [3u64, 2, 4, 1, 5, 6] {
+        for &h in &hosts {
+            let _ = PostMessageW(h, 0x8001, id as WPARAM, lparam);
+            for _ in 0..8 {
+                Sleep(25);
+                if visible_sig(&collect_windows(pids)) != base {
+                    crate::diag::log_line(
+                        "tray_apps",
+                        &format!("tray click via Electron id={} right={}", id, right),
+                    );
+                    return true;
+                }
+            }
+        }
+    }
+    crate::diag::log_line(
+        "tray_apps",
+        &format!("tray click posted to Electron host right={}", right),
+    );
+    true
+}
+
+/// WinForms (.NET) tray icons listen on a hidden WindowsForms window for
+/// WM_USER + 1024 with lParam WM_LBUTTONUP / WM_RBUTTONUP.
+unsafe fn try_winforms_click(pids: &[u32], right: bool) -> bool {
+    let wins = collect_windows(pids);
+    let targets: Vec<HWND> = wins
+        .iter()
+        .filter(|w| !w.visible && w.class.starts_with("WindowsForms10.Window."))
+        .map(|w| w.hwnd)
+        .collect();
+    if targets.is_empty() {
+        return false;
+    }
+    let lparam: isize = if right { 0x0205 } else { 0x0202 };
+    for h in targets {
+        let _ = PostMessageW(h, 0x0800, 0, lparam);
+    }
+    crate::diag::log_line(
+        "tray_apps",
+        &format!("tray click via WinForms right={}", right),
+    );
+    true
+}
+
+fn is_helper_window(w: &WinInfo) -> bool {
+    matches!(
+        w.class.as_str(),
+        "IME"
+            | "MSCTFIME UI"
+            | "CiceroUIWndFrame"
+            | "GDI+ Hook Window Class"
+            | "Base_PowerMessageWindow"
+            | "Chrome_WidgetWin_0"
+            | "Chrome_StatusTrayWindow"
+            | "Electron_NotifyIconHostWindow"
+            | "tray_icon_app"
+    ) || w.class.starts_with(".NET-BroadcastEventWindow")
+        || w.class.starts_with("WindowsForms10.")
+}
+
+fn is_helper_title(title: &str) -> bool {
+    matches!(
+        title.trim(),
+        "" | "Hidden Window"
+            | "Default IME"
+            | "MSCTFIME UI"
+            | "CiceroUIWndFrame"
+            | "SystemResourceNotifyWindow"
+            | "MediaContextNotificationWindow"
+            | "NvSvc"
+            | "UxdService"
+    )
+}
+
+/// Bring the app's own main window to the front: restore minimized/offscreen
+/// tray windows, show hidden main windows, and focus visible ones.
+unsafe fn activate_existing(pids: &[u32]) -> bool {
+    let wins = collect_windows(pids);
+    let mut cands: Vec<&WinInfo> = wins
+        .iter()
+        .filter(|w| {
+            let width = w.rect.right - w.rect.left;
+            let height = w.rect.bottom - w.rect.top;
+            !w.tool
+                && !is_helper_window(w)
+                && !is_helper_title(&w.title)
+                && width > 0
+                && height > 0
+                && (w.iconic || (width >= 200 && height >= 120))
+        })
+        .collect();
+    if cands.is_empty() {
+        return false;
+    }
+    let score = |w: &WinInfo| -> (i32, i64) {
+        let area = (w.rect.right - w.rect.left) as i64 * (w.rect.bottom - w.rect.top) as i64;
+        let kind = if w.visible && !w.iconic {
+            0
+        } else if w.visible {
+            1
+        } else {
+            2
+        };
+        (kind, -area)
+    };
+    cands.sort_by_key(|w| score(w));
+    let target = cands[0].hwnd;
+    if IsWindow(target) == 0 {
+        return false;
+    }
+    if IsIconic(target) != 0 {
+        ShowWindow(target, SW_RESTORE);
+    } else if IsWindowVisible(target) == 0 {
+        ShowWindow(target, SW_SHOW);
+    }
+    let mut r: RECT = std::mem::zeroed();
+    GetWindowRect(target, &mut r);
+    let offscreen = r.right <= 0
+        || r.bottom <= 0
+        || r.left <= -30000
+        || r.top <= -30000
+        || r.right - r.left <= 0
+        || r.bottom - r.top <= 0;
+    if offscreen {
+        let mut work: RECT = std::mem::zeroed();
+        SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            &mut work as *mut RECT as *mut core::ffi::c_void,
+            0,
+        );
+        let w = (r.right - r.left).clamp(720, 1200);
+        let h = (r.bottom - r.top).clamp(480, 900);
+        let x = work.left + ((work.right - work.left) - w) / 2;
+        let y = work.top + ((work.bottom - work.top) - h) / 2;
+        SetWindowPos(target, HWND_TOP, x, y, w, h, SWP_SHOWWINDOW);
+    }
+    SetForegroundWindow(target);
+    crate::diag::log_line(
+        "tray_apps",
+        &format!("activate hwnd={:?}", target),
+    );
+    true
+}
+
+const CLSID_APPLICATION_ACTIVATION_MANAGER: GUID = GUID {
+    data1: 0x45BA127D,
+    data2: 0x10A8,
+    data3: 0x46EA,
+    data4: [0x8A, 0xB7, 0x56, 0xEA, 0x90, 0x78, 0x94, 0x3C],
+};
+const IID_IAPPLICATION_ACTIVATION_MANAGER: GUID = GUID {
+    data1: 0x2E941141,
+    data2: 0x7F97,
+    data3: 0x4756,
+    data4: [0xBA, 0x1D, 0x9D, 0xEC, 0xDE, 0x89, 0x4A, 0x3D],
+};
+
+/// Activate a packaged app by Application User Model ID through the shell's
+/// ApplicationActivationManager, the same path Windows 11 uses for its tray
+/// settings links (works without explorer.exe as the shell).
+unsafe fn activate_packaged_app(aumid: &str) -> bool {
+    let _ = CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED as u32);
+    let mut mgr: *mut core::ffi::c_void = null_mut();
+    let hr = CoCreateInstance(
+        &CLSID_APPLICATION_ACTIVATION_MANAGER,
+        null_mut(),
+        CLSCTX_LOCAL_SERVER,
+        &IID_IAPPLICATION_ACTIVATION_MANAGER,
+        &mut mgr,
+    );
+    if hr < 0 || mgr.is_null() {
+        return false;
+    }
+    type ActivateFn = extern "system" fn(
+        *mut core::ffi::c_void,
+        *const u16,
+        *const u16,
+        i32,
+        *mut u32,
+    ) -> HRESULT;
+    let activate: ActivateFn = crate::tray::vtable_entry(mgr, 3);
+    let waumid = wide(aumid);
+    let mut pid = 0u32;
+    let hr = activate(mgr, waumid.as_ptr(), null_mut(), 0, &mut pid);
+    crate::tray::release(mgr);
+    hr >= 0
+}
+
+/// NVIDIA's tray icon is hosted by the NVDisplay.Container service; on
+/// Windows 11 a click opens the NVIDIA Control Panel app.
+unsafe fn launch_nvidia_control_panel() -> bool {
+    if activate_packaged_app(
+        "NVIDIACorp.NVIDIAControlPanel_56jybvy8sckqj!NVIDIACorp.NVIDIAControlPanel",
+    ) {
+        crate::diag::log_line("tray_apps", "launch NVIDIA Control Panel ok");
+        return true;
+    }
+    crate::diag::log_line("tray_apps", "NVIDIA Control Panel activation failed");
+    false
+}
+
+unsafe fn launch_exe(exe: &str) -> bool {
     let wexe = wide(exe);
     let r = ShellExecuteW(
         null_mut(),
@@ -537,4 +822,46 @@ unsafe fn open_inner(exe: &str) {
     } else {
         crate::diag::log_line("tray_apps", &format!("launch {} ok", exe));
     }
+    result > 32
+}
+
+/// Perform the same action Windows 11 performs when its tray icon is clicked:
+/// left-click opens/toggles the app's tray UI, right-click opens its tray menu.
+pub fn invoke(exe: &str, right_click: bool) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        invoke_inner(exe, right_click)
+    }));
+}
+
+unsafe fn invoke_inner(exe: &str, right_click: bool) {
+    let pids = matching_pids(exe);
+    if pids.is_empty() {
+        if !right_click {
+            if basename_lower(exe) == "nvdisplay.container.exe" && launch_nvidia_control_panel() {
+                return;
+            }
+            launch_exe(exe);
+        }
+        return;
+    }
+    if try_electron_click(&pids, right_click) {
+        return;
+    }
+    if try_winforms_click(&pids, right_click) {
+        return;
+    }
+    if !right_click && activate_existing(&pids) {
+        return;
+    }
+    if right_click {
+        crate::diag::log_line(
+            "tray_apps",
+            &format!("no tray menu handler for {}", exe),
+        );
+        return;
+    }
+    if basename_lower(exe) == "nvdisplay.container.exe" && launch_nvidia_control_panel() {
+        return;
+    }
+    launch_exe(exe);
 }
