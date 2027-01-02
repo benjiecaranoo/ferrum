@@ -814,7 +814,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 HOV_MISSION => { let _ = try_with_state(|st| crate::taskview::toggle(st, 0)); }
                 HOV_WIFI | HOV_CONTROL => { let _ = try_with_state(|st| crate::quick::toggle(st, 0)); }
                 HOV_SPOTLIGHT => { let _ = try_with_state(|st| crate::search::toggle(st, 0)); }
-                HOV_CLOCK => { let _ = try_with_state(|st| crate::flyout::toggle_flyout(st, 0)); }
+                HOV_CLOCK => { let _ = try_with_state(|st| crate::flyout::toggle_flyout(st, 0, false)); }
                 _ => {}
             }
             0

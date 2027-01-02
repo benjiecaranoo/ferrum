@@ -1846,6 +1846,8 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     let tray_open = st.tray.visible;
     let quick_open = st.quick.visible;
     let flyout_open = st.flyout.visible;
+    let bell_flyout_open = flyout_open && st.flyout.opened_from_bell;
+    let clock_flyout_open = flyout_open && !st.flyout.opened_from_bell;
     let hover_mix = |alpha: f32, open: bool| -> f32 {
         if open {
             (0.085 + alpha * 0.05).min(0.15)
@@ -2524,26 +2526,29 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     }
 
     // Notification bell between quick settings and the clock.
+    let unread: usize = st.flyout.groups.iter().map(|g| g.items.len()).sum();
     if bar.bell_rect.right > bar.bell_rect.left {
         let alpha = hover_alpha(&bar, Hover::Bell);
-        paint_tile(&mut canvas, &bar.bell_rect, px(28), hover_mix(alpha, flyout_open));
+        paint_tile(&mut canvas, &bar.bell_rect, px(28), hover_mix(alpha, bell_flyout_open));
         let cx = (bar.bell_rect.left + bar.bell_rect.right) / 2;
         glyphs::paint(&mut canvas, glyphs::BELL, cx, height / 2, px(16), th.text);
-        // Bright cyan status dot in the bell's top-right corner.
-        glyphs::paint(
-            &mut canvas,
-            glyphs::DOT,
-            cx + px(6),
-            height / 2 - px(7),
-            px(6),
-            rgb(56, 189, 248),
-        );
+        // Bright cyan status dot only when there are unread notifications.
+        if unread > 0 {
+            glyphs::paint(
+                &mut canvas,
+                glyphs::DOT,
+                cx + px(6),
+                height / 2 - px(7),
+                px(6),
+                rgb(56, 189, 248),
+            );
+        }
     }
 
     // Clock and date, formatted with the user's locale settings.
     {
         let alpha = hover_alpha(&bar, Hover::Clock);
-        let a = hover_mix(alpha, flyout_open);
+        let a = hover_mix(alpha, clock_flyout_open);
         paint_tile(
             &mut canvas,
             &bar.clock_rect,
@@ -2591,7 +2596,6 @@ pub unsafe fn render(hwnd: HWND, st: &mut AppState) {
     // Notification badge on the clock. Windows 11 24H2 removed the standalone
     // bell, so unread notifications are marked on the clock itself.
     {
-        let unread: usize = st.flyout.groups.iter().map(|g| g.items.len()).sum();
         if unread > 0 && !island_mode {
             let cx = bar.clock_rect.right - px(5);
             glyphs::paint(&mut canvas, glyphs::DOT, cx, px(9), px(7), th.accent);
@@ -2984,8 +2988,8 @@ pub unsafe fn on_left_down(hwnd: HWND, st: &mut AppState, bar_index: usize, x: i
             }
         }
         Hover::Quick => crate::quick::toggle(st, bar_index),
-        Hover::Clock => flyout::toggle_flyout(st, bar_index),
-        Hover::Bell => flyout::toggle_flyout(st, bar_index),
+        Hover::Clock => flyout::toggle_flyout(st, bar_index, false),
+        Hover::Bell => flyout::toggle_flyout(st, bar_index, true),
         Hover::Focus => {
             let was_running = FOCUS_RUNNING.load(Ordering::Relaxed);
             if was_running {

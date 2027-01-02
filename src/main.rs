@@ -922,7 +922,7 @@ unsafe extern "system" fn controller_wnd_proc(
                 }
                 widgets::hide(st);
                 if !st.bars.is_empty() {
-                    flyout::toggle_flyout(st, 0);
+                    flyout::toggle_flyout(st, 0, true);
                 }
             });
             if ran.is_some() {

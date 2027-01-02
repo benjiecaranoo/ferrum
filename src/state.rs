@@ -162,6 +162,9 @@ pub struct Flyout {
     pub selected_year: i32,
     pub selected_month: u32,
     pub selected_day: u32,
+    /// True when the flyout was opened from the notification bell rather
+    /// than the clock/date tile, so only that taskbar tile shows active.
+    pub opened_from_bell: bool,
     pub dnd: bool,
     /// Hover target: card index >= 0, negative button code, or
     /// HOVER_DISMISS_BASE + group index.
@@ -457,6 +460,7 @@ thread_local! {
             selected_year: 0,
             selected_month: 0,
             selected_day: 0,
+            opened_from_bell: false,
             dnd: false,
             hover: -1,
             scroll: 0,

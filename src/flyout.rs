@@ -178,7 +178,7 @@ fn scale_of(st: &AppState) -> f64 {
 }
 
 /// Show the panel above the clock, or hide it if it is already open there.
-pub fn toggle_flyout(st: &mut AppState, bar_index: usize) {
+pub fn toggle_flyout(st: &mut AppState, bar_index: usize, from_bell: bool) {
     unsafe {
         if st.flyout.hwnd.is_null() {
             return;
@@ -193,12 +193,12 @@ pub fn toggle_flyout(st: &mut AppState, bar_index: usize) {
             return;
         }
         st.flyout.hidden_at = 0;
-        show(st, bar_index);
+        show(st, bar_index, from_bell);
     }
 }
 
 #[allow(dead_code)]
-pub unsafe fn show(st: &mut AppState, bar_index: usize) {
+pub unsafe fn show(st: &mut AppState, bar_index: usize, from_bell: bool) {
     if bar_index >= st.bars.len() || st.flyout.hwnd.is_null() {
         return;
     }
@@ -212,6 +212,7 @@ pub unsafe fn show(st: &mut AppState, bar_index: usize) {
     crate::tray::dismiss(st);
 
     st.flyout.bar = bar_index;
+    st.flyout.opened_from_bell = from_bell;
     st.flyout.month_offset = 0;
     let today = now_date();
     st.flyout.selected_year = today.year;
