@@ -352,7 +352,6 @@ unsafe fn paint(hwnd: HWND) {
     // Deep navy-obsidian palette matching the updated Ferrum Tray design.
     let bg = rgb(24, 38, 55);
     let tile_bg = rgb(35, 50, 70);
-    let tile_bg_empty = rgb(29, 42, 59);
     let tile_hov = rgb(47, 65, 90);
     let text_sec = rgb(184, 198, 216);
     let accent = rgb(56, 189, 248);
@@ -373,8 +372,6 @@ unsafe fn paint(hwnd: HWND) {
         // ---- Tray apps + running windows (2 rows x 5 slots)
         for (slot, rr) in lay.tiles.iter().enumerate() {
             let Some(item) = m.tiles.get(slot) else {
-                canvas.blend_round_rect(rr, 9, tile_bg_empty, 0.6);
-                canvas.stroke_round_rect_aa(rr, 9, border_col, 0.12);
                 continue;
             };
             let hov = m.hover == Hit::Tile(slot);
